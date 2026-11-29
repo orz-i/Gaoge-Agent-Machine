@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 func computerServiceArgs(t *testing.T) ([]string, string) {
@@ -188,6 +189,25 @@ func TestDesktopService(t *testing.T) {
 	_, err = c.DesktopScreenshot(ctx, m.ID, session.ID)
 	checkStatus(t, err, 404)
 	next, err := c.OpenDesktop(ctx, m.ID, v1.DesktopCreate{Width: 800, Height: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Server shutdown must reclaim the graphical session even when the
+	// underlying Machine is left running.
+	p.stop(t)
+	p = startService(t, binary, token, args)
+	c = p.client
+	_, err = c.DesktopScreenshot(ctx, m.ID, next.ID)
+	checkStatus(t, err, 404)
+	r, err := c.SubmitOperation(ctx, m.ID, "verify-desktop-cleanup", machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "for d in /tmp/gam-desktop-* /tmp/xvfb-run.*; do test ! -d \"$d\" || exit 2; done; for f in /proc/[0-9]*/comm; do read n < \"$f\" 2>/dev/null || continue; case \"$n\" in Xvfb|wish|wish8.6) exit 1;; esac; done; exit 0"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = waitReceipt(t, ctx, c, m.ID, r.ID)
+	if r.State != machine.OperationSucceeded {
+		t.Fatalf("desktop resources survived server restart: %+v", r)
+	}
+	next, err = c.OpenDesktop(ctx, m.ID, v1.DesktopCreate{Width: 800, Height: 600})
 	if err != nil {
 		t.Fatal(err)
 	}

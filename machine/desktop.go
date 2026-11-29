@@ -43,9 +43,11 @@ type DesktopOptions struct {
 // Desktop is a private, connection-scoped X11 desktop supervised by the GAM
 // guest PTY. Close the session when the caller is finished with it.
 type Desktop struct {
-	term   *ContainerTerminal
-	width  int
-	height int
+	term            *ContainerTerminal
+	width           int
+	height          int
+	lifetime        context.Context
+	cancelTransport context.CancelFunc
 
 	mu       sync.Mutex
 	nextID   uint64
@@ -145,18 +147,26 @@ func (d *Docker) StartDesktop(ctx context.Context, id string, opts DesktopOption
 		"/usr/bin/xvfb-run", "--auto-servernum", "--server-args", serverArgs,
 		"node", "-e", desktopGuestWorker, strconv.Itoa(opts.Width), strconv.Itoa(opts.Height),
 	}}
-	term, err := d.StartTerminal(ctx, id, cmd, TerminalSize{Rows: 24, Cols: 80})
+	// Startup is cancellable, but once ready the desktop owns its transport.
+	// Parent expiry requests a graceful close before cancelling the PTY;
+	// otherwise Xvfb's private scratch and Xauthority cleanup is bypassed.
+	startupCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	transportCtx, cancelTransport := context.WithCancel(context.WithoutCancel(ctx))
+	stopStartup := context.AfterFunc(startupCtx, cancelTransport)
+	defer stopStartup()
+	term, err := d.StartTerminal(transportCtx, id, cmd, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
+		cancelTransport()
 		return nil, fmt.Errorf("start desktop guest worker: %w", err)
 	}
 	s := &Desktop{
 		term: term, width: opts.Width, height: opts.Height,
+		lifetime: ctx, cancelTransport: cancelTransport,
 		lines: make(chan desktopLine, 16), stopRead: make(chan struct{}),
 	}
 	go s.readOutput()
 
-	startupCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
 	for {
 		msg, readErr := s.readMessage(startupCtx)
 		if readErr != nil {
@@ -165,6 +175,20 @@ func (d *Docker) StartDesktop(ctx context.Context, id string, opts DesktopOption
 		}
 		switch msg.Type {
 		case "ready":
+			if !stopStartup() || startupCtx.Err() != nil {
+				_ = s.abort()
+				if err := startupCtx.Err(); err != nil {
+					return nil, err
+				}
+				return nil, context.Canceled
+			}
+			go func() {
+				select {
+				case <-ctx.Done():
+					_ = s.Close()
+				case <-term.done:
+				}
+			}()
 			return s, nil
 		case "fatal":
 			_ = s.abort()
@@ -285,12 +309,14 @@ func (s *Desktop) Key(ctx context.Context, key string) error {
 func (s *Desktop) command(ctx context.Context, request desktopRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.lifetime.Err() != nil {
 		return ErrClosed
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	request.ID = s.nextID + 1
 	if request.ID == 0 {
 		return errors.New("desktop request ID exhausted")
@@ -343,12 +369,14 @@ func (s *Desktop) waitResult(ctx context.Context, id uint64) (desktopMessage, er
 func (s *Desktop) Screenshot(ctx context.Context) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.lifetime.Err() != nil {
 		return nil, ErrClosed
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	id := s.nextID + 1
 	if id == 0 {
 		return nil, errors.New("desktop request ID exhausted")
@@ -444,6 +472,7 @@ func (s *Desktop) abortLocked() error {
 	}
 	s.closed = true
 	s.stopOnce.Do(func() { close(s.stopRead) })
+	defer s.cancelTransport()
 	s.closeErr = s.term.Close()
 	return s.closeErr
 }
@@ -477,15 +506,10 @@ func (s *Desktop) Close() error {
 	}
 	s.closed = true
 	s.stopOnce.Do(func() { close(s.stopRead) })
-	closeErr := s.term.Close()
-	// If the supervised terminal already ended, its observed terminal
-	// result is sufficient to close the session even when the graceful
-	// control exchange was interrupted. Never hide an unknown outcome.
-	if closeErr == nil {
-		s.closeErr = nil
-	} else {
-		s.closeErr = errors.Join(err, closeErr)
-	}
+	defer s.cancelTransport()
+	// A process exit alone does not prove the graphical cleanup ran.
+	// Preserve a failed graceful-close exchange even when the PTY stopped.
+	s.closeErr = errors.Join(err, s.term.Close())
 	return s.closeErr
 }
 
