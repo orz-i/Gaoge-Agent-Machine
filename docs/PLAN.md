@@ -115,4 +115,6 @@ v0.3.0-rc.1：GAM-10 使用独立本机 Chromium profile，真实本地网页、
 
 v0.3.0-rc.2：完成独立源码复核。修复合法零坐标、空文本、JSON 转义帧大小、Desktop 正常清理先于 PTY 取消及关闭错误保留。新增 scripts/verify-remote-node.sh，macOS 原生 Go Client 经过 Docker 私有网络连接独立 Linux 节点，验证 mTLS、文件、PTY、真实 Linux 执行、SSE 续接、重启去重及取消。该验收不等同于双物理设备；真实双设备验收仍待完成。现有初始能力范围不变。
 
-2026-11-29（双设备验收准备）：Windows / WSL2 Linux 环境已核对，增加可指定外部节点的三阶段 opt-in 验收入口，入口本机回归及 Linux 测试通过，修复 Windows 检出 shell 脚本为 CRLF 的问题。尚缺 macOS 节点配置和操作者重启协作，真实双设备 A～F 未执行，GAM-12 / M4 状态不变。见[操作手册](REMOTE_ACCEPTANCE.md)及[准备记录](REMOTE_ACCEPTANCE_RECORD.md)。
+2026-11-29（双设备验收准备）：Windows / WSL2 Linux 环境已核对，增加可指定外部节点的三阶段 opt-in 验收入口，入口本机回归及 Linux 测试通过，修复 Windows 检出 shell 脚本为 CRLF 的问题。准备时尚缺 macOS 节点配置，真实双设备 A～F 未执行。见[操作手册](REMOTE_ACCEPTANCE.md)及[验收记录](REMOTE_ACCEPTANCE_RECORD.md)。
+
+2026-11-29（真实双设备核心验收）：WSL2 Linux/amd64 Client 通过已授权私有网络连接独立 macOS/arm64 GAM Server，A～E 已实际通过，包括 TLS 1.3/mTLS/Token 正反鉴权、文件、真实执行回执、去重与冲突、取消、双流 SSE 续接及 WebSocket PTY 回收。F 阶段待独立后台 Operation 和操作者重启专用服务；GAM-12 / M4 仍待 F 通过后收口。
