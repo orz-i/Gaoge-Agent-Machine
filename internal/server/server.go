@@ -1,0 +1,630 @@
+// Package server adapts Machine Core to an authenticated, single-operator API.
+// It owns no execution records or scheduling decisions.
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
+)
+
+const maxJSON = 12 << 20
+
+var (
+	errNotFound = errors.New("resource not found")
+	errDenied   = errors.New("request is outside the configured resource policy")
+	errDisabled = errors.New("capability is not enabled")
+	resourceID  = regexp.MustCompile("^[a-f0-9]{64}$")
+	workspaceID = regexp.MustCompile("^gam-workspace-[a-f0-9]{32}$")
+	operationID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+)
+
+// DockerBackend is the narrow consumer contract, implemented by a scoped
+// machine.Docker. It is supplied by the operator, never selected by a request.
+type DockerBackend interface {
+	Close() error
+	ListMachines(context.Context) ([]machine.ContainerInfo, error)
+	ListWorkspaces(context.Context) ([]string, error)
+	CreateWorkspace(context.Context) (string, error)
+	RemoveWorkspace(context.Context, string) error
+	Create(context.Context, machine.ContainerConfig) (machine.ContainerInfo, error)
+	Inspect(context.Context, string) (machine.ContainerInfo, error)
+	Start(context.Context, string) error
+	Stop(context.Context, string) error
+	Remove(context.Context, string) error
+	List(context.Context, string, string) ([]machine.Entry, error)
+	MkdirAll(context.Context, string, string) error
+	RemoveFile(context.Context, string, string) error
+	Upload(context.Context, string, string, io.Reader) (int64, error)
+	Download(context.Context, string, string, io.Writer) (int64, error)
+	SubmitOperation(context.Context, string, string, machine.OperationRequest) (machine.OperationReceipt, error)
+	QueryOperation(context.Context, string, string) (machine.OperationReceipt, error)
+	CancelOperation(context.Context, string, string) (machine.OperationReceipt, error)
+	ReadOperationOutput(context.Context, string, string, string, int64, int) (machine.OutputChunk, error)
+}
+
+type Config struct {
+	Token         string
+	Workspace     string
+	StateDir      string
+	WorkerPath    string
+	Docker        DockerBackend // must be scoped to this server's configured owner
+	AllowedImages []string
+	AllowBridge   bool
+}
+
+type Server struct {
+	token       [32]byte
+	local       *machine.Local
+	ops         *machine.Operations
+	docker      DockerBackend
+	images      map[string]bool
+	allowBridge bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mux         *http.ServeMux
+	closeOnce   sync.Once
+	closeErr    error
+}
+
+func New(cfg Config) (*Server, error) {
+	if len(cfg.Token) < 32 || strings.ContainsAny(cfg.Token, " \t\r\n") {
+		return nil, errors.New("token must be at least 32 non-whitespace characters")
+	}
+	if cfg.Workspace == "" && cfg.Docker == nil {
+		return nil, errors.New("at least one backend must be explicitly configured")
+	}
+	if cfg.Docker != nil && len(cfg.AllowedImages) == 0 {
+		return nil, errors.New("Docker requires an explicit image allowlist")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), docker: cfg.Docker, images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
+	for _, image := range cfg.AllowedImages {
+		if image == "" {
+			cancel()
+			return nil, errors.New("empty allowed image")
+		}
+		s.images[image] = true
+	}
+	if cfg.Workspace != "" {
+		if cfg.WorkerPath == "" {
+			cancel()
+			return nil, errors.New("worker path required for local operations")
+		}
+		var err error
+		s.local, err = machine.OpenLocal(cfg.Workspace)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		s.ops, err = machine.OpenOperations(machine.OperationConfig{Workspace: cfg.Workspace, StateDir: cfg.StateDir, WorkerPath: cfg.WorkerPath})
+		if err != nil {
+			s.local.Close()
+			cancel()
+			return nil, err
+		}
+	}
+	s.routes()
+	return s, nil
+}
+
+// Close cancels active interactive connections and releases handles. Detached
+// durable operations intentionally survive closing/restarting the server.
+func (s *Server) Close() error {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		if s.local != nil {
+			s.closeErr = s.local.Close()
+		}
+		if s.docker != nil {
+			s.closeErr = errors.Join(s.closeErr, s.docker.Close())
+		}
+	})
+	return s.closeErr
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/healthz" && r.Method == "GET" {
+		jsonResponse(w, 200, map[string]string{"status": "ok"})
+		return
+	}
+	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	provided := sha256.Sum256([]byte(raw))
+	if !ok || subtle.ConstantTimeCompare(s.token[:], provided[:]) != 1 {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="gam"`)
+		fail(w, http.StatusUnauthorized, "unauthorized", errors.New("valid bearer token required"), nil)
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	s.mux.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func jsonResponse(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func fail(w http.ResponseWriter, status int, code string, err error, receipt *machine.OperationReceipt) {
+	jsonResponse(w, status, v1.Error{Code: code, Message: err.Error(), Receipt: receipt})
+}
+
+func respondError(w http.ResponseWriter, err error, receipt *machine.OperationReceipt) {
+	switch {
+	case errors.Is(err, errNotFound), errors.Is(err, machine.ErrUnmanagedResource), errors.Is(err, os.ErrNotExist):
+		fail(w, 404, "not_found", errNotFound, nil)
+	case errors.Is(err, errDenied):
+		fail(w, 403, "denied", err, nil)
+	case errors.Is(err, errDisabled):
+		fail(w, 409, "disabled", err, nil)
+	case errors.Is(err, machine.ErrOperationConflict):
+		fail(w, 409, "conflict", err, receipt)
+	case errors.Is(err, machine.ErrOperationUnknown), errors.Is(err, machine.ErrOutcomeUnknown):
+		fail(w, 503, "outcome_unknown", err, receipt)
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		fail(w, 504, "timeout", err, receipt)
+	case errors.Is(err, machine.ErrUploadLimit):
+		fail(w, 413, "too_large", err, nil)
+	case errors.Is(err, machine.ErrInvalidPath):
+		fail(w, 400, "invalid_path", err, nil)
+	default:
+		var size *http.MaxBytesError
+		if errors.As(err, &size) {
+			fail(w, 413, "too_large", err, nil)
+			return
+		}
+		fail(w, 422, "operation_failed", err, receipt)
+	}
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSON))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		fail(w, 400, "invalid_json", err, nil)
+		return false
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		fail(w, 400, "invalid_json", errors.New("expected one JSON value"), nil)
+		return false
+	}
+	return true
+}
+
+func (s *Server) routes() {
+	h := s.mux.HandleFunc
+	h("GET /v1/machines", s.listMachines)
+	h("POST /v1/machines", s.createMachine)
+	h("GET /v1/machines/{machine}", s.inspectMachine)
+	h("DELETE /v1/machines/{machine}", s.removeMachine)
+	h("POST /v1/machines/{machine}/start", s.startMachine)
+	h("POST /v1/machines/{machine}/stop", s.stopMachine)
+	h("GET /v1/workspaces", s.listWorkspaces)
+	h("POST /v1/workspaces", s.createWorkspace)
+	h("DELETE /v1/workspaces/{workspace}", s.removeWorkspace)
+	h("GET /v1/machines/{machine}/files", s.listFiles)
+	h("GET /v1/machines/{machine}/file", s.download)
+	h("PUT /v1/machines/{machine}/file", s.upload)
+	h("DELETE /v1/machines/{machine}/file", s.removeFile)
+	h("POST /v1/machines/{machine}/directories", s.mkdir)
+	h("PUT /v1/machines/{machine}/operations/{operation}", s.submit)
+	h("GET /v1/machines/{machine}/operations/{operation}", s.query)
+	h("POST /v1/machines/{machine}/operations/{operation}/cancel", s.cancelOperation)
+	h("GET /v1/machines/{machine}/operations/{operation}/output", s.output)
+	h("GET /v1/machines/{machine}/operations/{operation}/events", s.events)
+	h("GET /v1/machines/{machine}/terminal", s.terminal)
+}
+
+func (s *Server) localInfo() v1.Machine {
+	i := s.local.Info()
+	return v1.Machine{ID: "local", Backend: "local", Workspace: "local", State: i.State, Terminal: true}
+}
+
+func containerInfo(i machine.ContainerInfo) v1.Machine {
+	return v1.Machine{ID: i.ID, Backend: "container", Workspace: i.Workspace, State: i.State, Image: i.Image}
+}
+
+func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {
+	if id == "local" && s.local != nil {
+		return s.localInfo(), nil
+	}
+	if s.docker == nil || !resourceID.MatchString(id) {
+		return v1.Machine{}, errNotFound
+	}
+	i, err := s.docker.Inspect(ctx, id)
+	if err != nil {
+		return v1.Machine{}, err
+	}
+	return containerInfo(i), nil
+}
+
+func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) (v1.Machine, bool) {
+	m, err := s.target(r.Context(), r.PathValue("machine"))
+	if err != nil {
+		respondError(w, err, nil)
+		return m, false
+	}
+	return m, true
+}
+
+func (s *Server) listMachines(w http.ResponseWriter, r *http.Request) {
+	items := []v1.Machine{}
+	if s.local != nil {
+		items = append(items, s.localInfo())
+	}
+	if s.docker != nil {
+		list, err := s.docker.ListMachines(r.Context())
+		if err != nil {
+			respondError(w, err, nil)
+			return
+		}
+		for _, i := range list {
+			items = append(items, containerInfo(i))
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	jsonResponse(w, 200, items)
+}
+
+func (s *Server) createMachine(w http.ResponseWriter, r *http.Request) {
+	if s.docker == nil {
+		respondError(w, errDisabled, nil)
+		return
+	}
+	var req v1.CreateMachine
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if !s.images[req.Image] || (req.NetworkMode == "bridge" && !s.allowBridge) {
+		respondError(w, errDenied, nil)
+		return
+	}
+	if !workspaceID.MatchString(req.Workspace) {
+		respondError(w, errNotFound, nil)
+		return
+	}
+	info, err := s.docker.Create(r.Context(), req.ContainerConfig())
+	if err != nil {
+		// A known resource ID is retained even when the final inspect fails.
+		if info.ID != "" {
+			jsonResponse(w, 202, containerInfo(info))
+			return
+		}
+		respondError(w, err, nil)
+		return
+	}
+	jsonResponse(w, 201, containerInfo(info))
+}
+
+func (s *Server) inspectMachine(w http.ResponseWriter, r *http.Request) {
+	if m, ok := s.getTarget(w, r); ok {
+		jsonResponse(w, 200, m)
+	}
+}
+
+func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, action string) {
+	m, ok := s.getTarget(w, r)
+	if !ok {
+		return
+	}
+	if m.Backend != "container" {
+		respondError(w, errDenied, nil)
+		return
+	}
+	var err error
+	switch action {
+	case "start":
+		err = s.docker.Start(r.Context(), m.ID)
+	case "stop":
+		err = s.docker.Stop(r.Context(), m.ID)
+	case "remove":
+		err = s.docker.Remove(r.Context(), m.ID)
+	}
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	w.WriteHeader(204)
+}
+func (s *Server) startMachine(w http.ResponseWriter, r *http.Request)  { s.lifecycle(w, r, "start") }
+func (s *Server) stopMachine(w http.ResponseWriter, r *http.Request)   { s.lifecycle(w, r, "stop") }
+func (s *Server) removeMachine(w http.ResponseWriter, r *http.Request) { s.lifecycle(w, r, "remove") }
+
+func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
+	list := []v1.Workspace{}
+	if s.local != nil {
+		list = append(list, v1.Workspace{ID: "local"})
+	}
+	if s.docker != nil {
+		items, err := s.docker.ListWorkspaces(r.Context())
+		if err != nil {
+			respondError(w, err, nil)
+			return
+		}
+		for _, id := range items {
+			list = append(list, v1.Workspace{ID: id})
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	jsonResponse(w, 200, list)
+}
+
+func (s *Server) createWorkspace(w http.ResponseWriter, r *http.Request) {
+	if s.docker == nil {
+		respondError(w, errDisabled, nil)
+		return
+	}
+	id, err := s.docker.CreateWorkspace(r.Context())
+	if err != nil {
+		// Create returns an intended name even when acknowledgement is lost.
+		// Do not claim that it exists; list can reconcile it.
+		fail(w, 503, "outcome_unknown", fmt.Errorf("workspace %s: %w", id, err), nil)
+		return
+	}
+	jsonResponse(w, 201, v1.Workspace{ID: id})
+}
+
+func (s *Server) removeWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("workspace")
+	if s.docker == nil || !workspaceID.MatchString(id) {
+		respondError(w, errNotFound, nil)
+		return
+	}
+	if err := s.docker.RemoveWorkspace(r.Context(), id); err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func pathParam(r *http.Request) string { return r.URL.Query().Get("path") }
+
+func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.getTarget(w, r)
+	if !ok {
+		return
+	}
+	name := pathParam(r)
+	if name == "" {
+		name = "."
+	}
+	var entries []machine.Entry
+	var err error
+	if m.Backend == "local" {
+		entries, err = s.local.List(name)
+	} else {
+		entries, err = s.docker.List(r.Context(), m.ID, name)
+	}
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	if entries == nil {
+		entries = []machine.Entry{}
+	}
+	jsonResponse(w, 200, entries)
+}
+
+func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.getTarget(w, r)
+	if !ok {
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, machine.MaxUploadBytes)
+	defer body.Close()
+	var n int64
+	var err error
+	if m.Backend == "local" {
+		n, err = s.local.Upload(pathParam(r), body)
+	} else {
+		n, err = s.docker.Upload(r.Context(), m.ID, pathParam(r), body)
+	}
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	jsonResponse(w, 200, v1.Transfer{Bytes: n})
+}
+
+type downloadWriter struct {
+	w       http.ResponseWriter
+	started bool
+}
+
+func (d *downloadWriter) Write(p []byte) (int, error) {
+	d.started = true
+	return d.w.Write(p)
+}
+
+func (s *Server) download(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.getTarget(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Trailer", "Gam-Error")
+	d := &downloadWriter{w: w}
+	var err error
+	if m.Backend == "local" {
+		_, err = s.local.Download(pathParam(r), d)
+	} else {
+		_, err = s.docker.Download(r.Context(), m.ID, pathParam(r), d)
+	}
+	if err != nil {
+		if !d.started {
+			w.Header().Del("Trailer")
+			respondError(w, err, nil)
+			return
+		}
+		// Once streaming begins an error must travel in the declared trailer.
+		w.Header().Set("Gam-Error", "download_failed")
+		return
+	}
+	if !d.started {
+		w.WriteHeader(200)
+	}
+}
+
+func (s *Server) changePath(w http.ResponseWriter, r *http.Request, mkdir bool) {
+	m, ok := s.getTarget(w, r)
+	if !ok {
+		return
+	}
+	name := pathParam(r)
+	var err error
+	if m.Backend == "local" {
+		if mkdir {
+			err = s.local.MkdirAll(name)
+		} else {
+			err = s.local.Remove(name)
+		}
+	} else {
+		if mkdir {
+			err = s.docker.MkdirAll(r.Context(), m.ID, name)
+		} else {
+			err = s.docker.RemoveFile(r.Context(), m.ID, name)
+		}
+	}
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	w.WriteHeader(204)
+}
+func (s *Server) mkdir(w http.ResponseWriter, r *http.Request)      { s.changePath(w, r, true) }
+func (s *Server) removeFile(w http.ResponseWriter, r *http.Request) { s.changePath(w, r, false) }
+
+func (s *Server) operationTarget(w http.ResponseWriter, r *http.Request) (v1.Machine, string, bool) {
+	id := r.PathValue("operation")
+	if !operationID.MatchString(id) {
+		fail(w, 400, "invalid_id", errors.New("invalid operation ID"), nil)
+		return v1.Machine{}, "", false
+	}
+	m, ok := s.getTarget(w, r)
+	return m, id, ok
+}
+
+func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
+	m, id, ok := s.operationTarget(w, r)
+	if !ok {
+		return
+	}
+	var req machine.OperationRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	var receipt machine.OperationReceipt
+	var err error
+	if m.Backend == "local" {
+		receipt, err = s.ops.Submit(r.Context(), id, req)
+	} else {
+		receipt, err = s.docker.SubmitOperation(r.Context(), m.ID, id, req)
+	}
+	sendReceipt(w, receipt, err)
+}
+
+func sendReceipt(w http.ResponseWriter, r machine.OperationReceipt, err error) {
+	if err != nil {
+		var receipt *machine.OperationReceipt
+		if r.ID != "" {
+			receipt = &r
+		}
+		respondError(w, err, receipt)
+		return
+	}
+	jsonResponse(w, 200, r)
+}
+
+func (s *Server) readReceipt(ctx context.Context, m v1.Machine, id string) (machine.OperationReceipt, error) {
+	if m.Backend == "local" {
+		return s.ops.Query(id)
+	}
+	return s.docker.QueryOperation(ctx, m.ID, id)
+}
+
+func (s *Server) query(w http.ResponseWriter, r *http.Request) {
+	m, id, ok := s.operationTarget(w, r)
+	if !ok {
+		return
+	}
+	receipt, err := s.readReceipt(r.Context(), m, id)
+	sendReceipt(w, receipt, err)
+}
+
+func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
+	m, id, ok := s.operationTarget(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	var receipt machine.OperationReceipt
+	var err error
+	if m.Backend == "local" {
+		receipt, err = s.ops.Cancel(ctx, id)
+	} else {
+		receipt, err = s.docker.CancelOperation(ctx, m.ID, id)
+	}
+	sendReceipt(w, receipt, err)
+}
+
+func (s *Server) readOutput(ctx context.Context, m v1.Machine, id, stream string, offset int64, limit int) (machine.OutputChunk, error) {
+	if m.Backend == "local" {
+		return s.ops.ReadOutput(id, stream, offset, limit)
+	}
+	return s.docker.ReadOperationOutput(ctx, m.ID, id, stream, offset, limit)
+}
+
+func number(r *http.Request, name string, def int64) (int64, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid %s", name)
+	}
+	return n, nil
+}
+
+func (s *Server) output(w http.ResponseWriter, r *http.Request) {
+	m, id, ok := s.operationTarget(w, r)
+	if !ok {
+		return
+	}
+	stream := r.URL.Query().Get("stream")
+	if stream == "" {
+		stream = "stdout"
+	}
+	offset, e := number(r, "offset", 0)
+	limit, e2 := number(r, "limit", machine.MaxOutputChunk)
+	if e != nil || e2 != nil || limit == 0 || limit > machine.MaxOutputChunk || (stream != "stdout" && stream != "stderr") {
+		fail(w, 400, "invalid_range", errors.New("invalid stream, offset or limit"), nil)
+		return
+	}
+	chunk, err := s.readOutput(r.Context(), m, id, stream, offset, int(limit))
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	jsonResponse(w, 200, chunk)
+}

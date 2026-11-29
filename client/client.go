@@ -1,0 +1,212 @@
+// Package client consumes the versioned GAM Machine HTTP API.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
+)
+
+type Client struct {
+	base  string
+	token string
+	http  *http.Client
+}
+
+type APIError struct {
+	Status int
+	Detail v1.Error
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("GAM HTTP %d %s: %s", e.Status, e.Detail.Code, e.Detail.Message)
+}
+
+func New(base, token string) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || u.RawPath != "" {
+		return nil, errors.New("GAM endpoint must be a base HTTP(S) URL")
+	}
+	if u.Scheme != "https" {
+		ip := net.ParseIP(u.Hostname())
+		if u.Scheme != "http" || (u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())) {
+			return nil, errors.New("plain HTTP is allowed only for loopback")
+		}
+	}
+	if token == "" || strings.ContainsAny(token, " \r\n\t") {
+		return nil, errors.New("bearer token required")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &Client{base: strings.TrimSuffix(u.String(), "/"), token: token, http: &http.Client{
+		Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+func (c *Client) request(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+v1.Prefix+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		e := &APIError{Status: resp.StatusCode}
+		if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&e.Detail); err != nil {
+			e.Detail.Code = "http_error"
+			e.Detail.Message = resp.Status
+		}
+		return nil, e
+	}
+	return resp, nil
+}
+
+func (c *Client) json(ctx context.Context, method, path string, body, result any) error {
+	var src io.Reader
+	ctype := ""
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		src = bytes.NewReader(b)
+		ctype = "application/json"
+	}
+	resp, err := c.request(ctx, method, path, ctype, src)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if result == nil {
+		_, err = io.Copy(io.Discard, resp.Body)
+		return err
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(result)
+}
+
+func segment(s string) string                  { return url.PathEscape(s) }
+func mp(id string) string                      { return "/machines/" + segment(id) }
+func op(mid, id string) string                 { return mp(mid) + "/operations/" + segment(id) }
+func qp(path string, values url.Values) string { return path + "?" + values.Encode() }
+func filePath(id, path string) string          { return qp(mp(id)+"/file", url.Values{"path": {path}}) }
+
+func (c *Client) ListMachines(ctx context.Context) ([]v1.Machine, error) {
+	var r []v1.Machine
+	err := c.json(ctx, "GET", "/machines", nil, &r)
+	return r, err
+}
+func (c *Client) CreateMachine(ctx context.Context, req v1.CreateMachine) (v1.Machine, error) {
+	var r v1.Machine
+	err := c.json(ctx, "POST", "/machines", req, &r)
+	return r, err
+}
+func (c *Client) InspectMachine(ctx context.Context, id string) (v1.Machine, error) {
+	var r v1.Machine
+	err := c.json(ctx, "GET", mp(id), nil, &r)
+	return r, err
+}
+func (c *Client) StartMachine(ctx context.Context, id string) error {
+	return c.json(ctx, "POST", mp(id)+"/start", nil, nil)
+}
+func (c *Client) StopMachine(ctx context.Context, id string) error {
+	return c.json(ctx, "POST", mp(id)+"/stop", nil, nil)
+}
+func (c *Client) RemoveMachine(ctx context.Context, id string) error {
+	return c.json(ctx, "DELETE", mp(id), nil, nil)
+}
+
+func (c *Client) ListWorkspaces(ctx context.Context) ([]v1.Workspace, error) {
+	var r []v1.Workspace
+	err := c.json(ctx, "GET", "/workspaces", nil, &r)
+	return r, err
+}
+func (c *Client) CreateWorkspace(ctx context.Context) (v1.Workspace, error) {
+	var r v1.Workspace
+	err := c.json(ctx, "POST", "/workspaces", nil, &r)
+	return r, err
+}
+func (c *Client) RemoveWorkspace(ctx context.Context, id string) error {
+	return c.json(ctx, "DELETE", "/workspaces/"+segment(id), nil, nil)
+}
+
+func (c *Client) List(ctx context.Context, id, path string) ([]machine.Entry, error) {
+	var r []machine.Entry
+	err := c.json(ctx, "GET", qp(mp(id)+"/files", url.Values{"path": {path}}), nil, &r)
+	return r, err
+}
+func (c *Client) MkdirAll(ctx context.Context, id, path string) error {
+	return c.json(ctx, "POST", qp(mp(id)+"/directories", url.Values{"path": {path}}), nil, nil)
+}
+func (c *Client) RemoveFile(ctx context.Context, id, path string) error {
+	return c.json(ctx, "DELETE", filePath(id, path), nil, nil)
+}
+func (c *Client) Upload(ctx context.Context, id, path string, src io.Reader) (int64, error) {
+	resp, err := c.request(ctx, "PUT", filePath(id, path), "application/octet-stream", src)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	var r v1.Transfer
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r)
+	return r.Bytes, err
+}
+func (c *Client) Download(ctx context.Context, id, path string, dst io.Writer) (int64, error) {
+	resp, err := c.request(ctx, "GET", filePath(id, path), "", nil)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	n, err := io.Copy(dst, resp.Body)
+	if err == nil && resp.Trailer.Get("Gam-Error") != "" {
+		err = errors.New("GAM download failed after streaming began")
+	}
+	return n, err
+}
+func (c *Client) receipt(ctx context.Context, method, path string, req any) (machine.OperationReceipt, error) {
+	var r machine.OperationReceipt
+	err := c.json(ctx, method, path, req, &r)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Detail.Receipt != nil {
+		r = *apiErr.Detail.Receipt
+	}
+	return r, err
+}
+func (c *Client) SubmitOperation(ctx context.Context, mid, id string, req machine.OperationRequest) (machine.OperationReceipt, error) {
+	return c.receipt(ctx, "PUT", op(mid, id), req)
+}
+func (c *Client) QueryOperation(ctx context.Context, mid, id string) (machine.OperationReceipt, error) {
+	return c.receipt(ctx, "GET", op(mid, id), nil)
+}
+func (c *Client) CancelOperation(ctx context.Context, mid, id string) (machine.OperationReceipt, error) {
+	return c.receipt(ctx, "POST", op(mid, id)+"/cancel", nil)
+}
+func (c *Client) ReadOutput(ctx context.Context, mid, id, stream string, offset int64, limit int) (machine.OutputChunk, error) {
+	var r machine.OutputChunk
+	err := c.json(ctx, "GET", qp(op(mid, id)+"/output", url.Values{"stream": {stream}, "offset": {strconv.FormatInt(offset, 10)}, "limit": {strconv.Itoa(limit)}}), nil, &r)
+	return r, err
+}
