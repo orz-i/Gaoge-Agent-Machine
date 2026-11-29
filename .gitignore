@@ -1,0 +1,6 @@
+/.gam/
+/bin/
+/dist/
+/gam
+.DS_Store
+*.test

@@ -1,0 +1,108 @@
+# Gaoge Agent Machine (GAM) 建设规划
+
+状态：M0 规划稿，待首次独立仓库初始化后进入实施
+规划起始：2026-11-29。
+目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
+
+## 1. 目标与边界
+
+GAM 是计算环境基础设施，而非 Agent 执行框架。对外提供 Machine 生命周期、Workspace、文件、进程、终端及后续浏览器/桌面能力。GAS 负责选择 Machine、业务授权和 Agent Tool 接线；GAR 负责推理、Agent 执行与恢复。GAM 负责物理操作的实际结果、资源隔离、取消和查询，不能凭上层请求断开推断操作已取消，也不自行重放结果不明的操作。
+
+首期部署：单机个人/自托管服务。Linux 容器为默认隔离环境，macOS/Linux 原生执行为显式信任模式。暂不承诺公共多租户、Windows、微虚拟机、分布式调度或透明迁移。不同部署形式消费同一 Core，不增加 Agent Loop、Tool Schema、模型路由、业务记忆、审批工作流或 Agent Session。
+
+## 2. 横向调研与技术选择
+
+| 对象 | 借鉴 | 当前决策 |
+|---|---|---|
+| Daytona | Sandbox 生命周期、文件与进程 API、持久化、guest daemon | Machine 作为统一资源身份；仅在真正需要时增加轻量 guest runner |
+| E2B | 计算环境、命令、PTY、桌面一体化；microVM 隔离 | 对齐消费体验，microVM 延后 |
+| OpenHands | Local / Docker / Remote Workspace，同一 API 多种环境 | 同一 Machine API；不复制 Agent Server 或 Agent SDK |
+| Docker Engine / OCI | 生命周期、资源与命名空间隔离、镜像、卷 | 优先复用现成 Engine API，避免自行实现 OCI runtime |
+| Go os.Root | 路径约束文件 API | 优先标准库；工作目录约束不等于进程沙箱 |
+| Playwright | BrowserContext、页面与浏览器会话 | M4 评估接入现有浏览器，不自研浏览器协议 |
+| RokBot | 常驻个人计算环境、远程接管 | 产品体验参考，不直接移植其后端 |
+
+参考：
+- https://www.daytona.io/docs/en/architecture/
+- https://www.daytona.io/docs/en/persistence/
+- https://www.daytona.io/docs/en/file-system-operations/
+- https://e2b.dev/
+- https://github.com/OpenHands/docs/blob/main/sdk/arch/overview.mdx
+- https://docs.docker.com/engine/security/
+- https://docs.docker.com/engine/containers/resource_constraints
+- https://docs.docker.com/engine/storage/bind-mounts/
+- https://go.dev/blog/osroot
+- https://playwright.dev/docs/browser-contexts
+
+首期使用单 Go Module、Go 标准库优先，建议最低 Go 1.25，结合实际使用的 API 与 CI 确定。Docker 采用官方 Engine API 客户端，PTY 采用成熟轻量库，持久化元数据仅在服务恢复有实际需求时引入单机 SQLite（优先无 CGO 方案，具体依赖待验证）。无 Redis、消息队列、Kubernetes、通用插件框架。独立 Git 仓库与远端地址、许可证待初始化确认。
+
+## 3. 最小领域模型
+
+- Machine：稳定 ID、backend、实例 generation、状态、能力、配置及资源限制。后端事实决定实际生命周期；Local 是绑定已有主机的逻辑环境，其停止/销毁不操作主机电源或删除用户目录。
+- Workspace：受授权的工作目录或卷。v0 每个 Machine 有一个主工作空间，数据生命周期可独立；只允许明确授权的挂载，不默认为任意宿主路径。
+- Operation：需异步执行/查询的物理操作身份，绑定 Machine ID、generation、请求及结果。同步只读文件操作直接返回。
+- ResourceSession：PTY、Browser、Desktop 等具有自身生命周期的连接/资源。终端输出流重连与真实进程是否仍存在分开处理。
+
+Machine 生命周期：creating / running / stopped / deleting / deleted / error（按真实支持的能力实现，不假装支持 pause）。
+Operation：accepted / running / succeeded / failed / cancelled / unknown。进程正常结束且退出码非零是已观察到的结果，不是调度失败。查询原始退出码、时间、输出引用及错误。
+同一调用者、Machine generation 和 Operation ID 绑定相同请求；重复提交同一请求返回已有事实，不同请求冲突。提交前记录必要操作身份；如果外部操作结果无法确认则返回 unknown，不自动重新执行。未知并不等于失败或成功，后续有真实证据可更新。
+不要为了理论上的 exactly-once 制造 Agent 级状态机。
+
+## 4. 结构与消费方式
+
+```text
+cmd/gam/                # CLI / serve 子命令
+machine/                # 公开 Go API：资源、能力、Operation
+internal/local/         # 受信任原生环境
+internal/container/     # Docker / OCI 后端
+internal/state/         # 单机元数据，按真实需求增加
+internal/server/        # HTTP/SSE 接线（M3）
+client/                 # Go HTTP Client（M3）
+docs/                   # 本规划及必要的接口文档
+```
+
+后端按能力组合；不设计巨型万能 Backend 接口。初期仅将已验证存在两个实现的稳定行为抽象。File/Process/Terminal 在本机和容器中共享语义，不强迫不同后端声明相同能力。若 Docker exec 不能提供可靠的单进程退出、取消、输出恢复，则评估最小 in-machine runner，由其记录实际进程结果；CLI 断开不视为进程终止。
+
+SDK 优先于协议。M3 提供 versioned HTTP 命令、Operation 查询、输出流及 PTY 双向连接，默认本机绑定或 Unix socket；远程入口要求身份校验、资源授权和加密通道。服务与 CLI 复用同一 Core。独立 Machine 服务不接受 Agent ID 作为唯一授权依据；不开放 Docker daemon 的透传接口。
+
+## 5. 实施工作项
+
+| ID | 阶段 | 工作项与交付 | 完成条件 | 依赖 |
+|---|---|---|---|---|
+| GAM-01 | M0 | 独立仓库与工程基线 | Git 根目录为 GAM；Go Module；最小构建/测试命令 | 无 |
+| GAM-02 | M1 | Machine + Workspace + Local | 显式绑定临时目录，创建/查询/释放，真实 SDK/CLI 文件及命令操作 | 01 |
+| GAM-03 | M1 | 文件与资源边界 | 流式读写、目录、上传/下载；仅访问授权范围，文件权限与大小限制明确 | 01 |
+| GAM-04 | M1 | Process + PTY | stdout/stderr、退出码、超时/取消、终端输入输出及关闭；实际 macOS/Linux 验证 | 02 |
+| GAM-05 | M2 | Linux 容器 Machine | 真实 OCI 镜像创建/启动/停止/删除；持久化卷；容器内文件与执行 | 02 |
+| GAM-06 | M2 | 容器隔离与资源 | 非特权配置、最小挂载、资源限制、网络策略、宿主控制面隔离；实测 | 05 |
+| GAM-07 | M2 | Operation 与重连恢复 | 去重、查询、进程实际取消、输出重连、服务重启后恢复可核对结果；无法核对明确 unknown | 04,05 |
+| GAM-08 | M3 | 独立 GAM Server + Client | SDK/CLI/HTTP 使用同一 Core；本机认证与授权；流式日志和终端；跨进程集成测试 | 06,07 |
+| GAM-09 | M3 | 部署及版本验收 | macOS 本机、Linux 容器及服务真实演示；文档、制品、依赖清单 | 08 |
+| GAM-10 | M4 | Browser | 独立浏览器会话、页面与截图；可信本地网页验收 | 08 |
+| GAM-11 | M4 | Desktop | 显式能力支持、屏幕与输入、用户接管、会话回收；优先 Linux 容器环境 | 08 |
+| GAM-12 | M4 | Remote Machine | 通过 GAM 原生协议连接受信任节点，资源授权、断线查询与恢复 | 08 |
+| GAM-13 | M5 | GAS / GAR 集成 | GAS 通过 SDK 或 HTTP Adapter 注入物理操作，GAR 消费结果，不改变 GAM Core | 09；GAS/GAR 基线可用 |
+
+GAM-03/04 与 05 在最小类型冻结后可并行；06 与 07 可并行；10/11/12 各自可独立推进。M1/M2 先后只为压低公共接口猜测成本，不要求一次完成所有平台。
+
+## 6. 版本出口
+
+v0.1（M1+M2）：在真实本机和容器环境中独立执行、持久化工作区、查询/取消物理操作。默认不暴露远程命令接口。
+v0.2（M3）：单机长期运行的 Machine Server，SDK/CLI/HTTP 同契约，带可验证的授权及重连。
+v0.3（M4）：浏览器、桌面、远程 Machine。
+M5：仅负责集成验收，不作为 v0.1–v0.3 的交付前置。
+
+每个里程碑必须有真实端到端样例：创建临时 Machine/Workspace，读写文件，运行确定性的任务、读取结果、停止/重启验证工作区，清理资源。针对取消/超时、断线、权限隔离和状态恢复补必要的集成测试。Linux 测试应在 Linux 实际运行，Mac Docker 的 Linux VM 不能代替原生 Linux 服务验收。
+
+## 7. 工程约束
+
+- 先实现实际能力，再抽象公共接口；严格控制依赖、代码和测试增长。
+- 原生本机是信任模式，不能向不受信任的调用者承诺 shell 文件隔离；容器也不是强多租户安全边界。
+- 工作区数据与临时 Machine 状态区分；删除或清理只影响明确由 GAM 管理的资源。
+- 不因网络断开自动重复有副作用的请求；只保留物理操作需要的最小事实。
+- M1/M2 采用快速本地验收，CI 保持轻量（格式、构建、核心测试），实际环境验证通过后再扩展。
+- 不同时修改 GAR、GAS、Gaoge。GAS 集成前复核其最新版消费接口；旧 Gaoge/agent-server 的 Device 协议可作参考，不作为 GAM 公共合同。
+
+## 8. 版本验收进度
+
+2026-11-29：首期工程环境为 Go、macOS ARM64 及 Linux ARM64 容器；GAM-01 尚待实施。
