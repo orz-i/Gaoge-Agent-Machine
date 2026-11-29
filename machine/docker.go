@@ -28,6 +28,7 @@ var ErrUnmanagedResource = errors.New("resource is not managed by GAM")
 // the client only.
 type Docker struct {
 	client *client.Client
+	scope  string
 }
 
 // OpenDocker uses the standard Docker environment and an optional explicit host.
@@ -63,7 +64,7 @@ func resourceName(prefix string) string {
 func (d *Docker) CreateWorkspace(ctx context.Context) (string, error) {
 	name := resourceName("gam-workspace-")
 	_, err := d.client.VolumeCreate(ctx, client.VolumeCreateOptions{
-		Name: name, Driver: "local", Labels: map[string]string{dockerOwnerLabel: dockerWorkspaceLabel},
+		Name: name, Driver: "local", Labels: d.resourceLabels(dockerWorkspaceLabel),
 	})
 	if err != nil {
 		return name, fmt.Errorf("create workspace %s: %w", name, err)
@@ -79,7 +80,7 @@ func (d *Docker) workspace(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if r.Volume.Name != name || r.Volume.Driver != "local" || r.Volume.Labels[dockerOwnerLabel] != dockerWorkspaceLabel || len(r.Volume.Options) > 0 {
+	if r.Volume.Name != name || r.Volume.Driver != "local" || !d.ownsResource(r.Volume.Labels, dockerWorkspaceLabel) || len(r.Volume.Options) > 0 {
 		return ErrUnmanagedResource
 	}
 	return nil
@@ -130,7 +131,7 @@ func (d *Docker) Create(ctx context.Context, cfg ContainerConfig) (ContainerInfo
 			// Pin the inspected content ID so a concurrent tag change cannot
 			// introduce unvalidated image volumes between inspect and create.
 			Image: image.ID, Entrypoint: []string{"/bin/sh", "-c"}, Cmd: []string{"exec sleep infinity"},
-			WorkingDir: dockerWorkspacePath, User: "0:0", Labels: map[string]string{dockerOwnerLabel: dockerMachineLabel},
+			WorkingDir: dockerWorkspacePath, User: "0:0", Labels: d.resourceLabels(dockerMachineLabel),
 			Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, StopSignal: "SIGTERM",
 		},
 		HostConfig: containerHostConfig(cfg),
@@ -150,13 +151,24 @@ func (d *Docker) inspectOwned(ctx context.Context, id string) (container.Inspect
 	if strings.TrimSpace(id) == "" {
 		return container.InspectResponse{}, errors.New("machine ID required")
 	}
+	if d.scope != "" && !fullDockerContainerID.MatchString(id) {
+		return container.InspectResponse{}, ErrUnmanagedResource
+	}
 	r, err := d.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return container.InspectResponse{}, err
 	}
 	c := r.Container
-	if c.Config == nil || c.Config.Labels[dockerOwnerLabel] != dockerMachineLabel {
+	if c.Config == nil || !d.ownsResource(c.Config.Labels, dockerMachineLabel) {
 		return container.InspectResponse{}, ErrUnmanagedResource
+	}
+	if d.scope != "" {
+		if c.ID != id {
+			return container.InspectResponse{}, ErrUnmanagedResource
+		}
+		if err := d.scopedMachineVolumes(ctx, c); err != nil {
+			return container.InspectResponse{}, err
+		}
 	}
 	return c, nil
 }
