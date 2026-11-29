@@ -29,6 +29,12 @@ func runContainer(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	id := flags.String("id", "", "GAM machine ID")
 	image := flags.String("image", "", "preloaded Linux image")
 	workspace := flags.String("workspace", "", "GAM workspace volume name")
+	nanoCPUs := flags.Int64("nano-cpus", 0, "CPU quota in billionths of a CPU (0: default)")
+	memory := flags.Int64("memory", 0, "RAM limit in bytes (0: default)")
+	pids := flags.Int64("pids", 0, "process/thread limit (0: default)")
+	network := flags.String("network", "", "network mode: none (default) or bridge")
+	tmpfs := flags.Int64("tmpfs", 0, "/tmp capacity in bytes (0: default)")
+	shm := flags.Int64("shm", 0, "/dev/shm capacity in bytes (0: default)")
 	dir := flags.String("dir", ".", "command directory within workspace")
 	timeout := flags.Duration("timeout", 0, "operation timeout (0 means none)")
 	withInput := flags.Bool("stdin", false, "read bounded stdin before dispatch")
@@ -74,7 +80,10 @@ func runContainer(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	case "workspace-rm":
 		return d.RemoveWorkspace(ctx, *workspace)
 	case "create":
-		info, err := d.Create(ctx, machine.ContainerConfig{Image: *image, Workspace: *workspace})
+		info, err := d.Create(ctx, machine.ContainerConfig{
+			Image: *image, Workspace: *workspace, NanoCPUs: *nanoCPUs, Memory: *memory,
+			PidsLimit: *pids, NetworkMode: *network, TmpfsSize: *tmpfs, ShmSize: *shm,
+		})
 		if info.ID != "" {
 			if encodeErr := json.NewEncoder(stdout).Encode(info); encodeErr != nil {
 				return encodeErr

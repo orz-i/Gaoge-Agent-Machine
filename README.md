@@ -50,14 +50,60 @@ printf hello | /tmp/gam container write --id "$id" result
 /tmp/gam container workspace-rm --workspace "$ws"
 ```
 
-The guest image reuses the local file CLI for workspace-relative file
-operations. Generic Linux images supporting sh/sleep can run commands without
-the guest file API. Container networking is disabled by default; the Engine
-remains a trusted control plane. Full resource policies are GAM-06.
-Command output is streamed; optional input is bounded before dispatch.
-A disconnected or timed-out exec returns its identity and an unknown outcome,
-not a cancellation receipt. Per-process cancellation and durable reconciliation
-are GAM-07.
+The guest image reuses the local file and operation CLI. Generic Linux images
+supporting sh/sleep can run direct commands; guest file and durable operation
+APIs require GAM in the image. Images declaring Docker volumes are rejected.
+Machines default to 1 CPU, 512 MiB RAM (no swap), 128 PIDs, network `none`,
+and 64 MiB each for `/tmp` and `/dev/shm`. Override on `container create` with
+`--nano-cpus`, `--memory`, `--pids`, `--network`, `--tmpfs`, and `--shm`
+(byte-based size flags). Explicit `bridge` enables ordinary Docker networking,
+not an egress allowlist. Containers run as UID 0 with capabilities dropped,
+no-new-privileges, and no privileged mode or host bind mounts. This is a
+trusted single-operator boundary; the rootfs and workspace have no enforced
+disk quota. The Engine is a trusted control plane.
+
+## Durable operations
+
+For long-running work use `operation` on a trusted local machine or
+`container op-*` on a GAM guest. These use the same detached worker and
+persisted operation records. A stable operation ID deduplicates an identical
+request within its machine generation; a conflicting request or generation
+is rejected. Query and output can be called from a new SDK/CLI process.
+`cancel` requests termination of the active process group and records the
+observed result. An interrupted worker without a terminal receipt is `unknown`
+and is never automatically replayed. A terminal receipt survives a container
+stop/start; restart of an interrupted execution does not restart the command.
+Guest state resides in the machine's private writable rootfs and is removed
+with the machine. Keep the machine running to access its operation API.
+Local state must be a private directory outside the workspace. Workloads and
+their state directories share the executor identity; receipts are not an
+adversarial tamper-proof audit log. Each output stream retains at most 8 MiB;
+operation input is bounded at 8 MiB. Output returns base64 data, next byte
+offset, and a completeness flag. State retention is managed by the operator.
+
+```sh
+# Local: use a stable binary and a private state directory.
+gam operation submit --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1 -- /bin/sh -c 'printf hello'
+gam operation query --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1
+gam operation output --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1
+# Container: use an existing running GAM guest.
+gam container op-submit --id "$id" --operation-id job1 -- /bin/sh -c 'printf hello'
+gam container op-query --id "$id" --operation-id job1
+gam container op-output --id "$id" --operation-id job1 --offset 0
+gam container op-cancel --id "$id" --operation-id job1
+```
+
+Direct `run` is a separate synchronous transport API. A timed-out or disconnected
+Docker exec yields its identity and an unknown outcome, not a cancellation
+receipt; use a durable operation where query/cancel/reconnect is required.
+
+## v0.1 acceptance
+
+Run `./scripts/verify-v01.sh` with a reachable Linux Docker Engine and preloaded
+`node:24-bookworm-slim` and `postgres:16-alpine` images (override with
+`GAM_DOCKER_IMAGE` and `GAM_DOCKER_VOLUME_IMAGE`). It exercises real local and
+Docker workloads, the race detector, vet, Linux test binaries, and CLI
+reconnect, using and cleaning up dedicated resources.
 
 Run real Docker integration tests with `GAM_DOCKER_IMAGE` and optionally
 `GAM_DOCKER_GUEST_IMAGE` set to preloaded images:
