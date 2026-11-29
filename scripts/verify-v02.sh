@@ -30,6 +30,10 @@ go test -race -count=1 -timeout 150s ./...
 "$tmp/gam" version
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$tmp/gam-linux" ./cmd/gam
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$tmp/integration.test" ./integration
+# Match the package working directory used by go test, so checks for private
+# files outside the repository resolve a dedicated, read-only fixture root.
+mkdir -p "$tmp/repo/integration"
 docker run --rm --network none --read-only --mount "type=bind,source=$tmp,target=/test,readonly" --tmpfs /tmp:rw,exec,size=128m \
+  --workdir /test/repo/integration \
   -e GAM_SERVER_BINARY=/test/gam-linux "$base" /test/integration.test -test.v -test.timeout=90s
 printf '\nv0.2 service acceptance PASS\n'
