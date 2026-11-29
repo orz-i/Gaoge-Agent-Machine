@@ -12,6 +12,8 @@ type Machine struct {
 	Workspace string        `json:"workspace"`
 	Image     string        `json:"image,omitempty"`
 	Terminal  bool          `json:"terminal"`
+	Browser   bool          `json:"browser"`
+	Desktop   bool          `json:"desktop"`
 }
 
 type Workspace struct {
