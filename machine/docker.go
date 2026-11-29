@@ -22,8 +22,10 @@ const (
 
 var ErrUnmanagedResource = errors.New("resource is not managed by GAM")
 
-// Docker is a backend connected to a trusted Docker Engine. It does not own
-// the daemon or the lifetime of the containers. Close releases the client only.
+// Docker is a backend connected to a trusted Linux Docker Engine. Containers
+// share its kernel: this is neither a VM nor a public multi-tenant boundary.
+// It does not own the daemon or the lifetime of the containers. Close releases
+// the client only.
 type Docker struct {
 	client *client.Client
 }
@@ -43,11 +45,6 @@ func OpenDocker(host string) (*Docker, error) {
 }
 
 func (d *Docker) Close() error { return d.client.Close() }
-
-type ContainerConfig struct {
-	Image     string
-	Workspace string // name of a GAM-owned Docker volume
-}
 
 type ContainerInfo struct {
 	Info
@@ -98,26 +95,45 @@ func (d *Docker) RemoveWorkspace(ctx context.Context, name string) error {
 
 // Create creates a stopped Machine using a preloaded Linux image providing
 // /bin/sh and sleep. The image's entrypoint is not used. No host paths or
-// Docker socket are mounted, and the default network is disabled.
+// Docker socket are mounted, and the default network is disabled. Images
+// declaring VOLUME are rejected, even at /workspace, to avoid implicit anonymous
+// volumes. The private root filesystem stays writable for guest state (GAM-07).
 func (d *Docker) Create(ctx context.Context, cfg ContainerConfig) (ContainerInfo, error) {
-	if strings.TrimSpace(cfg.Image) == "" {
-		return ContainerInfo{}, errors.New("image is required")
+	cfg, err := normalizeContainerConfig(cfg)
+	if err != nil {
+		return ContainerInfo{}, err
 	}
 	if err := d.workspace(ctx, cfg.Workspace); err != nil {
 		return ContainerInfo{}, fmt.Errorf("workspace: %w", err)
 	}
+	engine, err := d.client.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return ContainerInfo{}, fmt.Errorf("inspect Docker Engine: %w", err)
+	}
+	if err := validateDockerResources(engine.Info, cfg); err != nil {
+		return ContainerInfo{}, err
+	}
+	image, err := d.client.ImageInspect(ctx, cfg.Image)
+	if err != nil {
+		return ContainerInfo{}, fmt.Errorf("inspect image: %w", err)
+	}
+	if image.ID == "" || image.Config == nil || image.Os != "linux" {
+		return ContainerInfo{}, errors.New("image must have a Linux image ID and configuration")
+	}
+	if len(image.Config.Volumes) != 0 {
+		return ContainerInfo{}, errors.New("image-declared volumes are unsupported; use only the GAM workspace")
+	}
 	name := resourceName("gam-machine-")
-	initProcess := true
 	r, err := d.client.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{
-			Image: cfg.Image, Entrypoint: []string{"/bin/sh", "-c"}, Cmd: []string{"exec sleep infinity"},
+			// Pin the inspected content ID so a concurrent tag change cannot
+			// introduce unvalidated image volumes between inspect and create.
+			Image: image.ID, Entrypoint: []string{"/bin/sh", "-c"}, Cmd: []string{"exec sleep infinity"},
 			WorkingDir: dockerWorkspacePath, User: "0:0", Labels: map[string]string{dockerOwnerLabel: dockerMachineLabel},
+			Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, StopSignal: "SIGTERM",
 		},
-		HostConfig: &container.HostConfig{
-			NetworkMode: "none", CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges:true"}, Init: &initProcess,
-			Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: cfg.Workspace, Target: dockerWorkspacePath, VolumeOptions: &mount.VolumeOptions{NoCopy: true}}},
-		},
+		HostConfig: containerHostConfig(cfg),
 	})
 	if err != nil {
 		return ContainerInfo{}, fmt.Errorf("create machine %s: %w", name, err)
