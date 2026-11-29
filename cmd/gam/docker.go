@@ -11,7 +11,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
-const dockerUsage = "usage: gam container {workspace-create,workspace-rm,create,info,start,stop,rm,run,ls,read,write,mkdir,rm-file} [flags]"
+const dockerUsage = "usage: gam container {workspace-create,workspace-rm,create,info,start,stop,rm,run,ls,read,write,mkdir,rm-file,op-submit,op-query,op-cancel,op-output} [flags]"
 
 func runContainer(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
@@ -19,6 +19,10 @@ func runContainer(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return nil
 	}
 	action := args[0]
+	switch action {
+	case "op-submit", "op-query", "op-cancel", "op-output":
+		return runContainerOperation(ctx, args, stdin, stdout, stderr)
+	}
 	flags := flag.NewFlagSet("container "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	host := flags.String("docker-host", "", "Docker Engine address (defaults to Docker environment)")
