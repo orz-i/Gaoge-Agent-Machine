@@ -1,0 +1,406 @@
+package integration
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
+)
+
+type serviceProcess struct {
+	cmd    *exec.Cmd
+	client *client.Client
+	url    string
+	done   chan error
+}
+
+func startService(t *testing.T, binary, token string, args []string) *serviceProcess {
+	t.Helper()
+	cmd := exec.Command(binary, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := &serviceProcess{cmd: cmd, done: make(chan error, 1)}
+	ready := make(chan string, 1)
+	go func() {
+		scan := bufio.NewScanner(out)
+		if scan.Scan() {
+			ready <- scan.Text()
+		} else {
+			ready <- ""
+		}
+		for scan.Scan() {
+		}
+	}()
+	go func() { p.done <- cmd.Wait() }()
+	t.Cleanup(func() { p.stop(t) })
+	select {
+	case p.url = <-ready:
+		if !strings.HasPrefix(p.url, "http://127.0.0.1:") {
+			t.Fatalf("invalid server ready address: %q", p.url)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server startup timeout")
+	}
+	p.client, err = client.New(p.url, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func (p *serviceProcess) stop(t *testing.T) {
+	t.Helper()
+	if p.cmd == nil {
+		return
+	}
+	cmd := p.cmd
+	p.cmd = nil
+	if p.client != nil {
+		p.client.Close()
+	}
+	_ = cmd.Process.Signal(os.Interrupt)
+	select {
+	case err := <-p.done:
+		if err != nil {
+			t.Errorf("service exit: %v", err)
+		}
+	case <-time.After(12 * time.Second):
+		_ = cmd.Process.Kill()
+		<-p.done
+		t.Error("service did not shut down")
+	}
+}
+
+func checkStatus(t *testing.T, err error, status int) {
+	t.Helper()
+	var e *client.APIError
+	if !errors.As(err, &e) || e.Status != status {
+		t.Fatalf("expected HTTP %d; got %v", status, err)
+	}
+}
+
+func waitReceipt(t *testing.T, ctx context.Context, c *client.Client, mid, id string) machine.OperationReceipt {
+	t.Helper()
+	for {
+		r, err := c.QueryOperation(ctx, mid, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Terminal() || r.State == machine.OperationUnknown {
+			return r
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func awaitOutput(t *testing.T, stream *client.EventStream, expect string) (int64, string) {
+	t.Helper()
+	var text string
+	var offset int64
+	for !strings.Contains(text, expect) {
+		e, err := stream.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Error != nil {
+			t.Fatal(e.Error.Message)
+		}
+		if e.Stream == "stdout" && e.Chunk != nil {
+			text += string(e.Chunk.Data)
+			offset = e.Chunk.NextOffset
+		}
+	}
+	return offset, text
+}
+
+func readToTerminal(t *testing.T, stream *client.EventStream) (string, string, machine.OperationReceipt) {
+	t.Helper()
+	var out, errOut strings.Builder
+	for {
+		e, err := stream.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Error != nil {
+			t.Fatal(e.Error.Message)
+		}
+		if e.Chunk != nil {
+			if e.Stream == "stdout" {
+				out.Write(e.Chunk.Data)
+			} else if e.Stream == "stderr" {
+				errOut.Write(e.Chunk.Data)
+			}
+		}
+		if e.Receipt != nil && (e.Receipt.Terminal() || e.Receipt.State == machine.OperationUnknown) {
+			return out.String(), errOut.String(), *e.Receipt
+		}
+	}
+}
+
+func testFiles(t *testing.T, ctx context.Context, c *client.Client, id string) {
+	t.Helper()
+	if err := c.MkdirAll(ctx, id, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.Upload(ctx, id, "docs/a b.txt", strings.NewReader("data")); err != nil || n != 4 {
+		t.Fatalf("upload: %d %v", n, err)
+	}
+	var b bytes.Buffer
+	if n, err := c.Download(ctx, id, "docs/a b.txt", &b); err != nil || n != 4 || b.String() != "data" {
+		t.Fatalf("download: %q %d %v", b.String(), n, err)
+	}
+	entries, err := c.List(ctx, id, "docs")
+	if err != nil || len(entries) != 1 || entries[0].Name != "a b.txt" {
+		t.Fatalf("list: %+v %v", entries, err)
+	}
+	if err = c.RemoveFile(ctx, id, "docs/a b.txt"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = c.List(ctx, id, "docs")
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("remove: %+v %v", entries, err)
+	}
+}
+
+func testPTY(t *testing.T, ctx context.Context, c *client.Client, ws string) {
+	t.Helper()
+	term, err := c.OpenTerminal(ctx, "local", machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; read x; stty size; printf 'value:%s' \"$x\""}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	var out strings.Builder
+	for !strings.Contains(out.String(), "ready") {
+		msg, err := term.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Write(msg.Data)
+	}
+	if err = term.Resize(31, 91); err != nil {
+		t.Fatal(err)
+	}
+	if err = term.Input([]byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		msg, err := term.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Write(msg.Data)
+		if msg.Type == "exit" {
+			if msg.Result == nil || msg.Result.ExitCode != 0 {
+				t.Fatalf("PTY result: %+v", msg)
+			}
+			break
+		}
+	}
+	if !strings.Contains(out.String(), "31 91") || !strings.Contains(out.String(), "value:hello") {
+		t.Fatalf("PTY output: %q", out.String())
+	}
+	live, err := c.OpenTerminal(ctx, "local", machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 1; printf late > terminal-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := live.Next()
+	if err != nil || !strings.Contains(string(msg.Data), "ready") {
+		live.Close()
+		t.Fatalf("PTY ready: %+v %v", msg, err)
+	}
+	live.Close()
+	time.Sleep(1200 * time.Millisecond)
+	if _, err = os.Stat(filepath.Join(ws, "terminal-late")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disconnected PTY continued: %v", err)
+	}
+}
+
+func TestServerProcess(t *testing.T) {
+	binary := os.Getenv("GAM_SERVER_BINARY")
+	if binary == "" {
+		t.Skip("set GAM_SERVER_BINARY to run cross-process service acceptance")
+	}
+	root := t.TempDir()
+	ws := filepath.Join(root, "workspace")
+	if err := os.Mkdir(ws, 0700); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(root, "state")
+	tokenFile := filepath.Join(root, "token")
+	var random [32]byte
+	rand.Read(random[:])
+	token := hex.EncodeToString(random[:])
+	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--token-file", tokenFile, "--workspace", ws, "--state-dir", state}
+	image := os.Getenv("GAM_DOCKER_GUEST_IMAGE")
+	if image != "" {
+		scope := "server-test-" + token[:16]
+		args = append(args, "--docker-scope", scope, "--image", image)
+		if host := os.Getenv("GAM_DOCKER_HOST"); host != "" {
+			args = append(args, "--docker-host", host)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	p := startService(t, binary, token, args)
+	c := p.client
+	bad, err := client.New(p.url, "wrong-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bad.Close()
+	_, err = bad.ListMachines(ctx)
+	checkStatus(t, err, 401)
+	_, err = bad.OpenTerminal(ctx, "local", machine.Command{Args: []string{"true"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	checkStatus(t, err, 401)
+	ms, err := c.ListMachines(ctx)
+	if err != nil || len(ms) != 1 || ms[0].ID != "local" || !ms[0].Terminal {
+		t.Fatalf("machines: %+v %v", ms, err)
+	}
+	_, err = c.InspectMachine(ctx, "missing")
+	checkStatus(t, err, 404)
+	checkStatus(t, c.StopMachine(ctx, "local"), 403)
+	_, err = c.Upload(ctx, "local", "../outside", strings.NewReader("bad"))
+	checkStatus(t, err, 400)
+	testFiles(t, ctx, c, "local")
+	testPTY(t, ctx, c, ws)
+
+	req := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7"}}}
+	r, err := c.SubmitOperation(ctx, "local", "reconnect", req)
+	if err != nil || r.ID != "reconnect" {
+		t.Fatalf("submit: %+v %v", r, err)
+	}
+	stream, err := c.Events(ctx, "local", "reconnect", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset, first := awaitOutput(t, stream, "first")
+	stream.Close()
+	p.stop(t)
+	p = startService(t, binary, token, args)
+	c = p.client
+	again, err := c.SubmitOperation(ctx, "local", "reconnect", req)
+	if err != nil || !again.AcceptedAt.Equal(r.AcceptedAt) {
+		t.Fatalf("dedupe: %+v %v", again, err)
+	}
+	stream, err = c.Events(ctx, "local", "reconnect", offset, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, errOut, receipt := readToTerminal(t, stream)
+	stream.Close()
+	if first+rest != "firstsecond" || errOut != "error" || receipt.ExitCode == nil || *receipt.ExitCode != 7 {
+		t.Fatalf("SSE: %q %q %+v", first+rest, errOut, receipt)
+	}
+	data, err := os.ReadFile(filepath.Join(ws, "count"))
+	if err != nil || string(data) != "x" {
+		t.Fatalf("replayed work: %q %v", data, err)
+	}
+	_, err = c.SubmitOperation(ctx, "local", "reconnect", machine.OperationRequest{Command: machine.Command{Args: []string{"true"}}})
+	checkStatus(t, err, 409)
+	long := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 20"}}}
+	if _, err = c.SubmitOperation(ctx, "local", "cancel", long); err != nil {
+		t.Fatal(err)
+	}
+	stream, err = c.Events(ctx, "local", "cancel", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitOutput(t, stream, "ready")
+	stream.Close()
+	r, err = c.CancelOperation(ctx, "local", "cancel")
+	if err != nil || r.State != machine.OperationCancelled {
+		t.Fatalf("cancel: %+v %v", r, err)
+	}
+
+	if image == "" {
+		return
+	}
+	volume, err := c.CreateWorkspace(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := c.CreateMachine(ctx, v1.CreateMachine{Image: image, Workspace: volume.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err = c.StopMachine(cleanup, m.ID); err != nil {
+			t.Error(err)
+		}
+		if err = c.RemoveMachine(cleanup, m.ID); err != nil {
+			t.Error(err)
+		}
+		if err = c.RemoveWorkspace(cleanup, volume.ID); err != nil {
+			t.Error(err)
+		}
+	}()
+	_, err = c.CreateMachine(ctx, v1.CreateMachine{Image: "unapproved", Workspace: volume.ID})
+	checkStatus(t, err, 403)
+	_, err = c.CreateMachine(ctx, v1.CreateMachine{Image: image, Workspace: volume.ID, NetworkMode: "bridge"})
+	checkStatus(t, err, 403)
+	if err = c.StartMachine(ctx, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	testFiles(t, ctx, c, m.ID)
+	dockerReq := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf guest; sleep 1; printf done"}}}
+	if _, err = c.SubmitOperation(ctx, m.ID, "guest", dockerReq); err != nil {
+		t.Fatal(err)
+	}
+	p.stop(t)
+	p = startService(t, binary, token, args)
+	c = p.client
+	got, err := c.InspectMachine(ctx, m.ID)
+	if err != nil || got.State != machine.Running {
+		t.Fatalf("machine after restart: %+v %v", got, err)
+	}
+	ms, err = c.ListMachines(ctx)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("persisted scope: %+v %v", ms, err)
+	}
+	vols, err := c.ListWorkspaces(ctx)
+	if err != nil || len(vols) != 2 {
+		t.Fatalf("persisted workspaces: %+v %v", vols, err)
+	}
+	r = waitReceipt(t, ctx, c, m.ID, "guest")
+	if r.State != machine.OperationSucceeded {
+		t.Fatalf("guest: %+v", r)
+	}
+	chunk, err := c.ReadOutput(ctx, m.ID, "guest", "stdout", 0, 64)
+	if err != nil || string(chunk.Data) != "guestdone" || !chunk.Complete {
+		t.Fatalf("guest output: %+v %v", chunk, err)
+	}
+	t.Log("cross-process local and Docker service acceptance passed")
+}
+
+func TestClientRejectsPlainRemoteHTTP(t *testing.T) {
+	if _, err := client.New("http://192.0.2.1:8787", "token"); err == nil {
+		t.Fatal("plain remote HTTP accepted")
+	}
+}

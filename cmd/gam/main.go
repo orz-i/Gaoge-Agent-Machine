@@ -36,6 +36,8 @@ func main() {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "serve":
+			return runServe(ctx, args[1:], stdout, stderr)
 		case "container":
 			return runContainer(ctx, args[1:], stdin, stdout, stderr)
 		case "operation":
@@ -45,7 +47,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "usage: gam version | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
+		fmt.Fprintln(stdout, "usage: gam version | serve ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
 		return nil
 	}
 	switch args[0] {

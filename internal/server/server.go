@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/containerd/errdefs"
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
@@ -34,36 +35,13 @@ var (
 	operationID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 )
 
-// DockerBackend is the narrow consumer contract, implemented by a scoped
-// machine.Docker. It is supplied by the operator, never selected by a request.
-type DockerBackend interface {
-	Close() error
-	ListMachines(context.Context) ([]machine.ContainerInfo, error)
-	ListWorkspaces(context.Context) ([]string, error)
-	CreateWorkspace(context.Context) (string, error)
-	RemoveWorkspace(context.Context, string) error
-	Create(context.Context, machine.ContainerConfig) (machine.ContainerInfo, error)
-	Inspect(context.Context, string) (machine.ContainerInfo, error)
-	Start(context.Context, string) error
-	Stop(context.Context, string) error
-	Remove(context.Context, string) error
-	List(context.Context, string, string) ([]machine.Entry, error)
-	MkdirAll(context.Context, string, string) error
-	RemoveFile(context.Context, string, string) error
-	Upload(context.Context, string, string, io.Reader) (int64, error)
-	Download(context.Context, string, string, io.Writer) (int64, error)
-	SubmitOperation(context.Context, string, string, machine.OperationRequest) (machine.OperationReceipt, error)
-	QueryOperation(context.Context, string, string) (machine.OperationReceipt, error)
-	CancelOperation(context.Context, string, string) (machine.OperationReceipt, error)
-	ReadOperationOutput(context.Context, string, string, string, int64, int) (machine.OutputChunk, error)
-}
-
 type Config struct {
 	Token         string
 	Workspace     string
 	StateDir      string
 	WorkerPath    string
-	Docker        DockerBackend // must be scoped to this server's configured owner
+	DockerScope   string // explicit operator-configured, persistent resource scope
+	DockerHost    string
 	AllowedImages []string
 	AllowBridge   bool
 }
@@ -72,7 +50,7 @@ type Server struct {
 	token       [32]byte
 	local       *machine.Local
 	ops         *machine.Operations
-	docker      DockerBackend
+	docker      *machine.Docker
 	images      map[string]bool
 	allowBridge bool
 	ctx         context.Context
@@ -86,14 +64,14 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Token) < 32 || strings.ContainsAny(cfg.Token, " \t\r\n") {
 		return nil, errors.New("token must be at least 32 non-whitespace characters")
 	}
-	if cfg.Workspace == "" && cfg.Docker == nil {
+	if cfg.Workspace == "" && cfg.DockerScope == "" {
 		return nil, errors.New("at least one backend must be explicitly configured")
 	}
-	if cfg.Docker != nil && len(cfg.AllowedImages) == 0 {
+	if cfg.DockerScope != "" && len(cfg.AllowedImages) == 0 {
 		return nil, errors.New("Docker requires an explicit image allowlist")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), docker: cfg.Docker, images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
+	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
 	for _, image := range cfg.AllowedImages {
 		if image == "" {
 			cancel()
@@ -119,9 +97,20 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
+	if cfg.DockerScope != "" {
+		var err error
+		s.docker, err = machine.OpenScopedDocker(cfg.DockerHost, cfg.DockerScope)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	s.routes()
 	return s, nil
 }
+
+// BeginShutdown cancels active requests, including upgraded connections.
+func (s *Server) BeginShutdown() { s.cancel() }
 
 // Close cancels active interactive connections and releases handles. Detached
 // durable operations intentionally survive closing/restarting the server.
@@ -141,6 +130,10 @@ func (s *Server) Close() error {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	if s.ctx.Err() != nil {
+		fail(w, 503, "shutdown", errors.New("service is shutting down"), nil)
+		return
+	}
 	if r.URL.Path == "/healthz" && r.Method == "GET" {
 		jsonResponse(w, 200, map[string]string{"status": "ok"})
 		return
@@ -170,7 +163,7 @@ func fail(w http.ResponseWriter, status int, code string, err error, receipt *ma
 
 func respondError(w http.ResponseWriter, err error, receipt *machine.OperationReceipt) {
 	switch {
-	case errors.Is(err, errNotFound), errors.Is(err, machine.ErrUnmanagedResource), errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, errNotFound), errors.Is(err, machine.ErrUnmanagedResource), errors.Is(err, os.ErrNotExist), errdefs.IsNotFound(err):
 		fail(w, 404, "not_found", errNotFound, nil)
 	case errors.Is(err, errDenied):
 		fail(w, 403, "denied", err, nil)
@@ -200,6 +193,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSON))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		var size *http.MaxBytesError
+		if errors.As(err, &size) {
+			fail(w, 413, "too_large", err, nil)
+			return false
+		}
 		fail(w, 400, "invalid_json", err, nil)
 		return false
 	}
@@ -451,6 +449,7 @@ type downloadWriter struct {
 }
 
 func (d *downloadWriter) Write(p []byte) (int, error) {
+	_ = http.NewResponseController(d.w).SetWriteDeadline(time.Now().Add(15 * time.Second))
 	d.started = true
 	return d.w.Write(p)
 }
