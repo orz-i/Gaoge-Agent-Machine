@@ -31,6 +31,8 @@ const (
 	desktopMaxTextBytes    = 4096
 	desktopMaxPNGBytes     = 8 << 20
 	desktopMessageLimit    = 64 << 10
+	// A 4 KiB input can expand to six bytes per character when JSON-escaped.
+	desktopRequestLimit = 32 << 10
 )
 
 // DesktopOptions bounds the private Xvfb screen. Zero values select 1280x800.
@@ -71,9 +73,9 @@ type desktopMessage struct {
 type desktopRequest struct {
 	ID   uint64 `json:"id"`
 	Op   string `json:"op"`
-	X    int    `json:"x,omitempty"`
-	Y    int    `json:"y,omitempty"`
-	Text string `json:"text,omitempty"`
+	X    int    `json:"x"`
+	Y    int    `json:"y"`
+	Text string `json:"text"`
 	Key  string `json:"key,omitempty"`
 }
 
@@ -179,6 +181,7 @@ func nonempty(value, fallback string) string {
 }
 
 func (s *Desktop) readOutput() {
+	defer close(s.lines)
 	scanner := bufio.NewScanner(s.term)
 	scanner.Buffer(make([]byte, 4096), desktopMessageLimit)
 	for scanner.Scan() {
@@ -496,6 +499,7 @@ const path = require('node:path');
 const width = Number(process.argv[1]);
 const height = Number(process.argv[2]);
 const maxText = 4096;
+const maxRequest = 32 * 1024;
 const maxPNG = 8 * 1024 * 1024;
 let input = '';
 let closed = false;
@@ -575,7 +579,7 @@ async function perform(request) {
     }
     case 'type': {
       if (typeof request.text !== 'string' || Buffer.byteLength(request.text, 'utf8') > maxText || request.text.includes('\0')) throw new Error('text exceeds desktop input bounds');
-      await run('xdotool', ['type', '--clearmodifiers', '--delay', '1', '--', request.text], 10000);
+      if (request.text.length > 0) await run('xdotool', ['type', '--clearmodifiers', '--delay', '1', '--', request.text], 10000);
       emit({ type: 'result', id: request.id, ok: true });
       return;
     }
@@ -614,20 +618,24 @@ async function perform(request) {
 }
 process.stdin.on('data', data => {
   input += data;
-  if (Buffer.byteLength(input, 'utf8') > 8192) {
-    emit({ type: 'fatal', error: 'desktop control frame too large' });
-    process.exit(1);
-  }
   for (;;) {
     const newline = input.indexOf('\n');
     if (newline < 0) break;
     const line = input.slice(0, newline);
     input = input.slice(newline + 1);
+    if (Buffer.byteLength(line, 'utf8') > maxRequest) {
+      emit({ type: 'fatal', error: 'desktop control frame too large' });
+      process.exit(1); return;
+    }
     if (!line || closed) continue;
     let request;
     try { request = JSON.parse(line); }
     catch (_) { emit({ type: 'fatal', error: 'invalid desktop control frame' }); process.exit(1); return; }
     perform(request).catch(error => emit({ type: 'result', id: request && request.id || 0, ok: false, error: error.message }));
+  }
+  if (Buffer.byteLength(input, 'utf8') > maxRequest) {
+    emit({ type: 'fatal', error: 'desktop control frame too large' });
+    process.exit(1);
   }
 });
 start().catch(error => { emit({ type: 'fatal', error: error.message }); process.exit(1); });

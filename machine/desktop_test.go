@@ -5,10 +5,12 @@ package machine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	_ "image/png"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +44,12 @@ func TestDesktopValidation(t *testing.T) {
 	}
 	if err := validateDesktopText("bad\x00text"); err == nil {
 		t.Fatal("accepted NUL text")
+	}
+	// The largest valid text must fit even after JSON expands every byte.
+	text := strings.Repeat("<", desktopMaxTextBytes)
+	data, err := json.Marshal(desktopRequest{ID: 1, Op: "type", Text: text})
+	if err != nil || len(data) > desktopRequestLimit {
+		t.Fatalf("valid escaped input exceeds frame limit: %d %v", len(data), err)
 	}
 }
 
@@ -124,6 +132,19 @@ func TestDockerDesktopFixture(t *testing.T) {
 			t.Fatalf("private editor did not receive input: %q %+v %v", got.String(), r, e)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if err := desktop.Click(ctx, 0, 0); err != nil {
+		t.Fatalf("valid zero coordinates: %v", err)
+	}
+	if err := desktop.Click(ctx, 80, 80); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktop.Type(ctx, ""); err != nil {
+		t.Fatalf("empty text: %v", err)
+	}
+	// Escaping expands this input beyond the old 8192-byte control limit.
+	if err := desktop.Type(ctx, strings.Repeat("<", 1400)); err != nil {
+		t.Fatalf("valid escaped text: %v", err)
 	}
 	if err := desktop.Click(ctx, 640, 0); err == nil {
 		t.Fatal("accepted out-of-bounds click")
