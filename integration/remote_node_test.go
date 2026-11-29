@@ -46,6 +46,8 @@ func TestRemoteDockerNode(t *testing.T) {
 	clientCA := makeCA(t, clientDir, "operator-ca")
 	issue(t, serverDir, "node", serverCA, true)
 	cc, ck := issue(t, clientDir, "operator", clientCA, false)
+	otherCA := makeCA(t, clientDir, "untrusted-ca")
+	wc, wk := issue(t, clientDir, "untrusted-operator", otherCA, false)
 	pem, err := os.ReadFile(clientCA.path)
 	if err != nil {
 		t.Fatal(err)
@@ -170,13 +172,15 @@ func TestRemoteDockerNode(t *testing.T) {
 	defer bad.Close()
 	_, err = bad.ListMachines(ctx)
 	checkStatus(t, err, 401)
-	noCert, err := client.New(base, token)
+	// Use the correct server trust but a certificate from the wrong client
+	// CA, so the rejection proves the node's client identity check.
+	badCert, err := client.NewRemote(base, token, client.RemoteTLS{ServerCAFile: serverCA.path, CertificateFile: wc, PrivateKeyFile: wk})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer noCert.Close()
-	if _, err = noCert.ListMachines(ctx); err == nil {
-		t.Fatal("untrusted TLS accepted")
+	defer badCert.Close()
+	if _, err = badCert.ListMachines(ctx); err == nil {
+		t.Fatal("untrusted client certificate accepted")
 	}
 
 	testFiles(t, ctx, c, "local")

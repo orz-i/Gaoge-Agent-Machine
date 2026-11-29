@@ -12,4 +12,5 @@ test "$(docker image inspect "$GAM_DOCKER_DESKTOP_IMAGE" --format '{{index .Conf
 # Reuse the established full service verification. It builds the standard
 # guest and runs optional real Browser/Desktop tests with these variables.
 ./scripts/verify-v02.sh
-printf '\nv0.3 computer capability acceptance PASS\n'
+./scripts/verify-remote-node.sh
+printf '\nv0.3 computer capability and cross-network node acceptance PASS\n'
