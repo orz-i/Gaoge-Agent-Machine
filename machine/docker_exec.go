@@ -80,15 +80,20 @@ func (d *Docker) Run(ctx context.Context, id string, req Command, streams Stream
 	stop := context.AfterFunc(ctx, func() { attach.Close() })
 	defer stop()
 
+	var inputDone chan error
 	if streams.Stdin != nil {
-		done := make(chan struct{})
+		inputDone = make(chan error, 1)
 		go func() {
-			defer close(done)
-			// A process can legitimately exit without consuming all input.
-			_, _ = io.Copy(attach.Conn, bytes.NewReader(input))
-			_ = attach.CloseWrite()
+			_, err := io.Copy(attach.Conn, bytes.NewReader(input))
+			closeErr := attach.CloseWrite()
+			inputDone <- errors.Join(err, closeErr)
 		}()
-		defer func() { attach.Close(); <-done }()
+		defer func() {
+			if inputDone != nil {
+				attach.Close()
+				<-inputDone
+			}
+		}()
 	}
 	stdout, stderr := streams.Stdout, streams.Stderr
 	if stdout == nil {
@@ -118,6 +123,16 @@ func (d *Docker) Run(ctx context.Context, id string, req Command, streams Stream
 		if !obs.Running {
 			code := obs.ExitCode
 			result.ExitCode = &code
+			if inputDone != nil {
+				// EOF and an observed exit are not evidence that all stdin
+				// was delivered. Preserve the exit fact and the input error.
+				attach.Close()
+				err := <-inputDone
+				inputDone = nil
+				if err != nil {
+					return result, fmt.Errorf("send stdin to exec %s: %w", r.ID, err)
+				}
+			}
 			return result, nil
 		}
 		select {

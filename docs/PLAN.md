@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0 规划稿，待首次独立仓库初始化后进入实施
+状态：M1 已完成并独立复核；GAM-05 已实施并通过 Docker 实机验收。下一工作项 GAM-06、GAM-07。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -105,4 +105,4 @@ M5：仅负责集成验收，不作为 v0.1–v0.3 的交付前置。
 
 ## 8. 版本验收进度
 
-2026-11-29：首期工程环境为 Go、macOS ARM64 及 Linux ARM64 容器；GAM-01 尚待实施。
+2026-11-29：GAM 已初始化独立 Git 仓库，Go 单 Module。macOS arm64、Docker Desktop Linux/aarch64，Engine 29.8.0。GAM-01～04 已通过本机及 Linux 容器测试，M1 完成独立源码审查及修复复核；GAM-05 的 Docker Machine、独立持久卷、命令执行与 guest 文件 API 已实际验证。GAM-06 继续收敛容器资源/隔离策略；GAM-07 处理操作查询、真实取消及重连恢复。
