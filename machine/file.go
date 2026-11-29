@@ -76,30 +76,59 @@ func (m *Local) MkdirAll(name string) error {
 	return m.root.MkdirAll(name, 0700)
 }
 
-// Download copies a regular workspace file to the caller's writer.
+// streamRoot pins the workspace without holding the lifecycle lock while a
+// caller-provided stream is blocked. The stream owns its root until return.
+func (m *Local) streamRoot() (*os.Root, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.info.State != Running {
+		return nil, ErrClosed
+	}
+	return m.root.OpenRoot(".")
+}
+
+type machineReader struct {
+	m *Local
+	r io.Reader
+}
+
+func (r machineReader) Read(p []byte) (int, error) {
+	if r.m.ctx.Err() != nil {
+		return 0, ErrClosed
+	}
+	return r.r.Read(p)
+}
+
+// Download copies a regular workspace file to the caller's writer. Close
+// stops new reads but cannot interrupt an arbitrary caller's blocked Write.
 func (m *Local) Download(name string, dst io.Writer) (int64, error) {
 	name, err := localPath(name)
 	if err != nil {
 		return 0, err
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.info.State != Running {
-		return 0, ErrClosed
+	root, err := m.streamRoot()
+	if err != nil {
+		return 0, err
 	}
-	info, err := m.root.Stat(name)
+	defer root.Close()
+	info, err := root.Stat(name)
 	if err != nil {
 		return 0, err
 	}
 	if !info.Mode().IsRegular() {
 		return 0, errors.New("download requires a regular file")
 	}
-	f, err := m.root.Open(name)
+	f, err := root.Open(name)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
-	return io.Copy(dst, f)
+	if info, err := f.Stat(); err != nil {
+		return 0, err
+	} else if !info.Mode().IsRegular() {
+		return 0, errors.New("download requires a regular file")
+	}
+	return io.Copy(dst, machineReader{m: m, r: f})
 }
 
 // Upload atomically replaces a workspace file after a bounded streaming write.
@@ -113,20 +142,20 @@ func (m *Local) Upload(name string, src io.Reader) (int64, error) {
 	if name == "." {
 		return 0, errors.New("cannot replace workspace root")
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.info.State != Running {
-		return 0, ErrClosed
-	}
-	var token [16]byte
-	rand.Read(token[:])
-	tmp := filepath.Join(filepath.Dir(name), ".gam-upload-"+hex.EncodeToString(token[:]))
-	f, err := m.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	root, err := m.streamRoot()
 	if err != nil {
 		return 0, err
 	}
-	defer m.root.Remove(tmp)
-	n, copyErr := io.Copy(f, io.LimitReader(src, MaxUploadBytes+1))
+	defer root.Close()
+	var token [16]byte
+	rand.Read(token[:])
+	tmp := filepath.Join(filepath.Dir(name), ".gam-upload-"+hex.EncodeToString(token[:]))
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Remove(tmp)
+	n, copyErr := io.Copy(f, io.LimitReader(machineReader{m: m, r: src}, MaxUploadBytes+1))
 	closeErr := f.Close()
 	if copyErr != nil {
 		return n, copyErr
@@ -137,7 +166,14 @@ func (m *Local) Upload(name string, src io.Reader) (int64, error) {
 	if closeErr != nil {
 		return n, closeErr
 	}
-	if err := m.root.Rename(tmp, name); err != nil {
+	// The final publication is serialized with Close, so a blocked upload
+	// cannot publish a new file after the machine has closed.
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.info.State != Running {
+		return n, ErrClosed
+	}
+	if err := root.Rename(tmp, name); err != nil {
 		return n, fmt.Errorf("publish upload: %w", err)
 	}
 	return n, nil

@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -71,9 +72,14 @@ func interactiveTerminal(ctx context.Context, m *machine.Local, req machine.Comm
 		}
 	}()
 
-	// This is the top-level CLI session; input copying ends when the
-	// interactive program exits, or the CLI process releases its stdin.
-	go func() { _, _ = io.Copy(t, input) }()
+	inputCtx, cancelInput := context.WithCancel(ctx)
+	inputDone := make(chan struct{})
+	go func() { defer close(inputDone); pumpTerminalInput(inputCtx, input, t) }()
+	defer func() {
+		cancelInput()
+		_ = t.Close()
+		<-inputDone
+	}()
 	stop := context.AfterFunc(ctx, func() { _ = t.Close() })
 	defer stop()
 	_, copyErr := io.Copy(stdout, t)
@@ -91,4 +97,36 @@ func interactiveTerminal(ctx context.Context, m *machine.Local, req machine.Comm
 		return fmt.Errorf("terminal process terminated: %s", result.Signal)
 	}
 	return exitStatus(result.ExitCode)
+}
+
+// The CLI exclusively owns stdin while in raw mode. Poll allows an idle
+// input source to wake on cancellation without closing the user's terminal.
+func pumpTerminalInput(ctx context.Context, input *os.File, dst io.Writer) {
+	fd := int32(input.Fd())
+	buf := make([]byte, 4096)
+	for ctx.Err() == nil {
+		fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, 50)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		if fds[0].Revents&unix.POLLIN == 0 {
+			return
+		}
+		n, err = input.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }

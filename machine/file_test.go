@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkspaceFileOperations(t *testing.T) {
@@ -70,6 +71,54 @@ func TestWorkspaceFileEscapeAndClose(t *testing.T) {
 	}
 	if _, err := m.List("."); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed list: %v", err)
+	}
+}
+
+type gatedReader struct{ entered, release chan struct{} }
+
+func (r gatedReader) Read(p []byte) (int, error) {
+	close(r.entered)
+	<-r.release
+	return copy(p, "changed"), io.EOF
+}
+
+func TestCloseDoesNotWaitForBlockedUpload(t *testing.T) {
+	dir := t.TempDir()
+	m, err := OpenLocal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err = m.Upload("file", strings.NewReader("original")); err != nil {
+		t.Fatal(err)
+	}
+	r := gatedReader{make(chan struct{}), make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { _, err := m.Upload("file", r); done <- err }()
+	<-r.entered
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case err = <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		close(r.release)
+		<-done
+		t.Fatal("close blocked on caller input")
+	}
+	close(r.release)
+	if err = <-done; !errors.Is(err, ErrClosed) {
+		t.Fatalf("upload after close: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "file"))
+	if err != nil || string(data) != "original" {
+		t.Fatalf("file changed: %q %v", data, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("upload temp leak: %v %v", entries, err)
 	}
 }
 
