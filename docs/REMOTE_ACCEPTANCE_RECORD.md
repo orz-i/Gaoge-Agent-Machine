@@ -7,7 +7,8 @@ GAM-12 已完成，M4 在既定初始能力范围内收口；G 反向验收未�
 ## 基线与环境
 
 拉取远端后 `origin/main` 仍为 `6b385f636ff5c25e43966d91f983aa124d9db638`，
-与起始基线一致。版本保持 v0.3.0-rc.2，未准备新的候选版本或 Release。
+与起始基线一致。实际远端被测版本为 v0.3.0-rc.2；M4 收口后的候选源码版本
+为 v0.3.0-rc.3，未创建版本标签或发布 Release。
 工作分支为 `acceptance/gam12-two-device`。
 本轮实际核心验收的 Client Commit 为 `df882a0`，外部节点入口来自 `eabe290`。
 重启检查点及恢复验收的 Client Commit 为 `0a33444`，入口代码保持一致。
@@ -82,6 +83,12 @@ F 阶段使用独立 Operation，在观察到真实 stdout/stderr 和 running �
 额外只读核对确认保存的终态回执与服务端原回执完全一致，两个输出均完整，
 四个本轮 Operation 全部终态，整个验收子目录已不存在。
 
+收口候选 v0.3.0-rc.3 另外通过 WSL2 版本输出、CGO_ENABLED=0 全包测试
+（设置原生稳定 GAM_SERVER_BINARY，实际运行本机服务及重启 fixture）、
+go vet 和所有 shell 语法检查。未重新执行已通过的远端有副作用验收，
+也未将本机 fixture 视为新增跨设备证据。race / Browser / Desktop / Docker
+环境限制保持上述记录，不宣称本轮覆盖了未执行项。
+
 远端服务重启证据来自操作者的明确确认及重启后的原始执行事实；v1 API 本身
 不提供 Server PID，未宣称由客户端自动测得进程身份变化。没有自动重放 unknown
 Operation，也未向远端发起服务重启、设备重启或其他业务服务操作。
@@ -109,7 +116,8 @@ Mac 工作区中的本轮子目录已清理，Operation 原始回执仍保留在
 
 1. Mac 操作者可补充脱敏的系统版本及 Server 精确 Commit，并按
    [双设备操作手册](REMOTE_ACCEPTANCE.md)退役本轮专用服务和资源。
-2. 准备下一候选版本基线，保留本轮已验收 Server v0.3.0-rc.2 的准确归属；
+2. v0.3.0-rc.3 候选源码在原 Core / Server / Client 基础上增加外部验收入口、
+   LF 检出规则和完成记录；保留本轮已验收 Server v0.3.0-rc.2 的准确归属。
    新版本构建不冒充已经在 Mac 上重新执行的证据。
 3. 可选拓扑 B、Windows Native Backend、通用桌面 viewer 及 M5 集成均未在
    本轮实施。M4 收口不扩展 Browser/Desktop 的原初始能力承诺。

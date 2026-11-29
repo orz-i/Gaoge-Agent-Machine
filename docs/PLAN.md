@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。已验收服务端版本为 v0.3.0-rc.2，下一候选基线准备中。M5 GAS / GAR 集成尚未实施，不属于本轮范围。
+状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。已验收服务端版本为 v0.3.0-rc.2，下一候选源码基线为 v0.3.0-rc.3。M5 GAS / GAR 集成尚未实施，不属于本轮范围。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -120,3 +120,5 @@ v0.3.0-rc.2：完成独立源码复核。修复合法零坐标、空文本、JSO
 2026-11-29（真实双设备核心验收）：WSL2 Linux/amd64 Client 通过已授权私有网络连接独立 macOS/arm64 GAM Server，A～E 已实际通过，包括 TLS 1.3/mTLS/Token 正反鉴权、文件、真实执行回执、去重与冲突、取消、双流 SSE 续接及 WebSocket PTY 回收。F 阶段待独立后台 Operation 和操作者重启专用服务；GAM-12 / M4 仍待 F 通过后收口。
 
 2026-11-29（M4 收口）：F 独立 Operation 实际运行后，macOS 操作者执行并确认专用服务重启；原 ID 查询保持 running，AcceptedAt / Generation 一致，重复提交去重、双流 SSE 偏移续接、failed/7 原始回执和副作用一次均通过。A～F 全部完成，GAM-12 及 M4 在原初始能力范围内收口。本轮没有发现新的产品执行缺陷，未扩展协议、Backend 或 M5；可选反向拓扑未执行。详见[验收记录](REMOTE_ACCEPTANCE_RECORD.md)。
+
+v0.3.0-rc.3：准备 M4 收口后的候选源码基线；保留现有 Core、Server 和 Client 契约，包含外部双设备验收入口及脱敏完成记录。WSL2 下版本输出、全包测试（含真实本机服务与重启 fixture）、go vet 及 shell 语法检查通过。真实跨设备被测 Server 仍为 v0.3.0-rc.2；未将新版本交叉构建计为 macOS 原生复测。候选分支不等于合并 main、版本标签或正式 Release。
