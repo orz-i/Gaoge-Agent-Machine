@@ -35,14 +35,14 @@ func main() {
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "usage: gam version | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH | run --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
+		fmt.Fprintln(stdout, "usage: gam version | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
 		return nil
 	}
 	switch args[0] {
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return nil
-	case "info", "ls", "read", "write", "mkdir", "rm", "run":
+	case "info", "ls", "read", "write", "mkdir", "rm", "run", "tty":
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -58,7 +58,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if args[0] == "info" {
 		want = 0
 	}
-	if args[0] == "run" {
+	if args[0] == "run" || args[0] == "tty" {
 		if flags.NArg() < 1 || *timeout < 0 {
 			return errors.New("command required and timeout must be nonnegative")
 		}
@@ -90,13 +90,17 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return m.MkdirAll(name)
 	case "rm":
 		return m.Remove(name)
-	case "run":
+	case "run", "tty":
 		if *timeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, *timeout)
 			defer cancel()
 		}
-		result, err := m.Run(ctx, machine.Command{Args: flags.Args(), Dir: *dir}, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
+		command := machine.Command{Args: flags.Args(), Dir: *dir}
+		if args[0] == "tty" {
+			return interactiveTerminal(ctx, m, command, stdin, stdout)
+		}
+		result, err := m.Run(ctx, command, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
 		if err != nil {
 			return err
 		}
