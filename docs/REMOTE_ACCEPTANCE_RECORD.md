@@ -12,8 +12,8 @@ GAM-12 已完成，M4 在既定初始能力范围内收口；G 反向验收未�
 工作分支为 `acceptance/gam12-two-device`。
 本轮实际核心验收的 Client Commit 为 `df882a0`，外部节点入口来自 `eabe290`。
 重启检查点及恢复验收的 Client Commit 为 `0a33444`，入口代码保持一致。
-macOS 操作者报告 Server 版本为 v0.3.0-rc.2；Server 精确 Commit 待补记，
-不根据版本字符串推断其 SHA。
+macOS 操作者核对服务端构建时的干净 checkout 及构建记录，实际被测 Server
+Commit 为 `6b385f636ff5c25e43966d91f983aa124d9db638`，版本为 v0.3.0-rc.2。
 
 | 环境 | 本轮核对结果 |
 |---|---|
@@ -24,7 +24,7 @@ macOS 操作者报告 Server 版本为 v0.3.0-rc.2；Server 精确 Commit 待补
 | WSL 依赖 | bash、curl、Python 3、Docker CLI 可用；未验证 Docker Engine/镜像 |
 | CGO | gcc 缺失，CGO_ENABLED=0；本轮没有执行 race detector |
 | 私有链路 | 使用操作者提供的非回环私有地址，目标与 connection.json 一致；WSL2 实际连通 macOS 专用服务 |
-| macOS | 独立物理设备由操作者确认；远端 uname 实测 Darwin / arm64；系统具体版本和 Server Commit 待补记 |
+| macOS | 独立物理设备；macOS 27.2.1、Darwin / arm64、Go 1.27.1 |
 
 实际拓扑 A：Windows / WSL2 Linux Go Client → 已授权私有网络 → macOS GAM
 Server → 专用 Local Machine 工作区。两端位于独立物理设备；服务端 CA 和
@@ -89,13 +89,28 @@ go vet 和所有 shell 语法检查。未重新执行已通过的远端有副作
 也未将本机 fixture 视为新增跨设备证据。race / Browser / Desktop / Docker
 环境限制保持上述记录，不宣称本轮覆盖了未执行项。
 
-远端服务重启证据来自操作者的明确确认及重启后的原始执行事实；v1 API 本身
-不提供 Server PID，未宣称由客户端自动测得进程身份变化。没有自动重放 unknown
-Operation，也未向远端发起服务重启、设备重启或其他业务服务操作。
+远端服务于 2026-11-29 14:09:42 UTC 完成重启。macOS 操作者核对专用
+Server 进程身份，仅发送 SIGTERM 并重新启动，确认进程身份变化及监听恢复；
+工作区、Operation 状态和证书保持不变，未向独立 Worker 发送终止信号。
+客户端使用重启后的原始执行事实完成恢复验证。v1 API 本身不提供 Server PID，
+未宣称由客户端自动测得进程身份变化。没有自动重放 unknown Operation，
+也未从客户端发起服务重启、设备重启或其他业务服务操作。
 
 未设置完整外部配置时，脚本失败并将详细日志保留在私有配置目录，没有发起
 未知目标连接。新提交使用 GitHub noreply 身份；提交前检查新增 diff 中的
 本地身份、绝对工作路径、真实私有地址、私钥材料和常见凭据形式，未发现泄漏。
+
+## RC3 合并准入复核
+
+macOS 原生回归发现 Chromium 退出后的临时 Profile 删除竞争，修复提交
+`736ea6e`：空闲浏览器优先正常退出，活跃操作仍可取消，并对短暂目录删除
+冲突作有界重试，保留持续清理失败。真实 Chromium SDK 与 HTTP Service 各
+连续 5 轮 Race 测试通过。另修复 Linux 已编译集成测试的工作目录（`6f5153b`），
+使新增凭据路径检查在容器 fixture 中保持原语义。
+
+修复后完整 `scripts/verify-v03.sh` 通过：macOS ARM64 全包 Race 测试、Go Vet、
+真实 Chromium 与 Docker Desktop、Linux ARM64 服务/重启 fixture、跨网络节点
+验收。此次 RC3 本地回归不重复先前 RC2 的真实双物理设备有副作用验收。
 
 ## 资源与下一步
 
@@ -108,16 +123,15 @@ Client CA、Client 私钥/证书、配置和私有证据
 
 macOS 节点配置和凭据已导入既定私有目录，config.json 已按 connection.json
 更新，保持原 run_id。连接目标和远端 darwin/arm64 已实测核对，A～F 无剩余阻断。
-Mac 工作区中的本轮子目录已清理，Operation 原始回执仍保留在专用状态目录。
-专用 Mac 服务、状态目录和凭据的最终退役由 Mac 操作者处理，本端尚未确认完成；
-客户端凭据和证据为复核暂时保留。保留状态不影响本轮执行事实的验收结论。
+Mac 操作者在退役前确认四个 Operation 全部终态（failed 2、succeeded 1、
+cancelled 1），没有活跃 Worker，专用工作区为空。随后正常停止专用 Server，
+核对监听关闭，清理本轮专用工作区、状态目录、二进制、临时证书和私钥、Token、
+日志及匹配的客户端 CA 接收副本。客户端凭据和私有证据由 Windows 操作者管理，
+保留状态不影响本轮执行事实的验收结论。
 
 后续交接：
 
-1. Mac 操作者可补充脱敏的系统版本及 Server 精确 Commit，并按
-   [双设备操作手册](REMOTE_ACCEPTANCE.md)退役本轮专用服务和资源。
-2. v0.3.0-rc.3 候选源码在原 Core / Server / Client 基础上增加外部验收入口、
-   LF 检出规则和完成记录；保留本轮已验收 Server v0.3.0-rc.2 的准确归属。
-   新版本构建不冒充已经在 Mac 上重新执行的证据。
-3. 可选拓扑 B、Windows Native Backend、通用桌面 viewer 及 M5 集成均未在
+1. v0.3.0-rc.3 候选源码在原 Core / Server / Client 基础上增加外部验收入口、
+   LF 检出规则和完成记录；保留本轮实际双设备被测 Server v0.3.0-rc.2 的准确归属。
+2. 可选拓扑 B、Windows Native Backend、通用桌面 viewer 及 M5 集成均未在
    本轮实施。M4 收口不扩展 Browser/Desktop 的原初始能力承诺。
