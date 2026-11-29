@@ -1,41 +1,56 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 const version = "0.1.0-dev"
 
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("process exit status %d", e) }
+
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		var status exitStatus
+		if errors.As(err, &status) {
+			os.Exit(int(status))
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "usage: gam version | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH")
+		fmt.Fprintln(stdout, "usage: gam version | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH | run --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
 		return nil
 	}
 	switch args[0] {
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return nil
-	case "info", "ls", "read", "write", "mkdir", "rm":
+	case "info", "ls", "read", "write", "mkdir", "rm", "run":
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	workspace := flags.String("workspace", "", "existing trusted local workspace")
+	dir := flags.String("dir", ".", "command directory within workspace")
+	timeout := flags.Duration("timeout", 0, "command timeout (0 means none)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -43,7 +58,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if args[0] == "info" {
 		want = 0
 	}
-	if flags.NArg() != want {
+	if args[0] == "run" {
+		if flags.NArg() < 1 || *timeout < 0 {
+			return errors.New("command required and timeout must be nonnegative")
+		}
+	} else if flags.NArg() != want {
 		return errors.New("incorrect number of positional arguments")
 	}
 	m, err := machine.OpenLocal(*workspace)
@@ -71,6 +90,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return m.MkdirAll(name)
 	case "rm":
 		return m.Remove(name)
+	case "run":
+		if *timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, *timeout)
+			defer cancel()
+		}
+		result, err := m.Run(ctx, machine.Command{Args: flags.Args(), Dir: *dir}, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
+		if err != nil {
+			return err
+		}
+		if result.ExitCode == 0 {
+			return nil
+		}
+		if result.ExitCode < 0 {
+			return fmt.Errorf("process terminated: %s (cancelled=%t)", result.Signal, result.Cancelled)
+		}
+		return exitStatus(result.ExitCode)
 	}
 	return errors.New("unreachable command")
 }
