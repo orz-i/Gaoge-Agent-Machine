@@ -20,6 +20,11 @@ var terminalUpgrader = websocket.Upgrader{
 }
 
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
+	if !s.beginTerminal() {
+		fail(w, 503, "shutdown", errors.New("service is shutting down"), nil)
+		return
+	}
+	defer s.terminals.Done()
 	m, ok := s.getTarget(w, r)
 	if !ok {
 		return

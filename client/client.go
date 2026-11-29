@@ -44,7 +44,7 @@ func New(base, token string) (*Client, error) {
 	}
 	if u.Scheme != "https" {
 		ip := net.ParseIP(u.Hostname())
-		if u.Scheme != "http" || (u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())) {
+		if u.Scheme != "http" || ip == nil || !ip.IsLoopback() {
 			return nil, errors.New("plain HTTP is allowed only for loopback")
 		}
 	}

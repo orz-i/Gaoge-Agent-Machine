@@ -117,6 +117,9 @@ func (t *ContainerTerminal) receive(output *io.PipeWriter) {
 				return
 			}
 			t.result = *f.Result
+			if f.Error != "" {
+				t.waitErr = errors.New(f.Error)
+			}
 			return
 		case "error":
 			t.waitErr = errors.New(f.Error)

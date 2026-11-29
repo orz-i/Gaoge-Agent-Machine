@@ -26,8 +26,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Check the operation and requested offsets before committing SSE headers.
-	receipt, err := s.readReceipt(r.Context(), m, id)
-	if err != nil {
+	if _, err := s.readReceipt(r.Context(), m, id); err != nil {
 		respondError(w, err, nil)
 		return
 	}
@@ -36,12 +35,26 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	const limit = 32 << 10
 	initial := make([]machine.OutputChunk, 2)
 	for i, stream := range streams {
+		var err error
 		initial[i], err = s.readOutput(r.Context(), m, id, stream, offsets[i], limit)
 		if err != nil {
 			respondError(w, err, nil)
 			return
 		}
 	}
+	streamEvents(w, r, offsets, initial,
+		func() (machine.OperationReceipt, error) { return s.readReceipt(r.Context(), m, id) },
+		func(stream string, offset int64) (machine.OutputChunk, error) {
+			return s.readOutput(r.Context(), m, id, stream, offset, limit)
+		},
+	)
+}
+
+func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64, initial []machine.OutputChunk,
+	readReceipt func() (machine.OperationReceipt, error),
+	readOutput func(string, int64) (machine.OutputChunk, error),
+) {
+	streams := []string{"stdout", "stderr"}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
@@ -66,7 +79,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		for i, stream := range streams {
 			chunk := initial[i]
 			if !first {
-				chunk, err = s.readOutput(r.Context(), m, id, stream, offsets[i], limit)
+				var err error
+				chunk, err = readOutput(stream, offsets[i])
 				if err != nil {
 					send("error", v1.OutputEvent{Error: &v1.Error{Code: "output_failed", Message: err.Error()}})
 					return
@@ -82,12 +96,24 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			allComplete = allComplete && chunk.Complete
 		}
 		first = false
-		receipt, err = s.readReceipt(r.Context(), m, id)
+		receipt, err := readReceipt()
 		if err != nil {
 			send("error", v1.OutputEvent{Error: &v1.Error{Code: "query_failed", Message: err.Error()}})
 			return
 		}
-		if (receipt.Terminal() && allComplete) || (receipt.State == machine.OperationUnknown && !progress) {
+		if receipt.Terminal() {
+			if allComplete {
+				send("receipt", v1.OutputEvent{Receipt: &receipt})
+				return
+			}
+			// The command can finish between the output reads and the
+			// receipt query. Drain its final bytes before publishing exit.
+			if r.Context().Err() != nil {
+				return
+			}
+			continue
+		}
+		if receipt.State == machine.OperationUnknown && !progress {
 			send("receipt", v1.OutputEvent{Receipt: &receipt})
 			return
 		}

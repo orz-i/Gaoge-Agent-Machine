@@ -58,6 +58,8 @@ type Server struct {
 	mux         *http.ServeMux
 	closeOnce   sync.Once
 	closeErr    error
+	terminalMu  sync.Mutex
+	terminals   sync.WaitGroup
 }
 
 func New(cfg Config) (*Server, error) {
@@ -110,13 +112,28 @@ func New(cfg Config) (*Server, error) {
 }
 
 // BeginShutdown cancels active requests, including upgraded connections.
-func (s *Server) BeginShutdown() { s.cancel() }
+func (s *Server) BeginShutdown() {
+	s.terminalMu.Lock()
+	s.cancel()
+	s.terminalMu.Unlock()
+}
+
+func (s *Server) beginTerminal() bool {
+	s.terminalMu.Lock()
+	defer s.terminalMu.Unlock()
+	if s.ctx.Err() != nil {
+		return false
+	}
+	s.terminals.Add(1)
+	return true
+}
 
 // Close cancels active interactive connections and releases handles. Detached
 // durable operations intentionally survive closing/restarting the server.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
-		s.cancel()
+		s.BeginShutdown()
+		s.terminals.Wait()
 		if s.local != nil {
 			s.closeErr = s.local.Close()
 		}

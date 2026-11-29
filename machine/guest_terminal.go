@@ -75,8 +75,25 @@ func RunGuestTerminal(parent context.Context, input io.Reader, output io.Writer)
 		return err
 	}
 	defer term.Close()
+	base := time.Now()
 	var active atomic.Int64
-	active.Store(time.Now().UnixNano())
+	inputQueue := make(chan []byte, 8)
+	inputFault := make(chan error, 1)
+	// Terminal writes may block when the program does not consume stdin.
+	// The bounded input queue keeps heartbeat/close handling independent.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case data := <-inputQueue:
+				if _, err := term.Write(data); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	go func() {
 		defer cancel()
 		for {
@@ -87,11 +104,18 @@ func RunGuestTerminal(parent context.Context, input io.Reader, output io.Writer)
 				if !ok {
 					return
 				}
-				active.Store(time.Now().UnixNano())
+				active.Store(time.Since(base).Nanoseconds())
 				switch f.Type {
 				case "heartbeat":
 				case "input":
-					if _, err := term.Write(f.Data); err != nil {
+					if len(f.Data) > 16<<10 {
+						inputFault <- errors.New("guest terminal input frame too large")
+						return
+					}
+					select {
+					case inputQueue <- f.Data:
+					default:
+						inputFault <- errors.New("guest terminal input queue full")
 						return
 					}
 				case "resize":
@@ -114,7 +138,7 @@ func RunGuestTerminal(parent context.Context, input io.Reader, output io.Writer)
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if time.Since(time.Unix(0, active.Load())) > guestTerminalLease {
+				if time.Since(base)-time.Duration(active.Load()) > guestTerminalLease {
 					cancel()
 					return
 				}
@@ -143,7 +167,13 @@ func RunGuestTerminal(parent context.Context, input io.Reader, output io.Writer)
 			done <- err
 			return
 		}
-		done <- enc.Encode(guestTerminalFrame{Type: "exit", Result: &result})
+		exit := guestTerminalFrame{Type: "exit", Result: &result}
+		select {
+		case err := <-inputFault:
+			exit.Error = err.Error()
+		default:
+		}
+		done <- enc.Encode(exit)
 	}()
 	select {
 	case err := <-done:

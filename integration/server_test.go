@@ -246,6 +246,24 @@ func testPTY(t *testing.T, ctx context.Context, c *client.Client, id string) {
 	}
 }
 
+func shutdownPTY(t *testing.T, ctx context.Context, c *client.Client, id string) *client.Terminal {
+	t.Helper()
+	term, err := c.OpenTerminal(ctx, id, machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 3; printf late > shutdown-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { term.Close() })
+	var text strings.Builder
+	for !strings.Contains(text.String(), "ready") {
+		msg, err := term.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.Write(msg.Data)
+	}
+	return term
+}
+
 func TestServerProcess(t *testing.T) {
 	binary := os.Getenv("GAM_SERVER_BINARY")
 	if binary == "" {
@@ -309,7 +327,9 @@ func TestServerProcess(t *testing.T) {
 	}
 	offset, first := awaitOutput(t, stream, "first")
 	stream.Close()
+	active := shutdownPTY(t, ctx, c, "local")
 	p.stop(t)
+	active.Close()
 	p = startService(t, binary, token, args)
 	c = p.client
 	again, err := c.SubmitOperation(ctx, "local", "reconnect", req)
@@ -346,6 +366,9 @@ func TestServerProcess(t *testing.T) {
 		t.Fatalf("cancel: %+v %v", r, err)
 	}
 
+	if _, err = c.Download(ctx, "local", "shutdown-late", io.Discard); err == nil {
+		t.Fatal("local PTY survived service shutdown")
+	}
 	if image == "" {
 		return
 	}
@@ -386,7 +409,9 @@ func TestServerProcess(t *testing.T) {
 	if _, err = c.SubmitOperation(ctx, m.ID, "guest", dockerReq); err != nil {
 		t.Fatal(err)
 	}
+	active = shutdownPTY(t, ctx, c, m.ID)
 	p.stop(t)
+	active.Close()
 	p = startService(t, binary, token, args)
 	c = p.client
 	got, err := c.InspectMachine(ctx, m.ID)
@@ -408,6 +433,9 @@ func TestServerProcess(t *testing.T) {
 	chunk, err := c.ReadOutput(ctx, m.ID, "guest", "stdout", 0, 64)
 	if err != nil || string(chunk.Data) != "guestdone" || !chunk.Complete {
 		t.Fatalf("guest output: %+v %v", chunk, err)
+	}
+	if _, err = c.Download(ctx, m.ID, "shutdown-late", io.Discard); err == nil {
+		t.Fatal("guest PTY survived service shutdown")
 	}
 	t.Log("cross-process local and Docker service acceptance passed")
 }
