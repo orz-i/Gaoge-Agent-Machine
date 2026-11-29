@@ -1,8 +1,8 @@
 # GAM-12 双设备验收记录
 
-日期：2026-11-29。结论：Windows / WSL2 → 独立 macOS 物理设备的 A～E
-核心验收已实际通过。F 阶段待提交独立后台 Operation，并协调专用服务重启；
-GAM-12 / M4 仍待 F 通过后收口。
+日期：2026-11-29。结论：Windows / WSL2 → 独立 macOS 物理设备的 A～F
+核心验收全部实际通过，包括操作者执行专用服务重启后的原 Operation 恢复。
+GAM-12 已完成，M4 在既定初始能力范围内收口；G 反向验收未执行，不作为出口前置。
 
 ## 基线与环境
 
@@ -10,6 +10,7 @@ GAM-12 / M4 仍待 F 通过后收口。
 与起始基线一致。版本保持 v0.3.0-rc.2，未准备新的候选版本或 Release。
 工作分支为 `acceptance/gam12-two-device`。
 本轮实际核心验收的 Client Commit 为 `df882a0`，外部节点入口来自 `eabe290`。
+重启检查点及恢复验收的 Client Commit 为 `0a33444`，入口代码保持一致。
 macOS 操作者报告 Server 版本为 v0.3.0-rc.2；Server 精确 Commit 待补记，
 不根据版本字符串推断其 SHA。
 
@@ -32,7 +33,7 @@ Token 通过操作者的 LocalSend 渠道接收，客户端仅回传 CA 公共�
 ## 验收矩阵
 
 以下本机回归列保留入口准备阶段的验证事实；双设备列来自本轮外部节点
-`core` 实际执行及其后的只读回执/输出核对。
+`core`、`prepare-restart`、`verify-restart` 实际执行及其后的只读回执/输出核对。
 
 | 项目 | 入口本机回归 | 真实双设备状态 |
 |---|---|---|
@@ -41,11 +42,11 @@ Token 通过操作者的 LocalSend 渠道接收，客户端仅回传 CA 公共�
 | C Durable Operation | 远端 Linux/amd64；ExitCode=7；重复提交去重；冲突 409；取消 ExitCode=-1；原回执保持一致 | 通过：远端 darwin/arm64，failed/7，相同请求去重，不同请求 409，cancelled/-1，完整原始回执一致，副作用一次 |
 | D SSE 断线恢复 | stdout/stderr 均在断开前产生；新 Client 使用两个已消费偏移续接；完整输出一致；副作用一次 | 通过：新 Client 使用 stdout/stderr 两个消费偏移续接，完整输出无丢失/重复，Operation 未重新派发 |
 | E WebSocket PTY | 输入、resize 到 31×91、真实退出码；断开后的测试 PID 不存在，延迟文件未生成 | 通过：交互输入、31×91 尺寸、exit=0，断开后 PID 已不存在，取消及 PTY 均无延迟副作用 |
-| F Server 重启恢复 | 独立 Operation 实际运行后重启专用本机服务；AcceptedAt/Generation 保持；双偏移续接；副作用一次 | 待提交后台 Operation，再由 macOS 操作者重启专用服务 |
+| F Server 重启恢复 | 独立 Operation 实际运行后重启专用本机服务；AcceptedAt/Generation 保持；双偏移续接；副作用一次 | 通过：操作者确认 Mac 专用服务已重启；查询原 ID 仍为 running，AcceptedAt/Generation 一致；去重、双偏移续接、failed/7 和副作用一次均通过 |
 | G 可选反向 | 未执行 | 未确认 macOS → WSL2 私有地址可达性 |
 
 真实核心验收没有发现新的产品执行缺陷。没有修改 Core、Server、Client 协议
-或 Windows 构建约束；GAM-12 / M4 尚未标记完成。
+或 Windows 构建约束；GAM-12 / M4 完成状态依据本轮真实双物理设备证据更新。
 
 ## 已提交修改及验证
 
@@ -56,6 +57,7 @@ Token 通过操作者的 LocalSend 渠道接收，客户端仅回传 CA 公共�
 - `eabe290`：增加 opt-in 外部节点验收、三阶段脚本和操作手册；复用原文件/
   PTY/SSE 测试函数。运行时配置、凭据、checkpoint 和完整日志位于仓库外。
   准备阶段仅输出 PREPARED，服务重启由远端操作者执行并确认。
+- `0a33444`：记录真实 Windows / WSL2 → macOS 的 A～E 核心验收结果。
 
 已通过 WSL2 `CGO_ENABLED=0 go test -count=1 -timeout 180s ./...`，并设置
 `GAM_SERVER_BINARY` 为仓库外稳定二进制，实际运行原有跨进程服务、mTLS
@@ -71,29 +73,43 @@ Desktop、Docker 环境验收，未将默认跳过的测试列为能力通过。
 两个保留输出均完整；专用核心测试目录已删除。原始回执、连接证据和完整
 测试输出仅保存在仓库外受保护目录，公开记录不含端点、Generation 或凭据。
 
+F 阶段使用独立 Operation，在观察到真实 stdout/stderr 和 running 回执后
+保存 checkpoint 并停止执行。操作者确认专用 Mac 服务重启后，先只读查询原 ID，
+确认 Machine、AcceptedAt 和 Generation 未变且仍为 running，再显式执行
+`GAM_REMOTE_RESTART_CONFIRMED=1 sh scripts/verify-remote-acceptance.sh verify-restart`。
+重复提交相同请求返回原身份，按两个已消费偏移续接完整输出，最终为 failed/7，
+`count` 副作用文件内容仍仅一个 `x`。测试随后逐项删除本轮文件及空目录。
+额外只读核对确认保存的终态回执与服务端原回执完全一致，两个输出均完整，
+四个本轮 Operation 全部终态，整个验收子目录已不存在。
+
+远端服务重启证据来自操作者的明确确认及重启后的原始执行事实；v1 API 本身
+不提供 Server PID，未宣称由客户端自动测得进程身份变化。没有自动重放 unknown
+Operation，也未向远端发起服务重启、设备重启或其他业务服务操作。
+
 未设置完整外部配置时，脚本失败并将详细日志保留在私有配置目录，没有发起
 未知目标连接。新提交使用 GitHub noreply 身份；提交前检查新增 diff 中的
 本地身份、绝对工作路径、真实私有地址、私钥材料和常见凭据形式，未发现泄漏。
 
 ## 资源与下一步
 
-本机 fixture 创建的服务、PTY、Operation 和临时目录已回收，未留下本轮 GAM
-服务进程；本轮临时 Linux 二进制和 darwin 测试编译产物已删除。验收准备使用的 Client CA、Client 私钥/证书、配置草稿和私有日志
+本机 fixture 创建的服务、PTY、Operation 和临时目录已回收，未留下本轮本机 GAM
+服务进程；本轮临时 Linux 二进制和 darwin 测试编译产物已删除。验收准备使用的
+Client CA、Client 私钥/证书、配置和私有证据
 保留在 WSL2 仓库外的 0700 目录中，文件权限 0600；临时证书有效期两天。
 没有修改 Windows 安全策略、防火墙或 WSL 配置，没有开放公网端口。
 准备阶段的三个提交已推送至本验收分支；没有合并 main、创建标签或发布 Release。
 
 macOS 节点配置和凭据已导入既定私有目录，config.json 已按 connection.json
-更新，保持原 run_id。连接目标和远端 darwin/arm64 已实测核对，A～E 无阻断。
-剩余核心步骤为 F：提交运行中后台 Operation 并保存双流偏移 checkpoint，
-停在检查点等待操作者只重启专用 GAM 服务，确认后继续验证恢复。
+更新，保持原 run_id。连接目标和远端 darwin/arm64 已实测核对，A～F 无剩余阻断。
+Mac 工作区中的本轮子目录已清理，Operation 原始回执仍保留在专用状态目录。
+专用 Mac 服务、状态目录和凭据的最终退役由 Mac 操作者处理，本端尚未确认完成；
+客户端凭据和证据为复核暂时保留。保留状态不影响本轮执行事实的验收结论。
 
-按[双设备操作手册](REMOTE_ACCEPTANCE.md)继续：
+后续交接：
 
-1. 执行 `prepare-restart`，保留独立 Operation 的原始身份和已消费双流偏移。
-2. 到达检查点后停止执行，通知 macOS 操作者仅重启该专用服务，保持 Machine、
-   工作区、状态目录和 worker 不变；重启记录保存在 Mac 受保护目录。
-3. 操作者确认重启完成后执行 `verify-restart`，核对原始回执、双偏移续接及
-   副作用一次；未确认前不释放待恢复命令、不提前验证 F 通过。
-4. A～F 全部真实通过后补记双方环境和结果，再更新 GAM-12 / M4；如果查询
-   结果为 unknown，保留原 ID 和事实，不自动重放。
+1. Mac 操作者可补充脱敏的系统版本及 Server 精确 Commit，并按
+   [双设备操作手册](REMOTE_ACCEPTANCE.md)退役本轮专用服务和资源。
+2. 准备下一候选版本基线，保留本轮已验收 Server v0.3.0-rc.2 的准确归属；
+   新版本构建不冒充已经在 Mac 上重新执行的证据。
+3. 可选拓扑 B、Windows Native Backend、通用桌面 viewer 及 M5 集成均未在
+   本轮实施。M4 收口不扩展 Browser/Desktop 的原初始能力承诺。

@@ -92,3 +92,8 @@ Client and test helpers; all credentials, checkpoints and full logs stay in a
 private directory outside the repository. The operator performs and confirms
 only the dedicated test service restart. A local fixture checks this entry
 without claiming physical device acceptance.
+
+Physical Windows/WSL2 → macOS acceptance has passed all core A–F checks,
+including operator-confirmed server restart and recovery of the original
+Operation. See the [acceptance record](REMOTE_ACCEPTANCE_RECORD.md) for the
+verified scope, environment, cleanup status and optional reverse direction.

@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M3 已收口；M4 初始能力完成独立源码复核与本地、跨网络节点验收，进入 v0.3.0-rc.2 本地候选版本。GAM-12 的真实双物理设备验收仍待完成，M5 生态接入可独立准备。
+状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。已验收服务端版本为 v0.3.0-rc.2，下一候选基线准备中。M5 GAS / GAR 集成尚未实施，不属于本轮范围。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -80,7 +80,7 @@ SDK 优先于协议。M3 提供 versioned HTTP 命令、Operation 查询、输�
 | GAM-09 | M3 | 部署及版本验收 | macOS 本机、Linux 容器及服务真实演示；文档、制品、依赖清单 | 08 |
 | GAM-10 | M4 | Browser | 独立浏览器会话、页面与截图；可信本地网页验收 | 08 |
 | GAM-11 | M4 | Desktop | 显式能力支持、屏幕与输入、用户接管、会话回收；优先 Linux 容器环境 | 08 |
-| GAM-12 | M4 | Remote Machine | 通过 GAM 原生协议连接受信任节点，资源授权、断线查询与恢复 | 08 |
+| GAM-12 | M4 | Remote Machine（已完成） | GAM 原生协议连接受信任节点；资源授权、断线查询、重启恢复及真实双物理设备 A～F 验收通过 | 08 |
 | GAM-13 | M5 | GAS / GAR 集成 | GAS 通过 SDK 或 HTTP Adapter 注入物理操作，GAR 消费结果，不改变 GAM Core | 09；GAS/GAR 基线可用 |
 
 GAM-03/04 与 05 在最小类型冻结后可并行；06 与 07 可并行；10/11/12 各自可独立推进。M1/M2 先后只为压低公共接口猜测成本，不要求一次完成所有平台。
@@ -118,3 +118,5 @@ v0.3.0-rc.2：完成独立源码复核。修复合法零坐标、空文本、JSO
 2026-11-29（双设备验收准备）：Windows / WSL2 Linux 环境已核对，增加可指定外部节点的三阶段 opt-in 验收入口，入口本机回归及 Linux 测试通过，修复 Windows 检出 shell 脚本为 CRLF 的问题。准备时尚缺 macOS 节点配置，真实双设备 A～F 未执行。见[操作手册](REMOTE_ACCEPTANCE.md)及[验收记录](REMOTE_ACCEPTANCE_RECORD.md)。
 
 2026-11-29（真实双设备核心验收）：WSL2 Linux/amd64 Client 通过已授权私有网络连接独立 macOS/arm64 GAM Server，A～E 已实际通过，包括 TLS 1.3/mTLS/Token 正反鉴权、文件、真实执行回执、去重与冲突、取消、双流 SSE 续接及 WebSocket PTY 回收。F 阶段待独立后台 Operation 和操作者重启专用服务；GAM-12 / M4 仍待 F 通过后收口。
+
+2026-11-29（M4 收口）：F 独立 Operation 实际运行后，macOS 操作者执行并确认专用服务重启；原 ID 查询保持 running，AcceptedAt / Generation 一致，重复提交去重、双流 SSE 偏移续接、failed/7 原始回执和副作用一次均通过。A～F 全部完成，GAM-12 及 M4 在原初始能力范围内收口。本轮没有发现新的产品执行缺陷，未扩展协议、Backend 或 M5；可选反向拓扑未执行。详见[验收记录](REMOTE_ACCEPTANCE_RECORD.md)。
