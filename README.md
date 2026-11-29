@@ -126,8 +126,26 @@ container PTY. A systemd user-unit example is in `deploy/gam.service`.
 ./scripts/build-release.sh    # native binary artifacts and SHA256SUMS
 ```
 
-The service remains single-operator and loopback-only; configure an authenticated,
-encrypted external access layer separately if needed.
+The service is single-operator and defaults to loopback-only HTTP. Explicit
+private-node access can use mutual TLS with the existing bearer token.
+
+## Computer capabilities (v0.3)
+
+The initial Browser API supports a fresh local Chromium profile, navigation,
+page text, form actions and screenshots. The dedicated Linux desktop guest
+provides a private X display, initial graphical editor, PNG screenshots,
+input and explicit control transfer. See [docs/COMPUTER.md](docs/COMPUTER.md)
+for the resource session API, capability limits and trusted-node TLS setup.
+
+```sh
+./scripts/build-desktop.sh gaoge-agent-machine:desktop-dev
+# Select an installed Chromium executable and the built desktop image.
+GAM_BROWSER_EXECUTABLE=/absolute/path/to/chromium \
+GAM_DOCKER_DESKTOP_IMAGE=gaoge-agent-machine:desktop-dev ./scripts/verify-v03.sh
+```
+
+The v0.3 acceptance script requires both real capabilities. Cross-device
+hardware acceptance and a full desktop viewer remain follow-up work.
 
 ## v0.1 acceptance
 

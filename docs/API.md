@@ -1,6 +1,6 @@
 # Machine Service v1
 
-GAM serves a single trusted operator. The initial listener accepts literal loopback addresses only. Every API request (including WebSocket upgrade) requires an Authorization: Bearer token from the configured private token file. GET /healthz only returns readiness. There is no browser-origin support or public multi-tenant boundary.
+GAM serves a single trusted operator. Plain HTTP accepts literal loopback addresses only. An explicitly configured private listener can use mutual TLS with operator-managed certificates; see COMPUTER.md. Every API request (including WebSocket upgrade) requires an Authorization: Bearer token from the configured private token file. GET /healthz only returns readiness. There is no browser-origin support or public multi-tenant boundary.
 
 The service binds one explicitly configured local workspace under the ID local and/or a Docker scope. Scoped Docker resources persist in Engine labels; the scope and preloaded image allowlist are startup configuration. Full container IDs and scoped volume names are required; callers cannot select a daemon, host path, bind mount, or unrestricted image. The operator retains control of the Docker daemon. The HTTP service adds no Agent execution state, database or scheduler.
 
@@ -43,6 +43,6 @@ GET /machines/{id}/terminal upgrades to an authenticated WebSocket; Machine.term
 
 ## Deployment and compatibility
 
-Run a native GAM binary on macOS or Linux. Keep the token private, configure a trusted workspace, and keep the state directory outside it. For Docker, explicitly configure a persistent scope and a preloaded GAM guest image. A trusted external access layer may forward the loopback connection over an authenticated encrypted channel; GAM does not itself provide remote enrollment or TLS termination. Do not place an untrusted workload in the operator's native environment. Same-identity guest state is not an adversarial audit log.
+Run a native GAM binary on macOS or Linux. Keep the token private, configure a trusted workspace, and keep the state directory outside it. For Docker, explicitly configure a persistent scope and a preloaded GAM guest image. Plain HTTP remains loopback-only. Explicit private-node mutual TLS is available with operator-managed certificates, or a trusted external access layer can forward the loopback connection. Automatic remote enrollment is not provided. Do not place an untrusted workload in the operator's native environment. Same-identity guest state is not an adversarial audit log.
 
 The sample deploy/gam.service is a systemd user unit. It uses KillMode=process because durable workers should survive HTTP service restarts. Use Operation cancellation for active tasks. Other service managers must likewise preserve intentionally detached workers; host shutdown or loss of a worker can leave an unknown outcome.

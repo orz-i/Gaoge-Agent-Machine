@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M3（GAM-01～09）已实施并通过本地验收；进入 v0.2.0-rc.1 候选版本验收。下一建设阶段为 M4（GAM-10～12）。
+状态：M0～M3 已收口；M4 Browser、Desktop 完成初始能力与本地验收，Remote 完成显式 mTLS 接入及本机跨进程验收。进入 v0.3.0-rc.1 本地候选版本；GAM-12 真实双设备验收及 M5 生态接入仍待推进。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -109,4 +109,6 @@ M5：仅负责集成验收，不作为 v0.1–v0.3 的交付前置。
 
 v0.1.0-rc.1：使用 scripts/verify-v01.sh 重现 M2 本地验收。持久卷及可写 rootfs 硬磁盘配额暂不支持；执行环境为可信单操作者，Operation 不是对恶意同身份进程防篡改的审计账本。Docker 直接同步 run 保持传输断开即结果未知语义，需要取消、查询和重连时使用持久 Operation。
 
-v0.2.0-rc.1：GAM-08 完成 loopback 单操作者服务、版本化 HTTP/Go Client、Docker scope 归属、SSE 输出续接、本机和容器 Guest WebSocket PTY；GAM-09 完成 scripts/verify-v02.sh 实际跨进程验收、systemd 用户服务示例和四个平台/架构的可重复制品构建。独立源码审查发现的 SSE 终态先于最终输出和 PTY 背压影响租期问题已修复并通过回归。原生 Linux 宿主/systemd、AMD64 实际运行、远程设备注册及加密连接仍需后续验证；本候选版本为本地验收基线，未发布远端。
+v0.2.0-rc.1：GAM-08 完成 loopback 单操作者服务、版本化 HTTP/Go Client、Docker scope 归属、SSE 输出续接、本机和容器 Guest WebSocket PTY；GAM-09 完成 scripts/verify-v02.sh 实际跨进程验收、systemd 用户服务示例和四个平台/架构的可重复制品构建。独立源码审查发现的 SSE 终态先于最终输出和 PTY 背压影响租期问题已修复并通过回归。原生 Linux 宿主/systemd、AMD64 实际运行仍需后续验证；本候选版本为本地验收基线，未发布远端。
+
+v0.3.0-rc.1：GAM-10 使用独立本机 Chromium profile，真实本地网页、截图、调用取消及服务关闭验收；GAM-11 使用专用 Linux Guest 私有 Xvfb/Tk 图形会话、PNG、输入、接管令牌及资源回收，未交付通用桌面应用启动器或视频流；GAM-12 复用 v1 API，显式私有地址、双向 TLS 和原 Bearer Token，使用测试证书在本机跨进程验证 HTTP、SSE、PTY 与 Operation 重连，真实跨设备与自动注册尚未验收。使用 scripts/verify-v03.sh 重现初始能力验收。
