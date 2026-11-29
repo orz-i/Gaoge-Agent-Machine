@@ -1,6 +1,7 @@
 #!/bin/sh
 # Opt-in cross-network fixture: local SDK -> Linux container private mTLS node.
 # It requires a local Docker Engine, a preloaded image, and no other device.
+# For two physical devices, use verify-remote-acceptance.sh instead.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
