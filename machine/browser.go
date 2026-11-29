@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/chromedp/chromedp"
 )
@@ -69,7 +71,7 @@ func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
 	if err = chromedp.Run(browser); err != nil {
 		browserCancel()
 		allocCancel()
-		return nil, errors.Join(fmt.Errorf("start browser: %w", err), os.RemoveAll(profile))
+		return nil, errors.Join(fmt.Errorf("start browser: %w", err), removeBrowserProfile(profile))
 	}
 	b := &Browser{ctx: browser, cancel: browserCancel, allocCancel: allocCancel, tmpDir: profile, gate: make(chan struct{}, 1), done: make(chan struct{})}
 	b.gate <- struct{}{}
@@ -165,17 +167,47 @@ func (b *Browser) Fill(ctx context.Context, selector, value string) error {
 	return b.run(ctx, chromedp.Clear(selector, chromedp.ByQuery), chromedp.SendKeys(selector, value, chromedp.ByQuery))
 }
 
-// Close cancels the owned target before waiting for operation completion,
-// then removes its profile. It is safe to call concurrently.
+// removeBrowserProfile handles late file writes by Chromium subprocesses
+// after the owned browser has exited. Do not hide persistent cleanup errors.
+func removeBrowserProfile(profile string) error {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := os.RemoveAll(profile)
+		if err == nil || (!errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EBUSY)) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// Close requests graceful browser shutdown when idle, otherwise cancels the
+// active operation before waiting for exit and removing the owned profile.
+// It is safe to call concurrently.
 func (b *Browser) Close() error {
 	if b.ctx == nil {
 		return nil
 	}
 	b.shutdown.Do(func() {
+		// Keep the gate while attempting a bounded graceful close. An active
+		// operation must still be interrupted rather than delaying shutdown.
+		idle := false
+		select {
+		case <-b.gate:
+			idle = true
+			if b.ctx.Err() == nil {
+				ctx, cancel := context.WithTimeout(b.ctx, 2*time.Second)
+				_ = chromedp.Cancel(ctx)
+				cancel()
+			}
+		default:
+		}
+		// Always wait for the owned allocation, even if graceful close failed.
 		b.cancel()
 		b.allocCancel()
-		<-b.gate
-		b.closeErr = os.RemoveAll(b.tmpDir)
+		if !idle {
+			<-b.gate
+		}
+		b.closeErr = removeBrowserProfile(b.tmpDir)
 		close(b.done)
 	})
 	<-b.done
