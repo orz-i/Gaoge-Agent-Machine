@@ -122,6 +122,45 @@ func TestCloseDoesNotWaitForBlockedUpload(t *testing.T) {
 	}
 }
 
+type gatedWriter struct{ entered, release chan struct{} }
+
+func (w gatedWriter) Write(p []byte) (int, error) {
+	close(w.entered)
+	<-w.release
+	return len(p), nil
+}
+
+func TestCloseDoesNotWaitForBlockedDownload(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err = m.Upload("file", strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+	w := gatedWriter{make(chan struct{}), make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { _, err := m.Download("file", w); done <- err }()
+	<-w.entered
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case err = <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		close(w.release)
+		<-done
+		t.Fatal("close blocked on caller output")
+	}
+	close(w.release)
+	if err = <-done; !errors.Is(err, ErrClosed) {
+		t.Fatalf("download after close: %v", err)
+	}
+}
+
 type failedReader struct{}
 
 func (failedReader) Read(p []byte) (int, error) { return 0, errors.New("source failed") }
