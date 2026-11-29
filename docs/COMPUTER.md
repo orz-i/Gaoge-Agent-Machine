@@ -84,3 +84,11 @@ private test workspace and operation state, a certificate whose SAN matches
 its configured endpoint, and the corresponding trusted client certificate.
 Repeat the same behavior checks from the first device over the private link,
 including restart of the second device's GAM service.
+
+Use [the physical two-device procedure](REMOTE_ACCEPTANCE.md) and the opt-in
+`scripts/verify-remote-acceptance.sh` entry for an operator-provisioned external
+node. Its core, prepare-restart and verify-restart phases reuse the existing
+Client and test helpers; all credentials, checkpoints and full logs stay in a
+private directory outside the repository. The operator performs and confirms
+only the dedicated test service restart. A local fixture checks this entry
+without claiming physical device acceptance.

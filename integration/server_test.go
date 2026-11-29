@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -166,33 +167,42 @@ func readToTerminal(t *testing.T, stream *client.EventStream) (string, string, m
 }
 
 func testFiles(t *testing.T, ctx context.Context, c *client.Client, id string) {
+	testFilesAt(t, ctx, c, id, "docs")
+}
+
+func testFilesAt(t *testing.T, ctx context.Context, c *client.Client, id, dir string) {
 	t.Helper()
-	if err := c.MkdirAll(ctx, id, "docs"); err != nil {
+	file := path.Join(dir, "a b.txt")
+	if err := c.MkdirAll(ctx, id, dir); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := c.Upload(ctx, id, "docs/a b.txt", strings.NewReader("data")); err != nil || n != 4 {
+	if n, err := c.Upload(ctx, id, file, strings.NewReader("data")); err != nil || n != 4 {
 		t.Fatalf("upload: %d %v", n, err)
 	}
 	var b bytes.Buffer
-	if n, err := c.Download(ctx, id, "docs/a b.txt", &b); err != nil || n != 4 || b.String() != "data" {
+	if n, err := c.Download(ctx, id, file, &b); err != nil || n != 4 || b.String() != "data" {
 		t.Fatalf("download: %q %d %v", b.String(), n, err)
 	}
-	entries, err := c.List(ctx, id, "docs")
+	entries, err := c.List(ctx, id, dir)
 	if err != nil || len(entries) != 1 || entries[0].Name != "a b.txt" {
 		t.Fatalf("list: %+v %v", entries, err)
 	}
-	if err = c.RemoveFile(ctx, id, "docs/a b.txt"); err != nil {
+	if err = c.RemoveFile(ctx, id, file); err != nil {
 		t.Fatal(err)
 	}
-	entries, err = c.List(ctx, id, "docs")
+	entries, err = c.List(ctx, id, dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("remove: %+v %v", entries, err)
 	}
 }
 
 func testPTY(t *testing.T, ctx context.Context, c *client.Client, id string) {
+	testPTYAt(t, ctx, c, id, ".")
+}
+
+func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir string) {
 	t.Helper()
-	term, err := c.OpenTerminal(ctx, id, machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; read x; stty size; printf 'value:%s' \"$x\""}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	term, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: []string{"/bin/sh", "-c", "printf ready; read x; stty size; printf 'value:%s' \"$x\""}}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +237,7 @@ func testPTY(t *testing.T, ctx context.Context, c *client.Client, id string) {
 	if !strings.Contains(out.String(), "31 91") || !strings.Contains(out.String(), "value:hello") {
 		t.Fatalf("PTY output: %q", out.String())
 	}
-	live, err := c.OpenTerminal(ctx, id, machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 1; printf late > terminal-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	live, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: []string{"/bin/sh", "-c", "printf '%s' \"$$\" > terminal-pid; printf ready; sleep 1; printf late > terminal-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +252,7 @@ func testPTY(t *testing.T, ctx context.Context, c *client.Client, id string) {
 	}
 	live.Close()
 	time.Sleep(1500 * time.Millisecond)
-	if _, err = c.Download(ctx, id, "terminal-late", io.Discard); err == nil {
+	if _, err = c.Download(ctx, id, path.Join(dir, "terminal-late"), io.Discard); err == nil {
 		t.Fatal("disconnected PTY continued")
 	}
 	// The service and workspace must still be accessible.

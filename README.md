@@ -149,6 +149,9 @@ GAM_DOCKER_DESKTOP_IMAGE=gaoge-agent-machine:desktop-dev ./scripts/verify-v03.sh
 The v0.3 acceptance script requires both real capabilities and includes a
 cross-network mTLS node test (`./scripts/verify-remote-node.sh`). Physical
 two-device acceptance and a full desktop viewer remain follow-up work.
+The opt-in [physical two-device procedure](docs/REMOTE_ACCEPTANCE.md) uses
+`scripts/verify-remote-acceptance.sh` with private runtime configuration and
+an operator-controlled restart of the dedicated remote service.
 
 ## v0.1 acceptance
 
