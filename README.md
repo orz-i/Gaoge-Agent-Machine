@@ -8,7 +8,9 @@ See [the implementation plan](docs/PLAN.md).
 
 ## Development
 
-Go 1.25 or newer.
+Go 1.25 or newer. Keep local credentials, token files, TLS private keys,
+workspace data, and operation state outside the repository. The examples use
+operator-selected paths and generate test credentials at runtime.
 
 ```sh
 go test ./...

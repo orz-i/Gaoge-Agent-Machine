@@ -34,7 +34,7 @@ GAM 是计算环境基础设施，而非 Agent 执行框架。对外提供 Machi
 - https://go.dev/blog/osroot
 - https://playwright.dev/docs/browser-contexts
 
-首期使用单 Go Module、Go 标准库优先，建议最低 Go 1.25，结合实际使用的 API 与 CI 确定。Docker 采用官方 Engine API 客户端，PTY 采用成熟轻量库，持久化元数据仅在服务恢复有实际需求时引入单机 SQLite（优先无 CGO 方案，具体依赖待验证）。无 Redis、消息队列、Kubernetes、通用插件框架。独立 Git 仓库与远端地址、许可证待初始化确认。
+首期使用单 Go Module、Go 标准库优先，建议最低 Go 1.25，结合实际使用的 API 与 CI 确定。Docker 采用官方 Engine API 客户端，PTY 采用成熟轻量库，持久化元数据仅在服务恢复有实际需求时引入单机 SQLite（优先无 CGO 方案，具体依赖待验证）。无 Redis、消息队列、Kubernetes、通用插件框架。采用独立 Git 仓库；项目许可证待确定。
 
 ## 3. 最小领域模型
 

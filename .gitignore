@@ -4,3 +4,35 @@
 /gam
 .DS_Store
 *.test
+
+# Local runtime and development data
+/.local/
+/.cache/
+/state/
+/workspace/
+/tmp/
+*.log
+*.pid
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.bundle
+
+# Local credentials and certificate material
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.jks
+*.keystore
+/credentials/
+/secrets/
