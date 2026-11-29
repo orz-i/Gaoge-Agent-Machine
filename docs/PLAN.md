@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M3 已收口；M4 Browser、Desktop 完成初始能力与本地验收，Remote 完成显式 mTLS 接入及本机跨进程验收。进入 v0.3.0-rc.1 本地候选版本；GAM-12 真实双设备验收及 M5 生态接入仍待推进。
+状态：M0～M3 已收口；M4 初始能力完成独立源码复核与本地、跨网络节点验收，进入 v0.3.0-rc.2 本地候选版本。GAM-12 的真实双物理设备验收仍待完成，M5 生态接入可独立准备。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -112,3 +112,5 @@ v0.1.0-rc.1：使用 scripts/verify-v01.sh 重现 M2 本地验收。持久卷及
 v0.2.0-rc.1：GAM-08 完成 loopback 单操作者服务、版本化 HTTP/Go Client、Docker scope 归属、SSE 输出续接、本机和容器 Guest WebSocket PTY；GAM-09 完成 scripts/verify-v02.sh 实际跨进程验收、systemd 用户服务示例和四个平台/架构的可重复制品构建。独立源码审查发现的 SSE 终态先于最终输出和 PTY 背压影响租期问题已修复并通过回归。原生 Linux 宿主/systemd、AMD64 实际运行仍需后续验证；本候选版本为本地验收基线，未发布远端。
 
 v0.3.0-rc.1：GAM-10 使用独立本机 Chromium profile，真实本地网页、截图、调用取消及服务关闭验收；GAM-11 使用专用 Linux Guest 私有 Xvfb/Tk 图形会话、PNG、输入、接管令牌及资源回收，未交付通用桌面应用启动器或视频流；GAM-12 复用 v1 API，显式私有地址、双向 TLS 和原 Bearer Token，使用测试证书在本机跨进程验证 HTTP、SSE、PTY 与 Operation 重连，真实跨设备与自动注册尚未验收。使用 scripts/verify-v03.sh 重现初始能力验收。
+
+v0.3.0-rc.2：完成独立源码复核。修复合法零坐标、空文本、JSON 转义帧大小、Desktop 正常清理先于 PTY 取消及关闭错误保留。新增 scripts/verify-remote-node.sh，macOS 原生 Go Client 经过 Docker 私有网络连接独立 Linux 节点，验证 mTLS、文件、PTY、真实 Linux 执行、SSE 续接、重启去重及取消。该验收不等同于双物理设备；真实双设备验收仍待完成。现有初始能力范围不变。

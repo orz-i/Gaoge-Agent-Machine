@@ -5,7 +5,10 @@ existing Server/Client and Machine Core remain responsible for identity,
 authorization and physical operations. The service stores live session
 handles only. A session expires after 30 minutes, may be explicitly closed,
 and is reclaimed on service shutdown; stopping/removing a container closes
-its registered desktop. No operation is replayed to restore these sessions.
+its registered desktop. Graceful service shutdown and desktop expiry close the
+owned graphical process before cancelling its PTY; abrupt transport loss uses
+PTY termination and may leave scratch files until the Machine is stopped.
+No operation is replayed to restore these sessions.
 
 ## Browser
 
@@ -67,3 +70,17 @@ no automatic enrollment service, public daemon, reverse tunnel or device
 discovery. Keep TLS keys outside the workload workspace and restrict access
 to them. Reconnect to the same configured node and Operation ID to query
 existing execution facts; GAM does not create a new execution on reconnect.
+
+### Remote acceptance
+
+Run `./scripts/verify-remote-node.sh` to exercise a disposable Linux node with
+a private non-loopback listener and loopback-only host port publication.
+The native host client verifies mTLS, file APIs, interactive PTY, Linux
+execution facts, offset-based SSE reconnect, dedupe after service restart,
+and cancellation. Temporary credentials and test resources are removed.
+This cross-network fixture does not replace physical device acceptance.
+For the latter, provision a second authorized device with its own GAM binary,
+private test workspace and operation state, a certificate whose SAN matches
+its configured endpoint, and the corresponding trusted client certificate.
+Repeat the same behavior checks from the first device over the private link,
+including restart of the second device's GAM service.

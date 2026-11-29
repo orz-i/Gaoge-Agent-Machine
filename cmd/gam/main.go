@@ -14,7 +14,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
-const version = "0.3.0-rc.1"
+const version = "0.3.0-rc.2"
 
 type exitStatus int
 

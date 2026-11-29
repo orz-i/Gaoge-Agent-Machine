@@ -144,8 +144,9 @@ GAM_BROWSER_EXECUTABLE=/absolute/path/to/chromium \
 GAM_DOCKER_DESKTOP_IMAGE=gaoge-agent-machine:desktop-dev ./scripts/verify-v03.sh
 ```
 
-The v0.3 acceptance script requires both real capabilities. Cross-device
-hardware acceptance and a full desktop viewer remain follow-up work.
+The v0.3 acceptance script requires both real capabilities and includes a
+cross-network mTLS node test (`./scripts/verify-remote-node.sh`). Physical
+two-device acceptance and a full desktop viewer remain follow-up work.
 
 ## v0.1 acceptance
 
