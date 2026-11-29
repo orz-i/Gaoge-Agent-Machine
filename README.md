@@ -97,6 +97,38 @@ Direct `run` is a separate synchronous transport API. A timed-out or disconnecte
 Docker exec yields its identity and an unknown outcome, not a cancellation
 receipt; use a durable operation where query/cancel/reconnect is required.
 
+## Machine Server (v0.2)
+
+The same Core is available through an authenticated loopback-only HTTP service.
+Create a private operator token and explicitly bind a trusted local workspace:
+
+```sh
+go build -o /tmp/gam ./cmd/gam
+mkdir -p "$HOME/.config/gam" "$HOME/gam-workspace"
+(umask 077; test -e "$HOME/.config/gam/token" || openssl rand -hex 32 > "$HOME/.config/gam/token")
+/tmp/gam serve --listen 127.0.0.1:8787 \
+  --token-file "$HOME/.config/gam/token" \
+  --workspace "$HOME/gam-workspace" \
+  --state-dir "$HOME/.local/state/gam/operations"
+```
+
+To enable Docker, rebuild the GAM guest and add `--docker-scope personal --image
+gaoge-agent-machine:dev` to the service command (with the desired Docker context
+endpoint in DOCKER_HOST). Use a stable scope when restarting the service.
+Only allowlisted images and resources belonging to that scope are exposed.
+The Go Client is in `client/`; the protocol is described in
+[docs/API.md](docs/API.md). Durable operations survive a service restart;
+interactive PTY connections close on disconnect. Use the current guest image for
+container PTY. A systemd user-unit example is in `deploy/gam.service`.
+
+```sh
+./scripts/verify-v02.sh       # real service and Docker integration
+./scripts/build-release.sh    # native binary artifacts and SHA256SUMS
+```
+
+The service remains single-operator and loopback-only; configure an authenticated,
+encrypted external access layer separately if needed.
+
 ## v0.1 acceptance
 
 Run `./scripts/verify-v01.sh` with a reachable Linux Docker Engine and preloaded

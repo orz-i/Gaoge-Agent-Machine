@@ -1,0 +1,13 @@
+[Unit]
+Description=Gaoge Agent Machine (local operator service)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gam serve --listen 127.0.0.1:8787 --token-file %h/.config/gam/token --workspace %h/gam-workspace --state-dir %h/.local/state/gam/operations
+Restart=on-failure
+# Durable operation workers are intentionally independent of the HTTP process.
+# Stopping the service does not cancel them; use the Operation API to cancel.
+KillMode=process
+
+[Install]
+WantedBy=default.target

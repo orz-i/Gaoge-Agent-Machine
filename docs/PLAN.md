@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M2（GAM-01～07）已实施并通过本地验收；进入 v0.1.0-rc.1 候选版本验收。下一建设阶段为 M3（GAM-08、09）。
+状态：M0～M3（GAM-01～09）已实施并通过本地验收；进入 v0.2.0-rc.1 候选版本验收。下一建设阶段为 M4（GAM-10～12）。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -107,4 +107,6 @@ M5：仅负责集成验收，不作为 v0.1–v0.3 的交付前置。
 
 2026-11-29：GAM 已初始化独立 Git 仓库，Go 单 Module。macOS arm64、Docker Desktop Linux/aarch64，Engine 29.8.0。M1 完成独立复核；GAM-05 完成 Docker Machine、独立持久卷、命令执行与 guest 文件 API；GAM-06 完成 cgroup CPU、内存、PIDs、swap、tmpfs、网络与挂载策略；GAM-07 完成本机/容器共用持久 Operation、进程组取消、去重、输出重连和原始回执，独立审查发现的预派发持久化与 generation 绑定问题已修复并通过回归。
 
-v0.1.0-rc.1：使用 scripts/verify-v01.sh 重现完整本地验收。持久卷及可写 rootfs 硬磁盘配额暂不支持；执行环境为可信单操作者，Operation 不是对恶意同身份进程防篡改的审计账本。Docker 直接同步 run 保持传输断开即结果未知语义，需要取消、查询和重连时使用持久 Operation。原生 Linux 宿主、其他架构和完整服务部署尚待后续验收；不在此候选版本宣称生产级服务或已发布。
+v0.1.0-rc.1：使用 scripts/verify-v01.sh 重现 M2 本地验收。持久卷及可写 rootfs 硬磁盘配额暂不支持；执行环境为可信单操作者，Operation 不是对恶意同身份进程防篡改的审计账本。Docker 直接同步 run 保持传输断开即结果未知语义，需要取消、查询和重连时使用持久 Operation。
+
+v0.2.0-rc.1：GAM-08 完成 loopback 单操作者服务、版本化 HTTP/Go Client、Docker scope 归属、SSE 输出续接、本机和容器 Guest WebSocket PTY；GAM-09 完成 scripts/verify-v02.sh 实际跨进程验收、systemd 用户服务示例和四个平台/架构的可重复制品构建。独立源码审查发现的 SSE 终态先于最终输出和 PTY 背压影响租期问题已修复并通过回归。原生 Linux 宿主/systemd、AMD64 实际运行、远程设备注册及加密连接仍需后续验证；本候选版本为本地验收基线，未发布远端。
