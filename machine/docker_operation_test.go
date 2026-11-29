@@ -118,8 +118,12 @@ func TestDockerOperations(t *testing.T) {
 	if err != nil || result.ExitCode == nil || *result.ExitCode != 0 {
 		t.Fatalf("side effects: %+v %v", result, err)
 	}
-	if _, err = d.SubmitOperation(ctx, m.ID, "interrupted", long); err != nil {
+	old, err := d.SubmitOperation(ctx, m.ID, "interrupted", long)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if old.Generation == "" {
+		t.Fatal("missing generation")
 	}
 	check("interrupted")
 	if err = d.Stop(ctx, m.ID); err != nil {
@@ -136,7 +140,15 @@ func TestDockerOperations(t *testing.T) {
 		t.Fatalf("generation reuse: %v", err)
 	}
 	r, err = d.QueryOperation(ctx, m.ID, "once")
-	if err != nil || r.State != OperationFailed || r.ExitCode == nil || *r.ExitCode != 9 {
+	if err != nil || r.State != OperationFailed || r.ExitCode == nil || *r.ExitCode != 9 || r.Generation != old.Generation {
 		t.Fatalf("preserved terminal receipt: %+v %v", r, err)
+	}
+	fresh, err := d.SubmitOperation(ctx, m.ID, "fresh", OperationRequest{Command: Command{Args: []string{"/bin/sh", "-c", "true"}}})
+	if err != nil || fresh.Generation == "" || fresh.Generation == old.Generation {
+		t.Fatalf("new guest generation: %+v %v", fresh, err)
+	}
+	r = waitReceipt(t, query("fresh"), OperationReceipt.Terminal)
+	if r.State != OperationSucceeded {
+		t.Fatalf("fresh operation: %+v", r)
 	}
 }

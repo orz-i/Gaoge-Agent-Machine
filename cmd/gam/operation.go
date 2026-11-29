@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
@@ -59,6 +62,7 @@ func runOperation(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	id := flags.String("id", "", "stable operation ID")
 	mid := flags.String("machine-id", "", "external machine ID (guest internal)")
 	gen := flags.String("generation", "", "external machine generation (guest internal)")
+	guestGen := flags.Bool("guest-generation", false, "resolve generation inside the Linux guest")
 	dir := flags.String("dir", ".", "relative working directory")
 	stream := flags.String("stream", "stdout", "stdout or stderr")
 	offset := flags.Int64("offset", 0, "output byte offset")
@@ -89,6 +93,15 @@ func runOperation(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	worker, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if *guestGen {
+		if *mid == "" || *gen != "" {
+			return errors.New("guest generation requires machine ID and no explicit generation")
+		}
+		*gen, err = guestGeneration()
+		if err != nil {
+			return err
+		}
 	}
 	s, err := machine.OpenOperations(machine.OperationConfig{StateDir: *state, Workspace: *workspace, WorkerPath: worker, MachineID: *mid, Generation: *gen})
 	if err != nil {
@@ -124,6 +137,39 @@ func runOperation(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return json.NewEncoder(stdout).Encode(chunk)
 	}
 	return errors.New("unreachable operation command")
+}
+
+// Derive the generation at the point of execution, inside the actual
+// guest. A host-side inspect can become stale across a concurrent restart.
+// Boot ID, PID namespace identity and PID 1 start ticks form an opaque token.
+func guestGeneration() (string, error) {
+	if runtime.GOOS != "linux" {
+		return "", errors.New("guest generation requires Linux")
+	}
+	stat, err := os.ReadFile("/proc/1/stat")
+	if err != nil {
+		return "", err
+	}
+	end := strings.LastIndex(string(stat), ")")
+	if end < 0 {
+		return "", errors.New("invalid guest PID 1 stat")
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 {
+		return "", errors.New("guest PID 1 start time unavailable")
+	}
+	if _, err = strconv.ParseUint(fields[19], 10, 64); err != nil {
+		return "", err
+	}
+	ns, err := os.Readlink("/proc/1/ns/pid")
+	if err != nil {
+		return "", err
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(boot)) + ":" + ns + ":" + fields[19], nil
 }
 
 func runOperationWorker(args []string) error {

@@ -12,8 +12,9 @@ import (
 
 const guestOperationState = "/var/lib/gam/operations"
 
-// guestOperation uses the same durable worker as Local. Docker's actual
-// container ID and StartedAt bind submissions to a physical generation.
+// guestOperation uses the same durable worker as Local. The full container
+// ID binds the machine, and the helper resolves the generation inside the
+// running guest so a stale Docker inspect cannot mislabel a submission.
 // Queries after a restart can recover old receipts from the container layer.
 func (d *Docker) guestOperation(ctx context.Context, machineID, action, id string, req *OperationRequest, args ...string) ([]byte, error) {
 	if !operationID.MatchString(id) {
@@ -26,7 +27,7 @@ func (d *Docker) guestOperation(ctx context.Context, machineID, action, id strin
 	if c.State == nil || c.State.Status != "running" {
 		return nil, errors.New("machine must be running to access operation state")
 	}
-	argv := []string{guestCLI, "operation", action, "--state-dir", guestOperationState, "--workspace", dockerWorkspacePath, "--id", id, "--machine-id", c.ID, "--generation", c.State.StartedAt}
+	argv := []string{guestCLI, "operation", action, "--state-dir", guestOperationState, "--workspace", dockerWorkspacePath, "--id", id, "--machine-id", c.ID, "--guest-generation"}
 	// Bound the guest cancellation wait to a short control call. The cancel
 	// marker remains valid if the caller disconnects before the receipt.
 	if action == "cancel" {

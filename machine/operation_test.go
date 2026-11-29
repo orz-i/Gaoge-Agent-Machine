@@ -162,6 +162,44 @@ func TestOperationUnknownDoesNotReplay(t *testing.T) {
 	}
 }
 
+func TestIncompletePrivateReservationDoesNotStrandID(t *testing.T) {
+	ws, state := t.TempDir(), filepath.Join(t.TempDir(), "state")
+	worker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenOperations(OperationConfig{Workspace: ws, StateDir: state, WorkerPath: worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage, err := os.MkdirTemp(state, ".reservation-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(stage, "request.json"), []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A crash before atomic publication has no public operation identity.
+	if _, err = store.Query("retry"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged reservation exposed: %v", err)
+	}
+	req := OperationRequest{Command: Command{Args: []string{"/bin/sh", "-c", "printf x >> count"}}}
+	if _, err = store.Submit(context.Background(), "retry", req); err != nil {
+		t.Fatal(err)
+	}
+	r := waitReceipt(t, func() (OperationReceipt, error) { return store.Query("retry") }, OperationReceipt.Terminal)
+	if r.State != OperationSucceeded {
+		t.Fatalf("receipt: %+v", r)
+	}
+	if _, err = store.Submit(context.Background(), "retry", req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(ws, "count"))
+	if err != nil || string(data) != "x" {
+		t.Fatalf("duplicate: %q %v", data, err)
+	}
+}
+
 func TestOperationOutputLimit(t *testing.T) {
 	var b strings.Builder
 	w := &limitedOperationWriter{w: &b, left: 3}

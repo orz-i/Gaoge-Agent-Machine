@@ -171,6 +171,13 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
+	// Persist the state directory and each newly created ancestor before
+	// any reservation can be published beneath it.
+	for p, i := root, 0; i <= max(1, len(missing)); p, i = filepath.Dir(p), i+1 {
+		if err = syncDir(p); err != nil {
+			return nil, err
+		}
+	}
 	info, err := os.Stat(root)
 	if err != nil {
 		return nil, err
@@ -194,6 +201,15 @@ func (s *Operations) dir(id string) (string, error) {
 	return filepath.Join(s.root, id), nil
 }
 
+func syncDir(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	return errors.Join(err, f.Close())
+}
+
 func writeJSON(file string, value any) error {
 	f, err := os.CreateTemp(filepath.Dir(file), ".gam-record-")
 	if err != nil {
@@ -208,7 +224,10 @@ func writeJSON(file string, value any) error {
 	if err = errors.Join(err, closeErr); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), file)
+	if err = os.Rename(f.Name(), file); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(file))
 }
 
 func readJSON(file string, value any) error {
@@ -316,23 +335,41 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 	if err = ctx.Err(); err != nil {
 		return OperationReceipt{}, err
 	}
-	if err = os.Mkdir(dir, 0700); err != nil {
+	// Stage the complete reservation privately. A failed pre-dispatch
+	// write cannot publish an incomplete public operation ID.
+	stage, err := os.MkdirTemp(s.root, ".reservation-")
+	if err != nil {
 		return OperationReceipt{}, err
 	}
+	defer os.RemoveAll(stage)
 	receipt := OperationReceipt{ID: id, MachineID: s.machineID, Generation: s.generation, State: OperationAccepted, AcceptedAt: time.Now().UTC()}
 	unknown := func(e error) (OperationReceipt, error) {
 		return unknownReceipt(id, receipt, e), errors.Join(ErrOperationUnknown, e)
 	}
-	workerLock, err := lockFile(filepath.Join(dir, "worker.lock"), unix.LOCK_EX)
+	workerLock, err := lockFile(filepath.Join(stage, "worker.lock"), unix.LOCK_EX)
 	if err != nil {
-		return unknown(err)
+		return OperationReceipt{}, err
 	}
 	defer workerLock.Close() // the inherited descriptor keeps the lock held
-	if err = writeJSON(filepath.Join(dir, "request.json"), record); err != nil {
-		return unknown(err)
+	if err = writeJSON(filepath.Join(stage, "request.json"), record); err != nil {
+		return OperationReceipt{}, err
 	}
-	if err = writeJSON(filepath.Join(dir, "receipt.json"), receipt); err != nil {
-		return unknown(err)
+	if err = writeJSON(filepath.Join(stage, "receipt.json"), receipt); err != nil {
+		return OperationReceipt{}, err
+	}
+	if err = ctx.Err(); err != nil {
+		return OperationReceipt{}, err
+	}
+	if err = os.Rename(stage, dir); err != nil {
+		return OperationReceipt{}, err
+	}
+	if err = syncDir(s.root); err != nil {
+		// No worker has been started. Remove only our own newly published
+		// reservation; if cleanup is uncertain, preserve unknown semantics.
+		if cleanup := errors.Join(os.RemoveAll(dir), syncDir(s.root)); cleanup != nil {
+			return unknown(errors.Join(err, cleanup))
+		}
+		return OperationReceipt{}, err
 	}
 	cmd := exec.Command(s.worker, "operation-worker", "--state-dir", s.root, "--id", id)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -407,7 +444,10 @@ func (s *Operations) Cancel(ctx context.Context, id string) (OperationReceipt, e
 	if err != nil {
 		return r, err
 	}
-	if err = f.Close(); err != nil {
+	if err = errors.Join(f.Sync(), f.Close()); err != nil {
+		return r, err
+	}
+	if err = syncDir(dir); err != nil {
 		return r, err
 	}
 	tick := time.NewTicker(50 * time.Millisecond)
