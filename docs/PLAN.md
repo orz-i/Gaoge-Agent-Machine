@@ -114,3 +114,5 @@ v0.2.0-rc.1：GAM-08 完成 loopback 单操作者服务、版本化 HTTP/Go Clie
 v0.3.0-rc.1：GAM-10 使用独立本机 Chromium profile，真实本地网页、截图、调用取消及服务关闭验收；GAM-11 使用专用 Linux Guest 私有 Xvfb/Tk 图形会话、PNG、输入、接管令牌及资源回收，未交付通用桌面应用启动器或视频流；GAM-12 复用 v1 API，显式私有地址、双向 TLS 和原 Bearer Token，使用测试证书在本机跨进程验证 HTTP、SSE、PTY 与 Operation 重连，真实跨设备与自动注册尚未验收。使用 scripts/verify-v03.sh 重现初始能力验收。
 
 v0.3.0-rc.2：完成独立源码复核。修复合法零坐标、空文本、JSON 转义帧大小、Desktop 正常清理先于 PTY 取消及关闭错误保留。新增 scripts/verify-remote-node.sh，macOS 原生 Go Client 经过 Docker 私有网络连接独立 Linux 节点，验证 mTLS、文件、PTY、真实 Linux 执行、SSE 续接、重启去重及取消。该验收不等同于双物理设备；真实双设备验收仍待完成。现有初始能力范围不变。
+
+2026-11-29（双设备验收准备）：Windows / WSL2 Linux 环境已核对，增加可指定外部节点的三阶段 opt-in 验收入口，入口本机回归及 Linux 测试通过，修复 Windows 检出 shell 脚本为 CRLF 的问题。尚缺 macOS 节点配置和操作者重启协作，真实双设备 A～F 未执行，GAM-12 / M4 状态不变。见[操作手册](REMOTE_ACCEPTANCE.md)及[准备记录](REMOTE_ACCEPTANCE_RECORD.md)。
