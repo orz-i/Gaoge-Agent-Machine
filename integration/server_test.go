@@ -29,6 +29,11 @@ type serviceProcess struct {
 
 func startService(t *testing.T, binary, token string, args []string) *serviceProcess {
 	t.Helper()
+	return startServiceWith(t, binary, args, "http", func(base string) (*client.Client, error) { return client.New(base, token) })
+}
+
+func startServiceWith(t *testing.T, binary string, args []string, scheme string, factory func(string) (*client.Client, error)) *serviceProcess {
+	t.Helper()
 	cmd := exec.Command(binary, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
@@ -54,13 +59,13 @@ func startService(t *testing.T, binary, token string, args []string) *servicePro
 	t.Cleanup(func() { p.stop(t) })
 	select {
 	case p.url = <-ready:
-		if !strings.HasPrefix(p.url, "http://127.0.0.1:") {
+		if !strings.HasPrefix(p.url, scheme+"://127.0.0.1:") {
 			t.Fatalf("invalid server ready address: %q", p.url)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("server startup timeout")
 	}
-	p.client, err = client.New(p.url, token)
+	p.client, err = factory(p.url)
 	if err != nil {
 		t.Fatal(err)
 	}

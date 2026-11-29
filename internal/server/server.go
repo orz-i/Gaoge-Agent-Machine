@@ -36,30 +36,36 @@ var (
 )
 
 type Config struct {
-	Token         string
-	Workspace     string
-	StateDir      string
-	WorkerPath    string
-	DockerScope   string // explicit operator-configured, persistent resource scope
-	DockerHost    string
-	AllowedImages []string
-	AllowBridge   bool
+	Token             string
+	Workspace         string
+	StateDir          string
+	WorkerPath        string
+	DockerScope       string // explicit operator-configured, persistent resource scope
+	DockerHost        string
+	AllowedImages     []string
+	AllowBridge       bool
+	BrowserExecutable string
+	BrowserOrigins    []string
 }
 
 type Server struct {
-	token       [32]byte
-	local       *machine.Local
-	ops         *machine.Operations
-	docker      *machine.Docker
-	images      map[string]bool
-	allowBridge bool
-	ctx         context.Context
-	cancel      context.CancelFunc
-	mux         *http.ServeMux
-	closeOnce   sync.Once
-	closeErr    error
-	terminalMu  sync.Mutex
-	terminals   sync.WaitGroup
+	token             [32]byte
+	local             *machine.Local
+	ops               *machine.Operations
+	docker            *machine.Docker
+	images            map[string]bool
+	allowBridge       bool
+	ctx               context.Context
+	cancel            context.CancelFunc
+	mux               *http.ServeMux
+	closeOnce         sync.Once
+	closeErr          error
+	terminalMu        sync.Mutex
+	terminals         sync.WaitGroup
+	computerMu        sync.Mutex
+	computers         map[string]*computerSession
+	browserExecutable string
+	browserOrigins    map[string]bool
 }
 
 func New(cfg Config) (*Server, error) {
@@ -72,8 +78,25 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DockerScope != "" && len(cfg.AllowedImages) == 0 {
 		return nil, errors.New("Docker requires an explicit image allowlist")
 	}
+	if cfg.BrowserExecutable != "" && (cfg.Workspace == "" || len(cfg.BrowserOrigins) == 0) {
+		return nil, errors.New("browser requires a configured local workspace and explicit navigation origins")
+	}
+	if cfg.BrowserExecutable == "" && len(cfg.BrowserOrigins) > 0 {
+		return nil, errors.New("browser origins require browser executable")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
+	s.computers = make(map[string]*computerSession)
+	s.browserExecutable = cfg.BrowserExecutable
+	s.browserOrigins = make(map[string]bool)
+	for _, raw := range cfg.BrowserOrigins {
+		origin, err := browserOrigin(raw)
+		if err != nil || origin != strings.TrimSuffix(strings.ToLower(raw), "/") {
+			cancel()
+			return nil, errors.New("browser origin must be an HTTP(S) origin without path or query")
+		}
+		s.browserOrigins[origin] = true
+	}
 	for _, image := range cfg.AllowedImages {
 		if image == "" {
 			cancel()
@@ -134,8 +157,9 @@ func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
 		s.BeginShutdown()
 		s.terminals.Wait()
+		s.closeErr = s.closeComputers()
 		if s.local != nil {
-			s.closeErr = s.local.Close()
+			s.closeErr = errors.Join(s.closeErr, s.local.Close())
 		}
 		if s.docker != nil {
 			s.closeErr = errors.Join(s.closeErr, s.docker.Close())
@@ -247,15 +271,16 @@ func (s *Server) routes() {
 	h("GET /v1/machines/{machine}/operations/{operation}/output", s.output)
 	h("GET /v1/machines/{machine}/operations/{operation}/events", s.events)
 	h("GET /v1/machines/{machine}/terminal", s.terminal)
+	s.computerRoutes()
 }
 
 func (s *Server) localInfo() v1.Machine {
 	i := s.local.Info()
-	return v1.Machine{ID: "local", Backend: "local", Workspace: "local", State: i.State, Terminal: true}
+	return v1.Machine{ID: "local", Backend: "local", Workspace: "local", State: i.State, Terminal: true, Browser: s.browserExecutable != ""}
 }
 
 func containerInfo(i machine.ContainerInfo) v1.Machine {
-	return v1.Machine{ID: i.ID, Backend: "container", Workspace: i.Workspace, State: i.State, Image: i.Image, Terminal: i.Guest}
+	return v1.Machine{ID: i.ID, Backend: "container", Workspace: i.Workspace, State: i.State, Image: i.Image, Terminal: i.Guest, Desktop: i.Desktop}
 }
 
 func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {
@@ -344,6 +369,11 @@ func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, action string
 	if m.Backend != "container" {
 		respondError(w, errDenied, nil)
 		return
+	}
+	s.computerMu.Lock()
+	defer s.computerMu.Unlock()
+	if action == "stop" || action == "remove" {
+		_ = s.closeComputersLocked(m.ID)
 	}
 	var err error
 	switch action {

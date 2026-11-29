@@ -73,15 +73,20 @@ func listenLoopback(addr string) (net.Listener, error) {
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	listen := flags.String("listen", "127.0.0.1:8787", "loopback HTTP address")
+	listen := flags.String("listen", "127.0.0.1:8787", "loopback HTTP or explicitly configured private mTLS address")
+	tlsCert := flags.String("tls-cert", "", "server certificate PEM for private mTLS")
+	tlsKey := flags.String("tls-key", "", "server private key PEM")
+	clientCA := flags.String("client-ca", "", "trusted client CA PEM; required with TLS")
 	tokenFile := flags.String("token-file", "", "private file containing operator bearer token")
 	workspace := flags.String("workspace", "", "explicitly trusted local workspace")
 	state := flags.String("state-dir", "", "private local operation state outside workspace")
 	dockerScope := flags.String("docker-scope", "", "enable Docker with an explicit persistent resource scope")
 	dockerHost := flags.String("docker-host", "", "operator-selected Docker Engine address")
 	allowBridge := flags.Bool("allow-bridge", false, "allow explicit Docker bridge networking")
-	var images imageFlags
+	var images, browserOrigins imageFlags
 	flags.Var(&images, "image", "allowed preloaded Docker image (repeatable)")
+	browserExecutable := flags.String("browser-executable", "", "explicit local Chromium executable (fresh profile)")
+	flags.Var(&browserOrigins, "browser-origin", "allowed explicitly requested HTTP(S) navigation origin (repeatable)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -98,7 +103,16 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
-	ln, err := listenLoopback(*listen)
+	tlsConfig, err := loadRemoteTLS(*tlsCert, *tlsKey, *clientCA)
+	if err != nil {
+		return err
+	}
+	var ln net.Listener
+	if tlsConfig == nil {
+		ln, err = listenLoopback(*listen)
+	} else {
+		ln, err = listenPrivateTLS(*listen)
+	}
 	if err != nil {
 		return err
 	}
@@ -110,18 +124,29 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	service, err := server.New(server.Config{
 		Token: token, Workspace: *workspace, StateDir: *state, WorkerPath: worker,
 		DockerScope: *dockerScope, DockerHost: *dockerHost, AllowedImages: images, AllowBridge: *allowBridge,
+		BrowserExecutable: *browserExecutable, BrowserOrigins: browserOrigins,
 	})
 	if err != nil {
 		return err
 	}
 	defer service.Close()
 	httpServer := &http.Server{
-		Handler: service, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second,
+		Handler: service, TLSConfig: tlsConfig, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second,
 		IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
 	done := make(chan error, 1)
-	go func() { done <- httpServer.Serve(ln) }()
-	fmt.Fprintf(stdout, "http://%s\n", ln.Addr().String())
+	scheme := "http"
+	if tlsConfig != nil {
+		scheme = "https"
+	}
+	go func() {
+		if tlsConfig != nil {
+			done <- httpServer.ServeTLS(ln, "", "")
+		} else {
+			done <- httpServer.Serve(ln)
+		}
+	}()
+	fmt.Fprintf(stdout, "%s://%s\n", scheme, ln.Addr().String())
 	select {
 	case err = <-done:
 		if errors.Is(err, http.ErrServerClosed) {

@@ -26,6 +26,9 @@ type Terminal struct {
 func (c *Client) OpenTerminal(ctx context.Context, id string, command machine.Command, size machine.TerminalSize) (*Terminal, error) {
 	base := strings.Replace(c.base, "http", "ws", 1)
 	dial := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	if c.tlsConfig != nil {
+		dial.TLSClientConfig = c.tlsConfig.Clone()
+	}
 	conn, resp, err := dial.DialContext(ctx, base+v1.Prefix+mp(id)+"/terminal", http.Header{"Authorization": {"Bearer " + c.token}})
 	if err != nil {
 		if resp != nil {
