@@ -44,6 +44,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return runOperation(ctx, args[1:], stdin, stdout, stderr)
 		case "operation-worker":
 			return runOperationWorker(args[1:])
+		case "terminal-worker":
+			if len(args) != 1 {
+				return errors.New("invalid guest terminal arguments")
+			}
+			return machine.RunGuestTerminal(ctx, stdin, stdout)
 		}
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {

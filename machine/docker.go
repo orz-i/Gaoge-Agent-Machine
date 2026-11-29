@@ -51,6 +51,7 @@ type ContainerInfo struct {
 	Info
 	Image       string `json:"image"`
 	DockerState string `json:"docker_state"`
+	Guest       bool   `json:"guest"`
 }
 
 func resourceName(prefix string) string {
@@ -195,7 +196,7 @@ func (d *Docker) Inspect(ctx context.Context, id string) (ContainerInfo, error) 
 	if c.State.Status == "exited" {
 		state = Stopped
 	}
-	return ContainerInfo{Info: Info{ID: c.ID, Backend: "container", Workspace: workspace, State: state}, Image: c.Config.Image, DockerState: string(c.State.Status)}, nil
+	return ContainerInfo{Info: Info{ID: c.ID, Backend: "container", Workspace: workspace, State: state}, Image: c.Config.Image, DockerState: string(c.State.Status), Guest: c.Config.Labels[guestCapabilityLabel] == "1"}, nil
 }
 
 func (d *Docker) Start(ctx context.Context, id string) error {

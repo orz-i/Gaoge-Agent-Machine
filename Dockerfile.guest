@@ -2,4 +2,5 @@
 # Use a trusted, preloaded Linux base that provides /bin/sh and sleep.
 ARG BASE_IMAGE=debian:bookworm-slim
 FROM ${BASE_IMAGE}
+LABEL org.gaoge.gam.guest=1
 COPY --chmod=0555 gam /usr/local/bin/gam

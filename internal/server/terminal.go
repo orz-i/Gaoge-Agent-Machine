@@ -24,7 +24,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if m.Backend != "local" {
+	if !m.Terminal {
 		respondError(w, errDisabled, nil)
 		return
 	}
@@ -52,7 +52,17 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		send(v1.TerminalMessage{Type: "error", Error: &v1.Error{Code: "invalid_start", Message: "start frame requires command and nonzero terminal size"}})
 		return
 	}
-	term, err := s.local.StartTerminal(ctx, *start.Command, machine.TerminalSize{Rows: start.Rows, Cols: start.Cols})
+	size := machine.TerminalSize{Rows: start.Rows, Cols: start.Cols}
+	var term interface {
+		io.ReadWriteCloser
+		Resize(machine.TerminalSize) error
+		Wait(context.Context) (machine.ProcessResult, error)
+	}
+	if m.Backend == "local" {
+		term, err = s.local.StartTerminal(ctx, *start.Command, size)
+	} else {
+		term, err = s.docker.StartTerminal(ctx, m.ID, *start.Command, size)
+	}
 	if err != nil {
 		send(v1.TerminalMessage{Type: "error", Error: &v1.Error{Code: "terminal_start_failed", Message: err.Error()}})
 		return

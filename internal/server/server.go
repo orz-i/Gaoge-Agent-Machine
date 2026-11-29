@@ -238,7 +238,7 @@ func (s *Server) localInfo() v1.Machine {
 }
 
 func containerInfo(i machine.ContainerInfo) v1.Machine {
-	return v1.Machine{ID: i.ID, Backend: "container", Workspace: i.Workspace, State: i.State, Image: i.Image}
+	return v1.Machine{ID: i.ID, Backend: "container", Workspace: i.Workspace, State: i.State, Image: i.Image, Terminal: i.Guest}
 }
 
 func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {

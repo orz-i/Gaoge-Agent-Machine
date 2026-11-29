@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -184,9 +185,9 @@ func testFiles(t *testing.T, ctx context.Context, c *client.Client, id string) {
 	}
 }
 
-func testPTY(t *testing.T, ctx context.Context, c *client.Client, ws string) {
+func testPTY(t *testing.T, ctx context.Context, c *client.Client, id string) {
 	t.Helper()
-	term, err := c.OpenTerminal(ctx, "local", machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; read x; stty size; printf 'value:%s' \"$x\""}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	term, err := c.OpenTerminal(ctx, id, machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; read x; stty size; printf 'value:%s' \"$x\""}}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,19 +222,27 @@ func testPTY(t *testing.T, ctx context.Context, c *client.Client, ws string) {
 	if !strings.Contains(out.String(), "31 91") || !strings.Contains(out.String(), "value:hello") {
 		t.Fatalf("PTY output: %q", out.String())
 	}
-	live, err := c.OpenTerminal(ctx, "local", machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 1; printf late > terminal-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	live, err := c.OpenTerminal(ctx, id, machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 1; printf late > terminal-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, err := live.Next()
-	if err != nil || !strings.Contains(string(msg.Data), "ready") {
-		live.Close()
-		t.Fatalf("PTY ready: %+v %v", msg, err)
+	defer live.Close()
+	var ready strings.Builder
+	for !strings.Contains(ready.String(), "ready") {
+		msg, err := live.Next()
+		if err != nil {
+			t.Fatalf("PTY ready: %v", err)
+		}
+		ready.Write(msg.Data)
 	}
 	live.Close()
-	time.Sleep(1200 * time.Millisecond)
-	if _, err = os.Stat(filepath.Join(ws, "terminal-late")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("disconnected PTY continued: %v", err)
+	time.Sleep(1500 * time.Millisecond)
+	if _, err = c.Download(ctx, id, "terminal-late", io.Discard); err == nil {
+		t.Fatal("disconnected PTY continued")
+	}
+	// The service and workspace must still be accessible.
+	if _, err = c.List(ctx, id, "."); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -287,7 +296,7 @@ func TestServerProcess(t *testing.T) {
 	_, err = c.Upload(ctx, "local", "../outside", strings.NewReader("bad"))
 	checkStatus(t, err, 400)
 	testFiles(t, ctx, c, "local")
-	testPTY(t, ctx, c, ws)
+	testPTY(t, ctx, c, "local")
 
 	req := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7"}}}
 	r, err := c.SubmitOperation(ctx, "local", "reconnect", req)
@@ -369,6 +378,10 @@ func TestServerProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	testFiles(t, ctx, c, m.ID)
+	if !m.Terminal {
+		t.Fatal("GAM guest terminal capability missing")
+	}
+	testPTY(t, ctx, c, m.ID)
 	dockerReq := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf guest; sleep 1; printf done"}}}
 	if _, err = c.SubmitOperation(ctx, m.ID, "guest", dockerReq); err != nil {
 		t.Fatal(err)
