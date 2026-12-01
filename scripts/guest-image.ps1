@@ -3,6 +3,10 @@
 
 function Invoke-GamNative {
     param([string]$Command, [string[]]$Arguments)
+    # Docker writes build progress to stderr. Windows PowerShell 5.1 turns
+    # redirected native stderr into error records, which 'Stop' would make
+    # fatal; rely on the exit code instead.
+    $ErrorActionPreference = 'Continue'
     & $Command @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "$Command $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
