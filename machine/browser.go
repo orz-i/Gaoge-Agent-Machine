@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -49,7 +48,7 @@ func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+	if !info.Mode().IsRegular() || !browserExecutable(executable, info) {
 		return nil, errors.New("browser executable must be an executable regular file")
 	}
 	profile, err := os.MkdirTemp("", "gam-browser-profile-")
@@ -173,7 +172,7 @@ func removeBrowserProfile(profile string) error {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		err := os.RemoveAll(profile)
-		if err == nil || (!errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EBUSY)) || time.Now().After(deadline) {
+		if err == nil || !profileBusy(err) || time.Now().After(deadline) {
 			return err
 		}
 		time.Sleep(25 * time.Millisecond)

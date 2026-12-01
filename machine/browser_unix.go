@@ -1,0 +1,19 @@
+//go:build darwin || linux
+
+package machine
+
+import (
+	"errors"
+	"os"
+	"syscall"
+)
+
+// browserExecutable reports whether the regular file at path may be run.
+func browserExecutable(path string, info os.FileInfo) bool {
+	return info.Mode().Perm()&0111 != 0
+}
+
+// profileBusy reports a profile removal error caused by a late writer.
+func profileBusy(err error) bool {
+	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EBUSY)
+}

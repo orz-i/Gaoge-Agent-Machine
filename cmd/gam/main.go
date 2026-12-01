@@ -21,6 +21,8 @@ type exitStatus int
 func (e exitStatus) Error() string { return fmt.Sprintf("process exit status %d", e) }
 
 func main() {
+	// On Windows, Go delivers Ctrl+C/Ctrl+Break as os.Interrupt and console
+	// close, logoff and shutdown events as syscall.SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {

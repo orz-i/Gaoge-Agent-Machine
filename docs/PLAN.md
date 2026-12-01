@@ -127,6 +127,8 @@ v0.3.0-rc.2：完成独立源码复核。修复合法零坐标、空文本、JSO
 
 v0.3.0-rc.3：准备 M4 收口后的候选源码基线；保留现有 Core、Server 和 Client 契约，包含外部双设备验收入口及脱敏完成记录。WSL2 下版本输出、全包测试（含真实本机服务与重启 fixture）、go vet 及 shell 语法检查通过。真实跨设备被测 Server 仍为 v0.3.0-rc.2；未将新版本交叉构建计为 macOS 原生复测。候选分支不等于合并 main、版本标签或正式 Release。
 
+2026-11-30（GAM-14 Windows 构建基线）：共享类型与 Docker、Desktop、Guest PTY 宿主代码移入无构建约束文件；Unix 原语隔离在 `_unix.go`，`_windows.go` 暂返回 `machine.ErrUnsupportedPlatform`，分别留给 GAM-15（私有目录/文件 `internal/platform/private_windows.go`、文件锁 `machine/filelock_windows.go`、文件身份 `machine/fileid_windows.go`）、GAM-16（`machine/process_windows.go`）、GAM-17（`machine/operation_worker_windows.go`、`cmd/gam/operation_worker_windows.go`）和 GAM-18（`machine/terminal_windows.go`、`cmd/gam/terminal_windows.go`）。Windows 11 amd64 原生 `go build`、`go vet`、`go test ./...` 通过（Docker/浏览器集成测试仍按环境变量跳过；本机 Edge 的浏览器验收通过），windows/arm64 仅交叉 vet 与编译；`GOOS=darwin go vet` 通过；WSL2 Rocky Linux 全包测试及真实服务、mTLS、F 阶段 fixture 和 Chrome 测试通过。浏览器在 Windows 上要求存在的普通 `.exe` 文件，profile 删除重试容忍共享冲突与目录非空。制品增加 `gam-windows-amd64.exe` 与 `gam-windows-arm64.exe`。Windows 上本机进程、PTY、持久 Operation 及 `gam serve` 的 Token 校验尚不可用；`TestServiceTokenFile` 改为 Unix 专用。Linux/macOS 行为与 v1 契约未改变；未在 macOS 原生复测。
+
 ## 9. M6 Windows 原生支持（v0.4 规划）
 
 规划日期：2026-11-30。背景：M0～M4 在 macOS 上开发，Windows 只作为 WSL2 内的 Linux Client 参与验收（见验收记录），未做原生 Backend。当前状态：`go build ./...` 在 windows/amd64 上失败，Process、PTY、Operation、Desktop 和 CLI 终端带 `darwin || linux` 构建约束，依赖进程组信号、`flock`、`Setsid`、Unix 权限位和 `creack/pty`。本里程碑把 Windows 10/11（amd64，arm64 尽力）列为与 macOS/Linux 同级的宿主平台。现在有可用的 Windows 11 开发与验收环境。

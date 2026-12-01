@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
 )
 
@@ -35,12 +36,10 @@ func readServiceToken(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if err = platform.CheckPrivateFile(f); errors.Is(err, platform.ErrNotPrivate) {
 		return "", errors.New("token file must be a private regular file (0600)")
+	} else if err != nil {
+		return "", err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 1025))
 	if err != nil {

@@ -152,3 +152,21 @@ func TestDockerOperations(t *testing.T) {
 		t.Fatalf("fresh operation: %+v", r)
 	}
 }
+
+func waitReceipt(t *testing.T, query func() (OperationReceipt, error), ready func(OperationReceipt) bool) OperationReceipt {
+	t.Helper()
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		r, err := query()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready(r) {
+			return r
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("receipt did not reach expected state: %+v", r)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+}

@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package main
 
 import (
@@ -182,6 +180,9 @@ func runOperationWorker(args []string) error {
 	if *root == "" || flags.NArg() != 0 {
 		return errors.New("invalid worker arguments")
 	}
-	lock := os.NewFile(3, "operation-lock")
+	lock, err := inheritedWorkerLock()
+	if err != nil {
+		return err
+	}
 	return machine.RunOperationWorker(*root, *id, lock)
 }

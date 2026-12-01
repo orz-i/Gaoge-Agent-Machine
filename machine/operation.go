@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package machine
 
 import (
@@ -7,16 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
 const (
@@ -28,6 +24,7 @@ const (
 var (
 	ErrOperationConflict = errors.New("operation ID is already bound to another request or generation")
 	ErrOperationUnknown  = errors.New("operation outcome unknown")
+	errLockHeld          = errors.New("file lock is held by another owner")
 	operationID          = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 )
 
@@ -104,11 +101,11 @@ func workspaceIdentity(dir string) (string, error) {
 	if !st.IsDir() {
 		return "", errors.New("workspace must be a directory")
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok {
-		return "", errors.New("workspace identity unavailable")
+	id, err := fileIdentity(dir, st)
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("%s:%d:%d", dir, sys.Dev, sys.Ino), nil
+	return dir + ":" + id, nil
 }
 
 func canonicalDir(dir string) (string, error) {
@@ -168,7 +165,7 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 	if filepath.IsLocal(rel) {
 		return nil, errors.New("operation state must be outside the workspace")
 	}
-	if err = os.MkdirAll(root, 0700); err != nil {
+	if err = platform.MkdirAllPrivate(root); err != nil {
 		return nil, err
 	}
 	// Persist the state directory and each newly created ancestor before
@@ -178,12 +175,10 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 			return nil, err
 		}
 	}
-	info, err := os.Stat(root)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+	if err = platform.CheckPrivateDir(root); errors.Is(err, platform.ErrNotPrivate) {
 		return nil, errors.New("operation state directory must be private (0700)")
+	} else if err != nil {
+		return nil, err
 	}
 	mid, gen := cfg.MachineID, cfg.Generation
 	if mid == "" {
@@ -236,18 +231,6 @@ func readJSON(file string, value any) error {
 		return err
 	}
 	return json.Unmarshal(data, value)
-}
-
-func lockFile(file string, flags int) (*os.File, error) {
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = unix.Flock(int(f.Fd()), flags); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
 func normalizeOperation(req OperationRequest) (OperationRequest, error) {
@@ -306,7 +289,7 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 	}
 	// Serialize reservations across clients, but never hold this lock while
 	// the workload runs.
-	global, err := lockFile(filepath.Join(s.root, ".submit.lock"), unix.LOCK_EX)
+	global, err := lockFile(filepath.Join(s.root, ".submit.lock"))
 	if err != nil {
 		return OperationReceipt{}, err
 	}
@@ -346,7 +329,7 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 	unknown := func(e error) (OperationReceipt, error) {
 		return unknownReceipt(id, receipt, e), errors.Join(ErrOperationUnknown, e)
 	}
-	workerLock, err := lockFile(filepath.Join(stage, "worker.lock"), unix.LOCK_EX)
+	workerLock, err := lockFile(filepath.Join(stage, "worker.lock"))
 	if err != nil {
 		return OperationReceipt{}, err
 	}
@@ -372,9 +355,7 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 		return OperationReceipt{}, err
 	}
 	cmd := exec.Command(s.worker, "operation-worker", "--state-dir", s.root, "--id", id)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.ExtraFiles = []*os.File{workerLock}
-	if err = cmd.Start(); err != nil {
+	if err = startOperationWorker(cmd, workerLock); err != nil {
 		receipt.State = OperationFailed
 		receipt.Error = err.Error()
 		receipt.FinishedAt = time.Now().UTC()
@@ -409,8 +390,8 @@ func (s *Operations) Query(id string) (OperationReceipt, error) {
 	if r.Terminal() {
 		return r, nil
 	}
-	lock, err := lockFile(filepath.Join(dir, "worker.lock"), unix.LOCK_EX|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+	lock, err := tryLockFile(filepath.Join(dir, "worker.lock"))
+	if errors.Is(err, errLockHeld) {
 		return r, nil
 	}
 	if err != nil {
@@ -556,8 +537,7 @@ func RunOperationWorker(root, id string, lock *os.File) error {
 	if !os.SameFile(got, want) {
 		return errors.New("invalid worker lock")
 	}
-	unix.CloseOnExec(int(lock.Fd()))
-	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err = adoptWorkerLock(lock); err != nil {
 		return err
 	}
 	var rec operationRecord

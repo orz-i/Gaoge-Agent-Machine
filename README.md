@@ -9,8 +9,9 @@ See [the implementation plan](docs/PLAN.md).
 ## Platforms
 
 macOS and Linux hosts are supported. Native Windows hosts are not yet
-supported: the module does not build for windows/amd64, and Windows has so far
-only taken part as a WSL2 Linux client. Windows support (Job Objects, ConPTY,
+supported: the module builds and its unit tests pass on windows/amd64, but
+local processes, PTYs, durable Operations and `gam serve` token checks return
+`machine.ErrUnsupportedPlatform`. Windows support (Job Objects, ConPTY,
 ACL-based private files, Docker Desktop and Chrome/Edge) is planned as M6;
 see [the plan](docs/PLAN.md#9-m6-windows-原生支持v04-规划).
 

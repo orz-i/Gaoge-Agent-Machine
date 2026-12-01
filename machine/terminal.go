@@ -1,17 +1,10 @@
-//go:build darwin || linux
-
 package machine
 
 import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"sync"
-	"syscall"
-	"time"
-
-	"github.com/creack/pty"
 )
 
 type TerminalSize struct {
@@ -19,10 +12,17 @@ type TerminalSize struct {
 	Cols uint16
 }
 
+// terminalPTY is the host side of a local pseudo-terminal. Read returns
+// io.EOF once the process side has closed; Close releases the PTY.
+type terminalPTY interface {
+	io.ReadWriteCloser
+	Resize(TerminalSize) error
+}
+
 // Terminal is a local PTY resource. Output remains available for draining
 // after the process exits. Close releases the PTY and cancels a running process.
 type Terminal struct {
-	master          *os.File
+	pty             terminalPTY
 	done            chan struct{}
 	cancel          context.CancelFunc
 	stopMachine     func() bool
@@ -43,8 +43,7 @@ func (m *Local) StartTerminal(ctx context.Context, req Command, size TerminalSiz
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now().UTC()
-	master, err := pty.StartWithSize(p.cmd, &pty.Winsize{Rows: size.Rows, Cols: size.Cols})
+	pty, wait, err := startPTY(p, size)
 	if err != nil {
 		p.release()
 		return nil, err
@@ -53,31 +52,24 @@ func (m *Local) StartTerminal(ctx context.Context, req Command, size TerminalSiz
 	// The prepared process holds a live reference until its waiter finishes.
 	// Track the separate PTY lifetime so Machine.Close also reclaims exited PTYs.
 	m.wg.Add(1)
-	t := &Terminal{master: master, done: make(chan struct{}), cancel: p.cancel, releaseResource: m.wg.Done}
+	t := &Terminal{pty: pty, done: make(chan struct{}), cancel: p.cancel, releaseResource: m.wg.Done}
 	t.stopMachine = context.AfterFunc(m.ctx, func() { t.closeResource() })
 	go func() {
-		t.result, t.waitErr = p.wait(start)
+		t.result, t.waitErr = wait()
 		p.release()
 		close(t.done)
 	}()
 	return t, nil
 }
 
-func (t *Terminal) Read(p []byte) (int, error) {
-	n, err := t.master.Read(p)
-	if errors.Is(err, syscall.EIO) {
-		err = io.EOF
-	}
-	return n, err
-}
-
-func (t *Terminal) Write(p []byte) (int, error) { return t.master.Write(p) }
+func (t *Terminal) Read(p []byte) (int, error)  { return t.pty.Read(p) }
+func (t *Terminal) Write(p []byte) (int, error) { return t.pty.Write(p) }
 
 func (t *Terminal) Resize(size TerminalSize) error {
 	if size.Rows == 0 || size.Cols == 0 {
 		return errors.New("terminal size must be positive")
 	}
-	return pty.Setsize(t.master, &pty.Winsize{Rows: size.Rows, Cols: size.Cols})
+	return t.pty.Resize(size)
 }
 
 // Wait cancels only the wait if ctx expires. The context passed to
@@ -94,7 +86,7 @@ func (t *Terminal) Wait(ctx context.Context) (ProcessResult, error) {
 func (t *Terminal) closeResource() {
 	t.once.Do(func() {
 		t.cancel()
-		t.closeErr = t.master.Close()
+		t.closeErr = t.pty.Close()
 		t.releaseResource()
 	})
 }
