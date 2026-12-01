@@ -22,10 +22,11 @@ const (
 )
 
 var (
-	ErrOperationConflict = errors.New("operation ID is already bound to another request or generation")
-	ErrOperationUnknown  = errors.New("operation outcome unknown")
-	errLockHeld          = errors.New("file lock is held by another owner")
-	operationID          = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+	ErrOperationConflict  = errors.New("operation ID is already bound to another request or generation")
+	ErrOperationUnknown   = errors.New("operation outcome unknown")
+	ErrInvalidOperationID = errors.New("invalid operation ID")
+	errLockHeld           = errors.New("file lock is held by another owner")
+	operationID           = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 )
 
 type OperationState string
@@ -189,11 +190,20 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 	return &Operations{root: root, workspace: workspace, worker: cfg.WorkerPath, machineID: mid, generation: gen, workspaceID: wsID}, nil
 }
 
+// validOperationID reports whether id is an operation ID that names its own
+// directory in the store. filepath.IsLocal rejects names that Windows reserves
+// for devices, such as NUL or COM1 in any letter case, which would otherwise
+// resolve to a device rather than to ROOT\ID; on Unix it accepts every ID
+// that matches the pattern.
+func validOperationID(id string) bool {
+	return operationID.MatchString(id) && filepath.IsLocal(id)
+}
+
 func (s *Operations) dir(id string) (string, error) {
-	if !operationID.MatchString(id) {
-		return "", errors.New("invalid operation ID")
+	if !validOperationID(id) {
+		return "", ErrInvalidOperationID
 	}
-	return filepath.Join(s.root, id), nil
+	return filepath.Join(s.root, operationDirName(id)), nil
 }
 
 func writeJSON(file string, value any) error {
@@ -210,14 +220,14 @@ func writeJSON(file string, value any) error {
 	if err = errors.Join(err, closeErr); err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), file); err != nil {
+	if err = replaceFile(f.Name(), file); err != nil {
 		return err
 	}
 	return syncDir(filepath.Dir(file))
 }
 
 func readJSON(file string, value any) error {
-	data, err := os.ReadFile(file)
+	data, err := readFileShared(file)
 	if err != nil {
 		return err
 	}
@@ -323,11 +333,16 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 	unknown := func(e error) (OperationReceipt, error) {
 		return unknownReceipt(id, receipt, e), errors.Join(ErrOperationUnknown, e)
 	}
-	workerLock, err := lockFile(filepath.Join(stage, "worker.lock"))
+	// The worker lock is held before the reservation is published, so a
+	// published reservation is never observed without a live lock. On Unix
+	// the lock is inside the staged directory; Windows cannot rename a
+	// directory holding an open file, so there it is a sibling of the
+	// operation directory (see operation_worker_windows.go).
+	workerLock, err := lockReservation(stagedWorkerLockFile(s.root, stage, id))
 	if err != nil {
 		return OperationReceipt{}, err
 	}
-	defer workerLock.Close() // the inherited descriptor keeps the lock held
+	defer workerLock.Close() // the worker holds the lock after handoff
 	if err = writeJSON(filepath.Join(stage, "request.json"), record); err != nil {
 		return OperationReceipt{}, err
 	}
@@ -384,7 +399,7 @@ func (s *Operations) Query(id string) (OperationReceipt, error) {
 	if r.Terminal() {
 		return r, nil
 	}
-	lock, err := tryLockFile(filepath.Join(dir, "worker.lock"))
+	lock, err := tryLockFile(workerLockFile(s.root, id))
 	if errors.Is(err, errLockHeld) {
 		return r, nil
 	}
@@ -516,15 +531,15 @@ func RunOperationWorker(root, id string, lock *os.File) error {
 		return errors.New("worker lock descriptor required")
 	}
 	defer lock.Close()
-	if !operationID.MatchString(id) {
-		return errors.New("invalid operation ID")
+	if !validOperationID(id) {
+		return ErrInvalidOperationID
 	}
-	dir := filepath.Join(root, id)
+	dir := filepath.Join(root, operationDirName(id))
 	got, err := lock.Stat()
 	if err != nil {
 		return err
 	}
-	want, err := os.Stat(filepath.Join(dir, "worker.lock"))
+	want, err := os.Stat(workerLockFile(root, id))
 	if err != nil {
 		return err
 	}

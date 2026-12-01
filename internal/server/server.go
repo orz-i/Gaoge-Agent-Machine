@@ -220,6 +220,8 @@ func respondError(w http.ResponseWriter, err error, receipt *machine.OperationRe
 		fail(w, 413, "too_large", err, nil)
 	case errors.Is(err, machine.ErrInvalidPath):
 		fail(w, 400, "invalid_path", err, nil)
+	case errors.Is(err, machine.ErrInvalidOperationID):
+		fail(w, 400, "invalid_id", err, nil)
 	default:
 		var size *http.MaxBytesError
 		if errors.As(err, &size) {

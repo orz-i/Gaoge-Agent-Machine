@@ -30,9 +30,22 @@ func tryLockFile(file string) (*os.File, error) {
 }
 
 func lockFileEx(file string, flags uint32) (*os.File, error) {
-	p, err := windows.UTF16PtrFromString(file)
+	h, err := openLockFile(file)
 	if err != nil {
 		return nil, err
+	}
+	if err = windows.LockFileEx(h, flags, 0, ^uint32(0), ^uint32(0), new(windows.Overlapped)); err != nil {
+		windows.CloseHandle(h)
+		return nil, &os.PathError{Op: "lock", Path: file, Err: err}
+	}
+	return os.NewFile(uintptr(h), file), nil
+}
+
+// openLockFile opens (creating) a lock file without locking it.
+func openLockFile(file string) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		return 0, err
 	}
 	// FILE_SHARE_DELETE lets a held lock file be removed, as on Unix. A nil
 	// SECURITY_ATTRIBUTES makes the handle non-inheritable.
@@ -40,11 +53,7 @@ func lockFileEx(file string, flags uint32) (*os.File, error) {
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: file, Err: err}
+		return 0, &os.PathError{Op: "open", Path: file, Err: err}
 	}
-	if err = windows.LockFileEx(h, flags, 0, ^uint32(0), ^uint32(0), new(windows.Overlapped)); err != nil {
-		windows.CloseHandle(h)
-		return nil, &os.PathError{Op: "lock", Path: file, Err: err}
-	}
-	return os.NewFile(uintptr(h), file), nil
+	return h, nil
 }

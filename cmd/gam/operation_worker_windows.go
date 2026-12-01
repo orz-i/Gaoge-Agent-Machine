@@ -1,14 +1,14 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
-// GAM-17 seam: recover, in `gam operation-worker`, the held worker lock that
-// machine/operation_worker_windows.go passes to the detached worker.
+// inheritedWorkerLock returns the held worker lock handle that
+// machine.Operations.Submit passes to the detached worker by explicit handle
+// inheritance; its value is in machine.OperationWorkerLockEnv.
 func inheritedWorkerLock() (*os.File, error) {
-	return nil, fmt.Errorf("operation worker lock: %w", machine.ErrUnsupportedPlatform)
+	return machine.InheritedWorkerLock()
 }
