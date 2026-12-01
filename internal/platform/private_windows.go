@@ -12,7 +12,8 @@ import (
 )
 
 // GAM-15: owner-only directories and files on Windows. Privacy means the
-// owner is the current user and no allow ACE in the DACL (inherited,
+// owner is the current user (or BUILTIN\Administrators for an elevated
+// administrator, see ownerAllowed) and no allow ACE in the DACL (inherited,
 // inheritable and inherit-only ACEs included) names a principal other than
 // the current user, SYSTEM or BUILTIN\Administrators. Inheritable ACEs count
 // because Windows does not check traversal: files later created in a state
@@ -26,6 +27,42 @@ var currentUser = sync.OnceValues(func() (*windows.SID, error) {
 	}
 	return u.User.Sid.Copy()
 })
+
+// defaultOwner is the owner the process token assigns to objects it creates.
+var defaultOwner = sync.OnceValues(func() (*windows.SID, error) {
+	return tokenDefaultOwner(windows.GetCurrentProcessToken())
+})
+
+// tokenDefaultOwner returns the TokenOwner of tok. It is the user for a
+// normal token. An elevated (UAC) administrator token defaults to
+// BUILTIN\Administrators, so files an elevated shell creates, such as a token
+// file written with Set-Content, are owned by that group.
+func tokenDefaultOwner(tok windows.Token) (*windows.SID, error) {
+	var n uint32
+	err := windows.GetTokenInformation(tok, windows.TokenOwner, nil, 0, &n)
+	if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+		return nil, fmt.Errorf("default owner: %w", err)
+	}
+	buf := make([]byte, n)
+	if err = windows.GetTokenInformation(tok, windows.TokenOwner, &buf[0], n, &n); err != nil {
+		return nil, fmt.Errorf("default owner: %w", err)
+	}
+	return (*tokenOwner)(unsafe.Pointer(&buf[0])).Owner.Copy()
+}
+
+// tokenOwner is TOKEN_OWNER, which golang.org/x/sys/windows does not define.
+type tokenOwner struct{ Owner *windows.SID }
+
+// ownerAllowed reports whether owner may own a private object: the current
+// user, or BUILTIN\Administrators when that is the token's default owner
+// def (an elevated administrator). Administrators already hold access under
+// the DACL rule; a non-elevated token never accepts them as owner.
+func ownerAllowed(owner, user, def *windows.SID) bool {
+	if owner.Equals(user) {
+		return true
+	}
+	return owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) && owner.Equals(def)
+}
 
 // privateSDDL is a protected DACL granting full access to the current user,
 // SYSTEM and Administrators, inherited by files and subdirectories.
@@ -136,7 +173,11 @@ func checkPrivate(sd *windows.SECURITY_DESCRIPTOR) error {
 	if owner == nil {
 		return &NotPrivateError{Reason: "has no owner"}
 	}
-	if !owner.Equals(user) {
+	def, err := defaultOwner()
+	if err != nil {
+		return err
+	}
+	if !ownerAllowed(owner, user, def) {
 		return &NotPrivateError{Reason: "is owned by " + accountName(owner) + ", not the current user"}
 	}
 	dacl, _, err := sd.DACL()

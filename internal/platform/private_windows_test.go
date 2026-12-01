@@ -175,3 +175,66 @@ func TestNullDACLRejected(t *testing.T) {
 		t.Fatalf("NULL DACL: got %v", err)
 	}
 }
+
+func TestOwnerAllowed(t *testing.T) {
+	user, err := currentUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admins := wellKnown(t, windows.WinBuiltinAdministratorsSid)
+	system := wellKnown(t, windows.WinLocalSystemSid)
+	for _, tc := range []struct {
+		name       string
+		owner, def *windows.SID
+		want       bool
+	}{
+		{"user", user, user, true},
+		{"user, elevated", user, admins, true},
+		{"administrators, not elevated", admins, user, false},
+		{"administrators, elevated", admins, admins, true},
+		{"system as default owner", system, system, false},
+	} {
+		if got := ownerAllowed(tc.owner, user, tc.def); got != tc.want {
+			t.Errorf("%s: got %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	// checkPrivate applies the rule for this process's own token.
+	def, err := defaultOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;" + user.String() + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkPrivate(sd)
+	if def.Equals(admins) != (err == nil) {
+		t.Fatalf("Administrators owner with default owner %s: %v", def, err)
+	}
+}
+
+// For a split-token administrator, the elevated linked token is the case
+// the Administrators owner rule exists for.
+func TestElevatedTokenDefaultOwner(t *testing.T) {
+	tok := windows.GetCurrentProcessToken()
+	linked, err := tok.GetLinkedToken()
+	if err != nil {
+		t.Skipf("no linked token: %v", err)
+	}
+	defer linked.Close()
+	if !linked.IsElevated() {
+		t.Skip("linked token is not elevated")
+	}
+	def, err := tokenDefaultOwner(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := currentUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("elevated default owner: %s", accountName(def))
+	if !ownerAllowed(def, user, def) {
+		t.Fatalf("elevated default owner %s rejected", accountName(def))
+	}
+}
