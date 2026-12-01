@@ -85,8 +85,11 @@ func TestRemoteDockerNode(t *testing.T) {
 		"--publish", "127.0.0.1::8787", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
 		"--memory", "512m", "--pids-limit", "128", "--label", "org.gaoge.gam.test=remote-node",
 		"--mount", "type=bind,source="+binary+",target=/fixture/gam,readonly",
-		"--mount", "type=bind,source="+serverDir+",target=/fixture/credentials,readonly",
 		image, "sleep", "infinity")
+	// Copy rather than bind-mount the credentials: a Windows host directory
+	// appears in the Linux node without owner-only modes.
+	docker("cp", serverDir, name+":/fixture/credentials")
+	docker("exec", name, "chmod", "-R", "go-rwx", "/fixture/credentials")
 	ip := docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", name)
 	if parsed := net.ParseIP(ip); parsed == nil || !parsed.IsPrivate() || parsed.IsLoopback() {
 		t.Fatalf("expected a non-loopback private node address, got %q", ip)
@@ -184,7 +187,7 @@ func TestRemoteDockerNode(t *testing.T) {
 	}
 
 	testFiles(t, ctx, c, "local")
-	testPTY(t, ctx, c, "local")
+	testPTY(t, ctx, c, "local", "linux")
 	req := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf x >> remote-count; uname -s; printf first; sleep 3; printf second; printf diagnostic >&2; exit 7"}}}
 	r, err := c.SubmitOperation(ctx, "local", "cross-node-reconnect", req)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -133,7 +134,7 @@ func TestRemoteService(t *testing.T) {
 	defer badToken.Close()
 	_, err = badToken.ListMachines(ctx)
 	checkStatus(t, err, 401)
-	term, err := c.OpenTerminal(ctx, "local", machine.Command{Args: []string{"/bin/sh", "-c", "printf tls-pty"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	term, err := c.OpenTerminal(ctx, "local", machine.Command{Args: localScript("printf tls-pty", "echo tls-pty")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +153,16 @@ func TestRemoteService(t *testing.T) {
 			break
 		}
 	}
-	if out.String() != "tls-pty" {
+	// ConPTY adds VT sequences around the output of a Windows console.
+	if out.String() != "tls-pty" && (runtime.GOOS != "windows" || !strings.Contains(out.String(), "tls-pty")) {
 		t.Fatalf("TLS terminal: %q", out.String())
 	}
-	req := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf first; sleep 1; printf second"}}}
+	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf first; sleep 1; printf second",
+		"<nul set /p =first& ping -n 2 127.0.0.1 >nul& <nul set /p =second& exit 0")}}
 	r, err := c.SubmitOperation(ctx, "local", "tls-reconnect", req)
+	if localOperationsUnsupported(t, err) {
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
