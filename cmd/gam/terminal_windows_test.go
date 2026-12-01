@@ -186,9 +186,9 @@ func TestWindowsConsoleInputRecords(t *testing.T) {
 
 func TestWindowsTerminalOutputRedirected(t *testing.T) {
 	var buf bytes.Buffer
-	restore, err := prepareTerminalOutput(&buf)
-	if err != nil {
-		t.Fatal(err)
+	out, restore, err := prepareTerminalOutput(&buf)
+	if err != nil || out != &buf {
+		t.Fatalf("redirected output wrapped or failed: %v", err)
 	}
 	restore()
 	f, err := os.Create(t.TempDir() + `\out`)
@@ -196,9 +196,9 @@ func TestWindowsTerminalOutputRedirected(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	restore, err = prepareTerminalOutput(f)
-	if err != nil {
-		t.Fatal(err)
+	out, restore, err = prepareTerminalOutput(f)
+	if err != nil || out != f {
+		t.Fatalf("redirected output wrapped or failed: %v", err)
 	}
 	restore()
 }
