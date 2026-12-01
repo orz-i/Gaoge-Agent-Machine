@@ -172,7 +172,7 @@ func TestWindowsTerminalCloseKillsTree(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result, err := term.Wait(ctx)
-	if err != nil || result.ExitCode != ptyCancelExitCode || !result.Cancelled {
+	if err != nil || result.ExitCode != -1 || !result.Cancelled {
 		t.Fatalf("terminal result: %+v %v", result, err)
 	}
 	if ev, err := windows.WaitForSingleObject(child, 5000); err != nil || ev != windows.WAIT_OBJECT_0 {
@@ -206,7 +206,7 @@ func TestWindowsTerminalContextCancel(t *testing.T) {
 	wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer wcancel()
 	result, err := term.Wait(wctx)
-	if err != nil || result.ExitCode != ptyCancelExitCode || !result.Cancelled {
+	if err != nil || result.ExitCode != -1 || !result.Cancelled {
 		t.Fatalf("terminal result: %+v %v", result, err)
 	}
 	// The process side closed, so the remaining output drains to EOF.

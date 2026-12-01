@@ -18,12 +18,9 @@ import (
 // os/exec cannot attach a pseudoconsole, so startPTY creates the process
 // itself with PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE. The process starts
 // suspended inside its own Job Object (KILL_ON_JOB_CLOSE), so cancellation
-// and reclaim terminate the whole tree. The job helper below is local to the
-// PTY path; GAM-16's process_windows.go owns the non-PTY job.
-
-// ptyCancelExitCode is the exit code of processes terminated through the job.
-// It matches os.Process.Kill on Windows.
-const ptyCancelExitCode = 1
+// and reclaim terminate the whole tree. Job creation and the termination exit
+// code are shared with GAM-16 (process_windows.go), so a cancelled terminal
+// reports the same result as a cancelled Run.
 
 func startPTY(p *preparedProcess, size TerminalSize) (terminalPTY, func() (ProcessResult, error), error) {
 	if p.cmd.Err != nil {
@@ -107,7 +104,10 @@ func startPTY(p *preparedProcess, size TerminalSize) (terminalPTY, func() (Proce
 			return result, fmt.Errorf("terminal exit status: %w", err)
 		}
 		result.ExitCode = int(code)
-		result.Cancelled = p.killDelivered.Load() && code == ptyCancelExitCode
+		if p.killDelivered.Load() && code == jobTerminatedExitCode {
+			result.Cancelled = true
+			result.ExitCode = -1
+		}
 		return result, nil
 	}
 	return t, wait, nil
@@ -142,7 +142,7 @@ func startConptyProcess(console windows.Handle, argv0, cmdline, env, dir *uint16
 	}
 	defer windows.CloseHandle(pi.Thread)
 	if err := windows.AssignProcessToJobObject(job.handle, pi.Process); err != nil {
-		windows.TerminateProcess(pi.Process, ptyCancelExitCode)
+		windows.TerminateProcess(pi.Process, jobTerminatedExitCode)
 		windows.CloseHandle(pi.Process)
 		job.close()
 		return nil, 0, fmt.Errorf("assign job: %w", err)
@@ -255,15 +255,9 @@ type conptyJob struct {
 }
 
 func newConptyJob() (*conptyJob, error) {
-	h, err := windows.CreateJobObject(nil, nil)
+	h, err := newKillOnCloseJob()
 	if err != nil {
-		return nil, fmt.Errorf("create job: %w", err)
-	}
-	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err := windows.SetInformationJobObject(h, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		windows.CloseHandle(h)
-		return nil, fmt.Errorf("configure job: %w", err)
+		return nil, err
 	}
 	return &conptyJob{handle: h}, nil
 }
@@ -279,7 +273,7 @@ func (j *conptyJob) terminate(proc windows.Handle) bool {
 	if ev, err := windows.WaitForSingleObject(proc, 0); err == nil && ev == windows.WAIT_OBJECT_0 {
 		return false
 	}
-	return windows.TerminateJobObject(j.handle, ptyCancelExitCode) == nil
+	return windows.TerminateJobObject(j.handle, jobTerminatedExitCode) == nil
 }
 
 // close releases the job, which terminates any process still in it.
