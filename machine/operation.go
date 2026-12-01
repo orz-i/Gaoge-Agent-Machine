@@ -203,7 +203,7 @@ func (s *Operations) dir(id string) (string, error) {
 	if !validOperationID(id) {
 		return "", ErrInvalidOperationID
 	}
-	return filepath.Join(s.root, id), nil
+	return filepath.Join(s.root, operationDirName(id)), nil
 }
 
 func writeJSON(file string, value any) error {
@@ -534,7 +534,7 @@ func RunOperationWorker(root, id string, lock *os.File) error {
 	if !validOperationID(id) {
 		return ErrInvalidOperationID
 	}
-	dir := filepath.Join(root, id)
+	dir := filepath.Join(root, operationDirName(id))
 	got, err := lock.Stat()
 	if err != nil {
 		return err

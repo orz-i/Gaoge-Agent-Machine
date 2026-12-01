@@ -14,6 +14,9 @@ import (
 // operationWorkerSupported reports whether Submit can start a worker here.
 func operationWorkerSupported() error { return nil }
 
+// operationDirName is the directory name of an operation in the store.
+func operationDirName(id string) string { return id }
+
 // workerLockFile is the worker lock of a published operation. On Unix it
 // lives in the operation directory.
 func workerLockFile(root, id string) string { return filepath.Join(root, id, "worker.lock") }

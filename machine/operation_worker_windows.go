@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -19,9 +20,10 @@ import (
 //
 // Lock layout. Windows refuses to rename a directory while a file inside it
 // is open, so the worker lock cannot be held inside the staged reservation
-// directory as on Unix. It is the sibling file ROOT\ID.lock instead (an ID
-// never contains a dot, so it cannot collide with an operation directory or
-// with the dot-prefixed submit lock and stage directories). Submit takes the
+// directory as on Unix. It is the sibling file ROOT\NAME.lock instead, where
+// NAME is the operation directory name (see operationDirName); a lock file
+// name cannot collide with an operation directory or with the dot-prefixed
+// submit lock and stage directories. Submit takes the
 // lock before it publishes the staged directory, exactly as on Unix, so no
 // published reservation is ever observable without a held lock: Query cannot
 // report a fresh reservation as unknown. request.json and receipt.json are
@@ -59,7 +61,38 @@ const (
 // operationWorkerSupported reports whether Submit can start a worker here.
 func operationWorkerSupported() error { return nil }
 
-func workerLockFile(root, id string) string { return filepath.Join(root, id+".lock") }
+// operationDirName is the directory name of an operation in the store.
+// Windows file names are case-insensitive but operation IDs are not, so an
+// ID with uppercase letters is stored under its lowercase form followed by a
+// dot and a hex mask of the uppercase positions (bit i%4 of digit i/4, with
+// trailing zero digits trimmed): "Job1" is "job1.1". An ID without uppercase
+// letters is its own name, and no ID contains a dot, so distinct IDs never
+// share a name, even ignoring case. The hex digits never spell "lock", so
+// no name is also a worker lock file name. At most 161 characters long, a
+// name fits in one NTFS path component.
+func operationDirName(id string) string {
+	name := []byte(id)
+	mask := make([]byte, (len(id)+3)/4)
+	upper := false
+	for i, c := range name {
+		if 'A' <= c && c <= 'Z' {
+			name[i] = c + 'a' - 'A'
+			mask[i/4] |= 1 << (i % 4)
+			upper = true
+		}
+	}
+	if !upper {
+		return id
+	}
+	for i, m := range mask {
+		mask[i] = "0123456789abcdef"[m]
+	}
+	return string(name) + "." + strings.TrimRight(string(mask), "0")
+}
+
+func workerLockFile(root, id string) string {
+	return filepath.Join(root, operationDirName(id)+".lock")
+}
 
 // stagedWorkerLockFile is the lock Submit takes before publication; on
 // Windows it is already at its final path, outside the staged directory.
