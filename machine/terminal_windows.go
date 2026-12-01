@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -86,11 +87,9 @@ func startPTY(p *preparedProcess, size TerminalSize) (terminalPTY, func() (Proce
 		return nil, nil, fmt.Errorf("start terminal process: %w", err)
 	}
 	// Terminate the tree when the caller cancels or the Machine closes.
-	stopKill := context.AfterFunc(p.ctx, func() {
-		if job.terminate(proc) {
-			p.killDelivered.Store(true)
-		}
-	})
+	// terminate records delivery while it holds the job lock, which the
+	// waiter takes in job.close() before it reads killDelivered.
+	stopKill := context.AfterFunc(p.ctx, func() { job.terminate(proc, &p.killDelivered) })
 	wait := func() (ProcessResult, error) {
 		defer windows.CloseHandle(proc)
 		_, werr := windows.WaitForSingleObject(proc, windows.INFINITE)
@@ -282,18 +281,21 @@ func newConptyJob() (*conptyJob, error) {
 	return &conptyJob{handle: h}, nil
 }
 
-// terminate kills the tree unless proc has already exited. It reports
-// whether termination was delivered.
-func (j *conptyJob) terminate(proc windows.Handle) bool {
+// terminate kills the tree unless proc has already exited. A delivered
+// termination is recorded in delivered before j.mu is released, so a waiter
+// that has passed close() always observes it.
+func (j *conptyJob) terminate(proc windows.Handle, delivered *atomic.Bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.handle == 0 {
-		return false
+		return
 	}
 	if ev, err := windows.WaitForSingleObject(proc, 0); err == nil && ev == windows.WAIT_OBJECT_0 {
-		return false
+		return
 	}
-	return windows.TerminateJobObject(j.handle, jobTerminatedExitCode) == nil
+	if windows.TerminateJobObject(j.handle, jobTerminatedExitCode) == nil {
+		delivered.Store(true)
+	}
 }
 
 // close releases the job, which terminates any process still in it.

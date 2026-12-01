@@ -5,12 +5,14 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -380,5 +382,39 @@ func TestWindowsTerminalRelativeExecutable(t *testing.T) {
 			term.Close()
 			t.Fatalf("StartTerminal %s used GAM's working directory", name)
 		}
+	}
+}
+
+// A waiter that sees the process exit and then closes the job must observe
+// the delivered termination, whatever the scheduling of terminate.
+func TestWindowsConptyJobTerminateOrdering(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		job, err := newConptyJob()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("ping.exe", "-n", "60", "127.0.0.1")
+		if err = cmd.Start(); err != nil {
+			job.close()
+			t.Fatal(err)
+		}
+		proc, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = windows.AssignProcessToJobObject(job.handle, proc); err != nil {
+			t.Fatal(err)
+		}
+		var delivered atomic.Bool
+		go job.terminate(proc, &delivered)
+		if _, err = windows.WaitForSingleObject(proc, 10000); err != nil {
+			t.Fatal(err)
+		}
+		job.close()
+		if !delivered.Load() {
+			t.Fatalf("iteration %d: process exited from terminate but delivery was not recorded", i)
+		}
+		windows.CloseHandle(proc)
+		_ = cmd.Wait()
 	}
 }
