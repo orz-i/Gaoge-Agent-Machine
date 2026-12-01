@@ -8,12 +8,13 @@ See [the implementation plan](docs/PLAN.md).
 
 ## Platforms
 
-macOS and Linux hosts are supported. Native Windows hosts are not yet
-supported: the module builds and its unit tests pass on windows/amd64, but
-local processes, PTYs, durable Operations and `gam serve` token checks return
-`machine.ErrUnsupportedPlatform`. Windows support (Job Objects, ConPTY,
-ACL-based private files, Docker Desktop and Chrome/Edge) is planned as M6;
-see [the plan](docs/PLAN.md#9-m6-windows-原生支持v04-规划).
+macOS and Linux hosts are supported. Native Windows hosts are partially
+supported (M6, in progress): local processes run in Job Objects, local
+terminals use ConPTY, and private state directories and `gam serve` token
+files are checked with ACLs. Durable Operation submission still returns
+`machine.ErrUnsupportedPlatform` on Windows (GAM-17). Docker Desktop,
+Chrome/Edge and `gam serve` deployment on Windows are not yet verified
+(GAM-19); see [the plan](docs/PLAN.md#9-m6-windows-原生支持v04-规划).
 
 ## Development
 
