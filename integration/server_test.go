@@ -369,48 +369,25 @@ func TestServerProcess(t *testing.T) {
 	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7",
 		">>count <nul set /p =x& <nul set /p =first& ping -n 3 127.0.0.1 >nul& <nul set /p =second& >&2 <nul set /p =error& exit 7")}}
 	r, err := c.SubmitOperation(ctx, "local", "reconnect", req)
-	localOps := !localOperationsUnsupported(t, err)
-	var offset int64
-	var first string
-	if localOps {
-		if err != nil || r.ID != "reconnect" {
-			t.Fatalf("submit: %+v %v", r, err)
-		}
-		stream, err := c.Events(ctx, "local", "reconnect", 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		offset, first = awaitOutput(t, stream, "first")
-		stream.Close()
+	if err != nil || r.ID != "reconnect" {
+		t.Fatalf("submit: %+v %v", r, err)
 	}
+	stream, err := c.Events(ctx, "local", "reconnect", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset, first := awaitOutput(t, stream, "first")
+	stream.Close()
 	active := shutdownPTY(t, ctx, c, "local", runtime.GOOS)
 	p.stop(t)
 	active.Close()
 	p = startService(t, binary, token, args)
 	c = p.client
-	if localOps {
-		testLocalOperationsAfterRestart(t, ctx, c, ws, req, r, offset, first)
-	} else {
-		// Outlast the interrupted PTY command before checking its marker.
-		time.Sleep(4 * time.Second)
-	}
-
-	if _, err = c.Download(ctx, "local", "shutdown-late", io.Discard); err == nil {
-		t.Fatal("local PTY survived service shutdown")
-	}
-	if image == "" {
-		return
-	}
-	testDockerService(t, ctx, binary, token, args, p, image)
-}
-
-func testLocalOperationsAfterRestart(t *testing.T, ctx context.Context, c *client.Client, ws string, req machine.OperationRequest, r machine.OperationReceipt, offset int64, first string) {
-	t.Helper()
 	again, err := c.SubmitOperation(ctx, "local", "reconnect", req)
 	if err != nil || !again.AcceptedAt.Equal(r.AcceptedAt) {
 		t.Fatalf("dedupe: %+v %v", again, err)
 	}
-	stream, err := c.Events(ctx, "local", "reconnect", offset, 0)
+	stream, err = c.Events(ctx, "local", "reconnect", offset, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,11 +416,13 @@ func testLocalOperationsAfterRestart(t *testing.T, ctx context.Context, c *clien
 	if err != nil || r.State != machine.OperationCancelled {
 		t.Fatalf("cancel: %+v %v", r, err)
 	}
-}
 
-func testDockerService(t *testing.T, ctx context.Context, binary, token string, args []string, p *serviceProcess, image string) {
-	t.Helper()
-	c := p.client
+	if _, err = c.Download(ctx, "local", "shutdown-late", io.Discard); err == nil {
+		t.Fatal("local PTY survived service shutdown")
+	}
+	if image == "" {
+		return
+	}
 	volume, err := c.CreateWorkspace(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -481,7 +460,7 @@ func testDockerService(t *testing.T, ctx context.Context, binary, token string, 
 	if _, err = c.SubmitOperation(ctx, m.ID, "guest", dockerReq); err != nil {
 		t.Fatal(err)
 	}
-	active := shutdownPTY(t, ctx, c, m.ID, "linux")
+	active = shutdownPTY(t, ctx, c, m.ID, "linux")
 	p.stop(t)
 	active.Close()
 	p = startService(t, binary, token, args)
@@ -490,7 +469,7 @@ func testDockerService(t *testing.T, ctx context.Context, binary, token string, 
 	if err != nil || got.State != machine.Running {
 		t.Fatalf("machine after restart: %+v %v", got, err)
 	}
-	ms, err := c.ListMachines(ctx)
+	ms, err = c.ListMachines(ctx)
 	if err != nil || len(ms) != 2 {
 		t.Fatalf("persisted scope: %+v %v", ms, err)
 	}
@@ -498,7 +477,7 @@ func testDockerService(t *testing.T, ctx context.Context, binary, token string, 
 	if err != nil || len(vols) != 2 {
 		t.Fatalf("persisted workspaces: %+v %v", vols, err)
 	}
-	r := waitReceipt(t, ctx, c, m.ID, "guest")
+	r = waitReceipt(t, ctx, c, m.ID, "guest")
 	if r.State != machine.OperationSucceeded {
 		t.Fatalf("guest: %+v", r)
 	}

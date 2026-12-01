@@ -160,9 +160,6 @@ func TestRemoteService(t *testing.T) {
 	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf first; sleep 1; printf second",
 		"<nul set /p =first& ping -n 2 127.0.0.1 >nul& <nul set /p =second& exit 0")}}
 	r, err := c.SubmitOperation(ctx, "local", "tls-reconnect", req)
-	if localOperationsUnsupported(t, err) {
-		return
-	}
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -488,8 +488,8 @@ func TestRemoteAcceptanceFixture(t *testing.T) {
 		t.Skip("set GAM_SERVER_BINARY to check the acceptance harness locally")
 	}
 	if runtime.GOOS == "windows" {
-		// The harness drives a POSIX shell and local durable Operations;
-		// Windows as the Server under test is GAM-20 after GAM-17.
+		// The harness drives a POSIX shell on the local Machine; Windows
+		// as the Server under test is GAM-20.
 		t.Skip("remote acceptance fixture needs a POSIX local Machine")
 	}
 	args, token := computerServiceArgs(t)
