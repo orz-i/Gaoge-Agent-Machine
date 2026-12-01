@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -325,5 +327,58 @@ func TestWindowsTerminalStartErrors(t *testing.T) {
 	}
 	if err = term.Resize(TerminalSize{Rows: 24, Cols: 40000}); err == nil {
 		t.Fatal("accepted oversized resize")
+	}
+}
+
+// A relative argv[0] resolves against the workspace and PATHEXT, as in Run,
+// never against GAM's own working directory.
+func TestWindowsTerminalRelativeExecutable(t *testing.T) {
+	hostname, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "hostname.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, cwd := t.TempDir(), t.TempDir()
+	for _, p := range []string{filepath.Join(ws, "tools", "hn.exe"), filepath.Join(cwd, "tools", "outside.exe")} {
+		if err = os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(p, hostname, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(cwd)
+	m, err := OpenLocal(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, name := range []string{`tools\hn.exe`, `tools\hn`, `tools/hn`} {
+		req := Command{Args: []string{name}}
+		if run, err := m.Run(ctx, req, Streams{}); err != nil || run.ExitCode != 0 {
+			t.Fatalf("Run %s: %+v %v", name, run, err)
+		}
+		term, err := m.StartTerminal(ctx, req, TerminalSize{Rows: 24, Cols: 80})
+		if err != nil {
+			t.Fatalf("StartTerminal %s: %v", name, err)
+		}
+		out := readTerminal(term)
+		result, err := term.Wait(ctx)
+		term.Close()
+		<-out.done
+		if err != nil || result.ExitCode != 0 || result.Cancelled {
+			t.Fatalf("terminal %s: %+v %v", name, result, err)
+		}
+	}
+	for _, name := range []string{`tools\outside.exe`, `tools\outside`} {
+		req := Command{Args: []string{name}}
+		if _, err := m.Run(ctx, req, Streams{}); err == nil {
+			t.Fatalf("Run %s used GAM's working directory", name)
+		}
+		if term, err := m.StartTerminal(ctx, req, TerminalSize{Rows: 24, Cols: 80}); err == nil {
+			term.Close()
+			t.Fatalf("StartTerminal %s used GAM's working directory", name)
+		}
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"time"
 	"unsafe"
@@ -30,7 +32,11 @@ func startPTY(p *preparedProcess, size TerminalSize) (terminalPTY, func() (Proce
 	if err != nil {
 		return nil, nil, err
 	}
-	argv0, err := windows.UTF16PtrFromString(p.cmd.Path)
+	app, err := conptyApplicationName(p.cmd.Path, p.cmd.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	argv0, err := windows.UTF16PtrFromString(app)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -153,6 +159,20 @@ func startConptyProcess(console windows.Handle, argv0, cmdline, env, dir *uint16
 		return nil, 0, fmt.Errorf("resume process: %w", err)
 	}
 	return job, pi.Process, nil
+}
+
+// conptyApplicationName resolves path as exec.Cmd.Start and os.StartProcess
+// do for Run: a relative name is joined to dir (the workspace directory), and
+// a name without an executable extension is looked up with PATHEXT.
+// CreateProcess would resolve a relative lpApplicationName against GAM's own
+// working directory and never add an extension. Base names were already
+// resolved through PATH by exec.Command.
+func conptyApplicationName(path, dir string) (string, error) {
+	rooted := filepath.VolumeName(path) != "" || (path != "" && os.IsPathSeparator(path[0]))
+	if dir != "" && !rooted {
+		path = filepath.Join(dir, path)
+	}
+	return exec.LookPath(path)
 }
 
 func conptySize(size TerminalSize) (windows.Coord, error) {
