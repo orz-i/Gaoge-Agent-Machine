@@ -9,24 +9,14 @@ import (
 	"testing"
 )
 
-// The GAM-17 and GAM-18 seams must fail explicitly until they are implemented.
+// The GAM-17 seams must fail explicitly until they are implemented.
 func TestWindowsSeamsUnsupported(t *testing.T) {
-	ws := t.TempDir()
-	m, err := OpenLocal(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
-	ctx := context.Background()
-	cmd := Command{Args: []string{"cmd.exe", "/c", "exit 0"}}
-	_, termErr := m.StartTerminal(ctx, cmd, TerminalSize{Rows: 24, Cols: 80})
 	f, err := os.Create(filepath.Join(t.TempDir(), "lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
 	for name, err := range map[string]error{
-		"StartTerminal":        termErr,
 		"startOperationWorker": startOperationWorker(exec.Command("cmd.exe"), f),
 		"adoptWorkerLock":      adoptWorkerLock(f),
 	} {

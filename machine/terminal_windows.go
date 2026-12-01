@@ -1,15 +1,293 @@
 package machine
 
-import "fmt"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sync"
+	"time"
+	"unsafe"
 
-// GAM-18 seam: local pseudo-terminal on Windows (ConPTY via
-// CreatePseudoConsole, resize, close and reclaim).
+	"golang.org/x/sys/windows"
+)
+
+// GAM-18: local pseudo-terminal on Windows (ConPTY).
 //
-// startPTY starts the prepared command attached to a new pseudo-terminal of
-// the given size. p.cmd carries the resolved Path, Args and Dir; p.ctx ends
-// when the caller cancels or the Machine closes, and the process tree must
-// then be terminated (setting p.killDelivered). The returned wait blocks until
-// exit and reports the result (StartedAt set); the caller calls p.release.
+// os/exec cannot attach a pseudoconsole, so startPTY creates the process
+// itself with PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE. The process starts
+// suspended inside its own Job Object (KILL_ON_JOB_CLOSE), so cancellation
+// and reclaim terminate the whole tree. The job helper below is local to the
+// PTY path; GAM-16's process_windows.go owns the non-PTY job.
+
+// ptyCancelExitCode is the exit code of processes terminated through the job.
+// It matches os.Process.Kill on Windows.
+const ptyCancelExitCode = 1
+
 func startPTY(p *preparedProcess, size TerminalSize) (terminalPTY, func() (ProcessResult, error), error) {
-	return nil, nil, fmt.Errorf("start local terminal: %w", ErrUnsupportedPlatform)
+	if p.cmd.Err != nil {
+		return nil, nil, p.cmd.Err
+	}
+	coord, err := conptySize(size)
+	if err != nil {
+		return nil, nil, err
+	}
+	argv0, err := windows.UTF16PtrFromString(p.cmd.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	cmdline, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(p.cmd.Args))
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := windows.UTF16PtrFromString(p.cmd.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err := conptyEnvBlock(p.cmd.Environ())
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// The pseudoconsole duplicates its pipe ends, so ours are closed right
+	// after creation; otherwise output would never reach EOF.
+	var inRead, inWrite, outRead, outWrite windows.Handle
+	if err := windows.CreatePipe(&inRead, &inWrite, nil, 0); err != nil {
+		return nil, nil, fmt.Errorf("create pseudoconsole input: %w", err)
+	}
+	if err := windows.CreatePipe(&outRead, &outWrite, nil, 0); err != nil {
+		windows.CloseHandle(inRead)
+		windows.CloseHandle(inWrite)
+		return nil, nil, fmt.Errorf("create pseudoconsole output: %w", err)
+	}
+	var console windows.Handle
+	err = windows.CreatePseudoConsole(coord, inRead, outWrite, 0, &console)
+	windows.CloseHandle(inRead)
+	windows.CloseHandle(outWrite)
+	if err != nil {
+		windows.CloseHandle(inWrite)
+		windows.CloseHandle(outRead)
+		return nil, nil, fmt.Errorf("create pseudoconsole: %w", err)
+	}
+	t := &conPTY{
+		in:      os.NewFile(uintptr(inWrite), "conpty-input"),
+		out:     os.NewFile(uintptr(outRead), "conpty-output"),
+		console: console,
+	}
+
+	start := time.Now().UTC()
+	job, proc, err := startConptyProcess(console, argv0, cmdline, env, dir)
+	if err != nil {
+		t.Close()
+		return nil, nil, fmt.Errorf("start terminal process: %w", err)
+	}
+	// Terminate the tree when the caller cancels or the Machine closes.
+	stopKill := context.AfterFunc(p.ctx, func() {
+		if job.terminate(proc) {
+			p.killDelivered.Store(true)
+		}
+	})
+	wait := func() (ProcessResult, error) {
+		defer windows.CloseHandle(proc)
+		_, werr := windows.WaitForSingleObject(proc, windows.INFINITE)
+		result := ProcessResult{StartedAt: start, FinishedAt: time.Now().UTC(), ExitCode: -1}
+		stopKill()
+		// Closing the job kills descendants still attached to the session.
+		job.close()
+		// Closing the pseudoconsole flushes its final output and ends the
+		// output pipe, so Read drains and then returns io.EOF. It may block
+		// until output is drained or the PTY is closed.
+		go t.closeConsole()
+		if werr != nil {
+			return result, fmt.Errorf("wait terminal process: %w", werr)
+		}
+		var code uint32
+		if err := windows.GetExitCodeProcess(proc, &code); err != nil {
+			return result, fmt.Errorf("terminal exit status: %w", err)
+		}
+		result.ExitCode = int(code)
+		result.Cancelled = p.killDelivered.Load() && code == ptyCancelExitCode
+		return result, nil
+	}
+	return t, wait, nil
+}
+
+// startConptyProcess creates the command attached to console, suspended,
+// assigns it to a new kill-on-close job and resumes it.
+func startConptyProcess(console windows.Handle, argv0, cmdline, env, dir *uint16) (*conptyJob, windows.Handle, error) {
+	attrs, err := windows.NewProcThreadAttributeList(1)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer attrs.Delete()
+	// The attribute value is the HPCON itself, not a pointer to it.
+	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, *(*unsafe.Pointer)(unsafe.Pointer(&console)), unsafe.Sizeof(console)); err != nil {
+		return nil, 0, err
+	}
+	job, err := newConptyJob()
+	if err != nil {
+		return nil, 0, err
+	}
+	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	// Null standard handles make the child use the pseudoconsole even when
+	// this process has redirected stdio.
+	si.Flags = windows.STARTF_USESTDHANDLES
+	var pi windows.ProcessInformation
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
+	if err := windows.CreateProcess(argv0, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi); err != nil {
+		job.close()
+		return nil, 0, err
+	}
+	defer windows.CloseHandle(pi.Thread)
+	if err := windows.AssignProcessToJobObject(job.handle, pi.Process); err != nil {
+		windows.TerminateProcess(pi.Process, ptyCancelExitCode)
+		windows.CloseHandle(pi.Process)
+		job.close()
+		return nil, 0, fmt.Errorf("assign job: %w", err)
+	}
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		job.close()
+		windows.CloseHandle(pi.Process)
+		return nil, 0, fmt.Errorf("resume process: %w", err)
+	}
+	return job, pi.Process, nil
+}
+
+func conptySize(size TerminalSize) (windows.Coord, error) {
+	if size.Rows > 0x7fff || size.Cols > 0x7fff {
+		return windows.Coord{}, errors.New("terminal size exceeds 32767")
+	}
+	return windows.Coord{X: int16(size.Cols), Y: int16(size.Rows)}, nil
+}
+
+// conptyEnvBlock encodes env as a CREATE_UNICODE_ENVIRONMENT block.
+func conptyEnvBlock(env []string) (*uint16, error) {
+	var block []uint16
+	for _, kv := range env {
+		s, err := windows.UTF16FromString(kv)
+		if err != nil {
+			return nil, fmt.Errorf("environment: %w", err)
+		}
+		block = append(block, s...)
+	}
+	if len(block) == 0 {
+		block = append(block, 0)
+	}
+	block = append(block, 0)
+	return &block[0], nil
+}
+
+// conPTY is the host side of a pseudoconsole: the write end of its input
+// pipe and the read end of its output pipe.
+type conPTY struct {
+	in, out *os.File
+
+	mu      sync.Mutex
+	console windows.Handle // zero once the pseudoconsole is released
+	closed  bool
+
+	consoleOnce sync.Once
+	closeOnce   sync.Once
+	closeErr    error
+}
+
+// Read maps the end of the output pipe to io.EOF, like EIO on a Unix master.
+func (c *conPTY) Read(p []byte) (int, error) {
+	n, err := c.out.Read(p)
+	if errors.Is(err, windows.ERROR_BROKEN_PIPE) {
+		err = io.EOF
+	}
+	return n, err
+}
+
+func (c *conPTY) Write(p []byte) (int, error) { return c.in.Write(p) }
+
+// Resize is a no-op once the process has exited and the pseudoconsole was
+// released, as resizing an exited Unix PTY still succeeds.
+func (c *conPTY) Resize(size TerminalSize) error {
+	coord, err := conptySize(size)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return os.ErrClosed
+	}
+	if c.console == 0 {
+		return nil
+	}
+	return windows.ResizePseudoConsole(c.console, coord)
+}
+
+// closeConsole releases the pseudoconsole once; concurrent callers wait for
+// it. ClosePseudoConsole can block until its final output is read or the
+// output pipe is closed.
+func (c *conPTY) closeConsole() {
+	c.consoleOnce.Do(func() {
+		c.mu.Lock()
+		h := c.console
+		c.console = 0
+		c.mu.Unlock()
+		windows.ClosePseudoConsole(h)
+	})
+}
+
+// Close closes the output pipe first so a pending ClosePseudoConsole cannot
+// block on undrained output, then releases the pseudoconsole.
+func (c *conPTY) Close() error {
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+		c.closeErr = errors.Join(c.out.Close(), c.in.Close())
+		c.closeConsole()
+	})
+	return c.closeErr
+}
+
+// conptyJob is a kill-on-close Job Object holding the terminal process tree.
+type conptyJob struct {
+	mu     sync.Mutex
+	handle windows.Handle
+}
+
+func newConptyJob() (*conptyJob, error) {
+	h, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create job: %w", err)
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(h, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		windows.CloseHandle(h)
+		return nil, fmt.Errorf("configure job: %w", err)
+	}
+	return &conptyJob{handle: h}, nil
+}
+
+// terminate kills the tree unless proc has already exited. It reports
+// whether termination was delivered.
+func (j *conptyJob) terminate(proc windows.Handle) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.handle == 0 {
+		return false
+	}
+	if ev, err := windows.WaitForSingleObject(proc, 0); err == nil && ev == windows.WAIT_OBJECT_0 {
+		return false
+	}
+	return windows.TerminateJobObject(j.handle, ptyCancelExitCode) == nil
+}
+
+// close releases the job, which terminates any process still in it.
+func (j *conptyJob) close() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.handle != 0 {
+		windows.CloseHandle(j.handle)
+		j.handle = 0
+	}
 }
