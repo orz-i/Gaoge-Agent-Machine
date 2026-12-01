@@ -231,7 +231,7 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	defer badToken.Close()
 	_, err = badToken.ListMachines(ctx)
 	checkStatus(t, err, 401)
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal("cannot protect temporary negative authentication credentials")
 	}
@@ -354,7 +354,7 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	}
 	_, err = c.Download(ctx, mid, path.Join(dir, "cancel-late"), io.Discard)
 	checkStatus(t, err, 404)
-	testPTYAt(t, ctx, c, mid, dir)
+	testPTYAt(t, ctx, c, mid, dir, cfg.ExpectedOS)
 	checkReq := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: []string{"/bin/sh", "-c", "! kill -0 \"$(cat cancel-pid)\" 2>/dev/null && ! kill -0 \"$(cat terminal-pid)\" 2>/dev/null && test ! -e cancel-late && test ! -e terminal-late"}}}
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-reaped", checkReq); err != nil {
 		t.Fatal("cannot check test process reclamation")
@@ -486,6 +486,11 @@ func TestRemoteAcceptanceFixture(t *testing.T) {
 	binary := os.Getenv("GAM_SERVER_BINARY")
 	if binary == "" {
 		t.Skip("set GAM_SERVER_BINARY to check the acceptance harness locally")
+	}
+	if runtime.GOOS == "windows" {
+		// The harness drives a POSIX shell on the local Machine; Windows
+		// as the Server under test is GAM-20.
+		t.Skip("remote acceptance fixture needs a POSIX local Machine")
 	}
 	args, token := computerServiceArgs(t)
 	dir := t.TempDir()

@@ -12,12 +12,15 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -37,6 +40,7 @@ func startServiceWith(t *testing.T, binary string, args []string, scheme string,
 	t.Helper()
 	cmd := exec.Command(binary, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
 	cmd.Stderr = os.Stderr
+	prepareInterrupt(cmd)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +87,9 @@ func (p *serviceProcess) stop(t *testing.T) {
 	if p.client != nil {
 		p.client.Close()
 	}
-	_ = cmd.Process.Signal(os.Interrupt)
+	if err := interrupt(cmd); err != nil {
+		t.Errorf("interrupt service: %v", err)
+	}
 	select {
 	case err := <-p.done:
 		if err != nil {
@@ -94,6 +100,19 @@ func (p *serviceProcess) stop(t *testing.T) {
 		<-p.done
 		t.Error("service did not shut down")
 	}
+}
+
+// privateTempDir returns a new directory that only the current user can
+// access. Windows has no permission bits: files created by os.WriteFile
+// inherit the parent ACL, and a temporary directory may grant other
+// principals, so token files must be created below a protected DACL.
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := platform.MkdirAllPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func checkStatus(t *testing.T, err error, status int) {
@@ -196,13 +215,16 @@ func testFilesAt(t *testing.T, ctx context.Context, c *client.Client, id, dir st
 	}
 }
 
-func testPTY(t *testing.T, ctx context.Context, c *client.Client, id string) {
-	testPTYAt(t, ctx, c, id, ".")
+// testPTY and testPTYAt run shell commands for the Machine's operating
+// system goos: cmd.exe on Windows, /bin/sh otherwise.
+func testPTY(t *testing.T, ctx context.Context, c *client.Client, id, goos string) {
+	testPTYAt(t, ctx, c, id, ".", goos)
 }
 
-func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir string) {
+func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goos string) {
 	t.Helper()
-	term, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: []string{"/bin/sh", "-c", "printf ready; read x; stty size; printf 'value:%s' \"$x\""}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	term, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: machineScript(goos, "printf ready; read x; stty size; printf 'value:%s' \"$x\"",
+		"echo ready& set /p x=& mode con& echo value:!x!")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +240,11 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir stri
 	if err = term.Resize(31, 91); err != nil {
 		t.Fatal(err)
 	}
-	if err = term.Input([]byte("hello\n")); err != nil {
+	enter := "\n"
+	if goos == "windows" {
+		enter = "\r" // a console reads Enter as CR
+	}
+	if err = term.Input([]byte("hello" + enter)); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -234,10 +260,18 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir stri
 			break
 		}
 	}
-	if !strings.Contains(out.String(), "31 91") || !strings.Contains(out.String(), "value:hello") {
+	text, size := out.String(), regexp.MustCompile(`31 91`)
+	if goos == "windows" {
+		// ConPTY repaints the screen with VT sequences; mode con prints
+		// localized "Lines: 31" and "Columns: 91" rows.
+		text = regexp.MustCompile("\x1b(\\[[0-9;?]*[A-Za-z]|\\][^\a]*\a)").ReplaceAllString(text, "")
+		size = regexp.MustCompile(`:[\s\x{3000}]+31\r?\n[^\n]*:[\s\x{3000}]+91\b`)
+	}
+	if !size.MatchString(text) || !strings.Contains(text, "value:hello") {
 		t.Fatalf("PTY output: %q", out.String())
 	}
-	live, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: []string{"/bin/sh", "-c", "printf '%s' \"$$\" > terminal-pid; printf ready; sleep 1; printf late > terminal-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	live, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: machineScript(goos, "printf '%s' \"$$\" > terminal-pid; printf ready; sleep 1; printf late > terminal-late",
+		"echo ready& ping -n 2 127.0.0.1 >nul& echo late>terminal-late")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,9 +295,10 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir stri
 	}
 }
 
-func shutdownPTY(t *testing.T, ctx context.Context, c *client.Client, id string) *client.Terminal {
+func shutdownPTY(t *testing.T, ctx context.Context, c *client.Client, id, goos string) *client.Terminal {
 	t.Helper()
-	term, err := c.OpenTerminal(ctx, id, machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 3; printf late > shutdown-late"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	term, err := c.OpenTerminal(ctx, id, machine.Command{Args: machineScript(goos, "printf ready; sleep 3; printf late > shutdown-late",
+		"echo ready& ping -n 4 127.0.0.1 >nul& echo late>shutdown-late")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +319,7 @@ func TestServerProcess(t *testing.T) {
 	if binary == "" {
 		t.Skip("set GAM_SERVER_BINARY to run cross-process service acceptance")
 	}
-	root := t.TempDir()
+	root := privateTempDir(t)
 	ws := filepath.Join(root, "workspace")
 	if err := os.Mkdir(ws, 0700); err != nil {
 		t.Fatal(err)
@@ -329,9 +364,10 @@ func TestServerProcess(t *testing.T) {
 	_, err = c.Upload(ctx, "local", "../outside", strings.NewReader("bad"))
 	checkStatus(t, err, 400)
 	testFiles(t, ctx, c, "local")
-	testPTY(t, ctx, c, "local")
+	testPTY(t, ctx, c, "local", runtime.GOOS)
 
-	req := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7"}}}
+	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7",
+		">>count <nul set /p =x& <nul set /p =first& ping -n 3 127.0.0.1 >nul& <nul set /p =second& >&2 <nul set /p =error& exit 7")}}
 	r, err := c.SubmitOperation(ctx, "local", "reconnect", req)
 	if err != nil || r.ID != "reconnect" {
 		t.Fatalf("submit: %+v %v", r, err)
@@ -342,7 +378,7 @@ func TestServerProcess(t *testing.T) {
 	}
 	offset, first := awaitOutput(t, stream, "first")
 	stream.Close()
-	active := shutdownPTY(t, ctx, c, "local")
+	active := shutdownPTY(t, ctx, c, "local", runtime.GOOS)
 	p.stop(t)
 	active.Close()
 	p = startService(t, binary, token, args)
@@ -366,7 +402,7 @@ func TestServerProcess(t *testing.T) {
 	}
 	_, err = c.SubmitOperation(ctx, "local", "reconnect", machine.OperationRequest{Command: machine.Command{Args: []string{"true"}}})
 	checkStatus(t, err, 409)
-	long := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 20"}}}
+	long := machine.OperationRequest{Command: machine.Command{Args: localScript("printf ready; sleep 20", "<nul set /p =ready& ping -n 21 127.0.0.1 >nul")}}
 	if _, err = c.SubmitOperation(ctx, "local", "cancel", long); err != nil {
 		t.Fatal(err)
 	}
@@ -419,12 +455,12 @@ func TestServerProcess(t *testing.T) {
 	if !m.Terminal {
 		t.Fatal("GAM guest terminal capability missing")
 	}
-	testPTY(t, ctx, c, m.ID)
+	testPTY(t, ctx, c, m.ID, "linux")
 	dockerReq := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf guest; sleep 1; printf done"}}}
 	if _, err = c.SubmitOperation(ctx, m.ID, "guest", dockerReq); err != nil {
 		t.Fatal(err)
 	}
-	active = shutdownPTY(t, ctx, c, m.ID)
+	active = shutdownPTY(t, ctx, c, m.ID, "linux")
 	p.stop(t)
 	active.Close()
 	p = startService(t, binary, token, args)

@@ -1,2 +1,4 @@
 # Shell entrypoints must remain runnable in Linux/WSL and macOS checkouts.
 *.sh text eol=lf
+# Dockerfiles are read by the Linux Docker builder; keep LF in Windows checkouts.
+Dockerfile* text eol=lf
