@@ -65,15 +65,28 @@ func workerLockFile(root, id string) string { return filepath.Join(root, id+".lo
 // Windows it is already at its final path, outside the staged directory.
 func stagedWorkerLockFile(root, _, id string) string { return workerLockFile(root, id) }
 
-// lockReservation takes Submit's lock byte without waiting. The lock is held
-// only by a live reservation, so a held lock here means a worker of a removed
-// operation directory is still running.
+// lockReservation takes Submit's lock byte without waiting and confirms that
+// no worker holds its byte. Either byte is held only by a live reservation;
+// Submit reaches here only when the operation directory does not exist, so a
+// held byte means a worker of a removed operation directory is still
+// running. Sharing its lock would let it keep the new reservation looking
+// live, write its receipt into the new directory and make the new worker
+// refuse to run, so the ID is refused until that worker ends.
 func lockReservation(file string) (*os.File, error) {
 	h, err := openLockFile(file)
 	if err != nil {
 		return nil, err
 	}
-	if err = lockByte(h, submitLockByte, true); err != nil {
+	err = lockByte(h, submitLockByte, true)
+	if err == nil {
+		if err = lockByte(h, workerLockByte, true); err == nil {
+			err = unlockByte(h, workerLockByte)
+		}
+		if err != nil {
+			err = errors.Join(err, unlockByte(h, submitLockByte))
+		}
+	}
+	if err != nil {
 		windows.CloseHandle(h)
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			err = errors.Join(errLockHeld, err)
