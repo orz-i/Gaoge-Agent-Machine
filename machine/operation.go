@@ -22,10 +22,11 @@ const (
 )
 
 var (
-	ErrOperationConflict = errors.New("operation ID is already bound to another request or generation")
-	ErrOperationUnknown  = errors.New("operation outcome unknown")
-	errLockHeld          = errors.New("file lock is held by another owner")
-	operationID          = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+	ErrOperationConflict  = errors.New("operation ID is already bound to another request or generation")
+	ErrOperationUnknown   = errors.New("operation outcome unknown")
+	ErrInvalidOperationID = errors.New("invalid operation ID")
+	errLockHeld           = errors.New("file lock is held by another owner")
+	operationID           = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 )
 
 type OperationState string
@@ -189,9 +190,18 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 	return &Operations{root: root, workspace: workspace, worker: cfg.WorkerPath, machineID: mid, generation: gen, workspaceID: wsID}, nil
 }
 
+// validOperationID reports whether id is an operation ID that names its own
+// directory in the store. filepath.IsLocal rejects names that Windows reserves
+// for devices, such as NUL or COM1 in any letter case, which would otherwise
+// resolve to a device rather than to ROOT\ID; on Unix it accepts every ID
+// that matches the pattern.
+func validOperationID(id string) bool {
+	return operationID.MatchString(id) && filepath.IsLocal(id)
+}
+
 func (s *Operations) dir(id string) (string, error) {
-	if !operationID.MatchString(id) {
-		return "", errors.New("invalid operation ID")
+	if !validOperationID(id) {
+		return "", ErrInvalidOperationID
 	}
 	return filepath.Join(s.root, id), nil
 }
@@ -521,8 +531,8 @@ func RunOperationWorker(root, id string, lock *os.File) error {
 		return errors.New("worker lock descriptor required")
 	}
 	defer lock.Close()
-	if !operationID.MatchString(id) {
-		return errors.New("invalid operation ID")
+	if !validOperationID(id) {
+		return ErrInvalidOperationID
 	}
 	dir := filepath.Join(root, id)
 	got, err := lock.Stat()
