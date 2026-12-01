@@ -8,13 +8,14 @@ See [the implementation plan](docs/PLAN.md).
 
 ## Platforms
 
-macOS and Linux hosts are supported. Native Windows hosts are partially
-supported (M6, in progress): local processes run in Job Objects, local
-terminals use ConPTY, and private state directories and `gam serve` token
-files are checked with ACLs. Durable Operations run in a detached worker
-that survives the submitting CLI or service exiting (GAM-17). Docker Desktop,
-Chrome/Edge and `gam serve` deployment on Windows are not yet verified
-(GAM-19); see [the plan](docs/PLAN.md#9-m6-windows-原生支持v04-规划).
+macOS and Linux hosts are supported. Native Windows 10/11 hosts (amd64; arm64
+is only cross-compiled) are supported in M6: local processes run in Job
+Objects, local terminals use ConPTY, private state directories and token files
+are checked with ACLs, and durable Operations run in a detached worker.
+`gam serve`, Docker Desktop (Linux engine) Machines, the desktop guest and
+Chrome/Edge browsers run natively; see the Windows quick start below and
+[the plan](docs/PLAN.md#9-m6-windows-原生支持v04-规划). The full v0.1–v0.3
+acceptance with Windows as the Server is GAM-20.
 
 ## Development
 
@@ -140,6 +141,68 @@ container PTY. A systemd user-unit example is in `deploy/gam.service`.
 
 The service is single-operator and defaults to loopback-only HTTP. Explicit
 private-node access can use mutual TLS with the existing bearer token.
+
+## Windows quick start (PowerShell)
+
+Run from the repository in Windows PowerShell 5.1 or PowerShell 7. The token
+directory gets a protected ACL (you, SYSTEM and Administrators), which the
+token file inherits; `gam serve` rejects a token file that grants anyone else
+access. `gam` creates the state directory with the same ACL. Keep binaries,
+tokens and state outside the repository.
+
+```powershell
+$bin = Join-Path $env:LOCALAPPDATA 'Programs\gam'
+New-Item -ItemType Directory -Force $bin | Out-Null
+go build -o "$bin\gam.exe" ./cmd/gam
+$cfg = Join-Path $env:APPDATA 'gam'
+New-Item -ItemType Directory -Force $cfg | Out-Null
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls $cfg /inheritance:r /grant:r "*${me}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if (-not (Test-Path "$cfg\token")) {
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    [IO.File]::WriteAllText("$cfg\token", -join ($bytes | ForEach-Object { $_.ToString('x2') }))
+}
+$ws = Join-Path $env:USERPROFILE 'gam-workspace'
+New-Item -ItemType Directory -Force $ws | Out-Null
+& "$bin\gam.exe" serve --listen 127.0.0.1:8787 --token-file "$cfg\token" `
+    --workspace $ws --state-dir (Join-Path $env:LOCALAPPDATA 'gam\operations')
+```
+
+Ctrl+C or closing the console window shuts the service down gracefully.
+Local commands run natively, so use Windows programs (for example
+`cmd /d /c ...`) rather than `/bin/sh`.
+
+Docker uses Docker Desktop with the Linux engine. The Engine SDK defaults to
+`npipe:////./pipe/docker_engine`; select another endpoint with `DOCKER_HOST`
+or `--docker-host` (for example the `desktop-linux` context,
+`npipe:////./pipe/dockerDesktopLinuxEngine`). The build scripts compile a
+Linux `gam` for the Docker server architecture and build the image:
+
+```powershell
+$env:GAM_GUEST_BASE = 'node:24-bookworm-slim'   # trusted, preloaded base
+.\scripts\build-guest.ps1 -Tag gaoge-agent-machine:dev
+.\scripts\build-desktop.ps1 -Tag gaoge-agent-machine:desktop-dev
+# Add to the serve command, for example:
+#   --docker-scope personal --image gaoge-agent-machine:dev --image gaoge-agent-machine:desktop-dev
+#   --browser-executable "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+```
+
+`deploy/install-gam-task.ps1` registers the serve command as a Scheduled Task
+of the current user that starts at logon (no administrator rights, no Windows
+service); run it with `-WhatIf` first to see the command. The task runs only
+while you are logged on, in its own console window.
+
+Integration tests read the same environment variables as on Unix:
+
+```powershell
+$env:GAM_SERVER_BINARY = "$bin\gam.exe"
+$env:GAM_DOCKER_IMAGE = 'node:24-bookworm-slim'
+$env:GAM_DOCKER_GUEST_IMAGE = 'gaoge-agent-machine:dev'
+$env:GAM_DOCKER_DESKTOP_IMAGE = 'gaoge-agent-machine:desktop-dev'
+$env:GAM_BROWSER_EXECUTABLE = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+go test -count=1 ./machine ./integration
+```
 
 ## Computer capabilities (v0.3)
 
