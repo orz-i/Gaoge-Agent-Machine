@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。已验收服务端版本为 v0.3.0-rc.2，下一候选源码基线为 v0.3.0-rc.3。M5 GAS / GAR 集成尚未实施，不属于本轮范围。
+状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。已验收服务端版本为 v0.3.0-rc.2，下一候选源码基线为 v0.3.0-rc.3。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）与 M7 语义计算能力（v0.5，第 10 节）已规划，尚未实施。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -8,7 +8,7 @@
 
 GAM 是计算环境基础设施，而非 Agent 执行框架。对外提供 Machine 生命周期、Workspace、文件、进程、终端及后续浏览器/桌面能力。GAS 负责选择 Machine、业务授权和 Agent Tool 接线；GAR 负责推理、Agent 执行与恢复。GAM 负责物理操作的实际结果、资源隔离、取消和查询，不能凭上层请求断开推断操作已取消，也不自行重放结果不明的操作。
 
-首期部署：单机个人/自托管服务。Linux 容器为默认隔离环境，macOS/Linux 原生执行为显式信任模式。暂不承诺公共多租户、Windows、微虚拟机、分布式调度或透明迁移。不同部署形式消费同一 Core，不增加 Agent Loop、Tool Schema、模型路由、业务记忆、审批工作流或 Agent Session。
+首期部署：单机个人/自托管服务。Linux 容器为默认隔离环境，macOS/Linux/Windows 原生执行为显式信任模式（Windows 由 M6 补齐，见第 9 节）。暂不承诺公共多租户、Windows 容器、微虚拟机、分布式调度或透明迁移。不同部署形式消费同一 Core，不增加 Agent Loop、Tool Schema、模型路由、业务记忆、审批工作流或 Agent Session。
 
 ## 2. 横向调研与技术选择
 
@@ -83,6 +83,8 @@ SDK 优先于协议。M3 提供 versioned HTTP 命令、Operation 查询、输�
 | GAM-12 | M4 | Remote Machine（已完成） | GAM 原生协议连接受信任节点；资源授权、断线查询、重启恢复及真实双物理设备 A～F 验收通过 | 08 |
 | GAM-13 | M5 | GAS / GAR 集成 | GAS 通过 SDK 或 HTTP Adapter 注入物理操作，GAR 消费结果，不改变 GAM Core | 09；GAS/GAR 基线可用 |
 
+M6（GAM-14～21）与 M7（GAM-22～29）的工作项见第 9、10 节。
+
 GAM-03/04 与 05 在最小类型冻结后可并行；06 与 07 可并行；10/11/12 各自可独立推进。M1/M2 先后只为压低公共接口猜测成本，不要求一次完成所有平台。
 
 ## 6. 版本出口
@@ -91,6 +93,8 @@ v0.1（M1+M2）：在真实本机和容器环境中独立执行、持久化工�
 v0.2（M3）：单机长期运行的 Machine Server，SDK/CLI/HTTP 同契约，带可验证的授权及重连。
 v0.3（M4）：浏览器、桌面、远程 Machine。
 M5：仅负责集成验收，不作为 v0.1–v0.3 的交付前置。
+v0.4（M6）：Windows 原生宿主支持（第 9 节），不依赖 M5。
+v0.5（M7）：Browser 与 Desktop 的语义操作能力（第 10 节），不依赖 M5。
 
 每个里程碑必须有真实端到端样例：创建临时 Machine/Workspace，读写文件，运行确定性的任务、读取结果、停止/重启验证工作区，清理资源。针对取消/超时、断线、权限隔离和状态恢复补必要的集成测试。Linux 测试应在 Linux 实际运行，Mac Docker 的 Linux VM 不能代替原生 Linux 服务验收。
 
@@ -122,3 +126,82 @@ v0.3.0-rc.2：完成独立源码复核。修复合法零坐标、空文本、JSO
 2026-11-29（M4 收口）：F 独立 Operation 实际运行后，macOS 操作者执行并确认专用服务重启；原 ID 查询保持 running，AcceptedAt / Generation 一致，重复提交去重、双流 SSE 偏移续接、failed/7 原始回执和副作用一次均通过。A～F 全部完成，GAM-12 及 M4 在原初始能力范围内收口。本轮没有发现新的产品执行缺陷，未扩展协议、Backend 或 M5；可选反向拓扑未执行。详见[验收记录](REMOTE_ACCEPTANCE_RECORD.md)。
 
 v0.3.0-rc.3：准备 M4 收口后的候选源码基线；保留现有 Core、Server 和 Client 契约，包含外部双设备验收入口及脱敏完成记录。WSL2 下版本输出、全包测试（含真实本机服务与重启 fixture）、go vet 及 shell 语法检查通过。真实跨设备被测 Server 仍为 v0.3.0-rc.2；未将新版本交叉构建计为 macOS 原生复测。候选分支不等于合并 main、版本标签或正式 Release。
+
+## 9. M6 Windows 原生支持（v0.4 规划）
+
+规划日期：2026-11-30。背景：M0～M4 在 macOS 上开发，Windows 只作为 WSL2 内的 Linux Client 参与验收（见验收记录），未做原生 Backend。当前状态：`go build ./...` 在 windows/amd64 上失败，Process、PTY、Operation、Desktop 和 CLI 终端带 `darwin || linux` 构建约束，依赖进程组信号、`flock`、`Setsid`、Unix 权限位和 `creack/pty`。本里程碑把 Windows 10/11（amd64，arm64 尽力）列为与 macOS/Linux 同级的宿主平台。现在有可用的 Windows 11 开发与验收环境。
+
+### 9.1 范围
+
+- Windows 宿主上原生运行 `gam` CLI 与 Machine Server，Client 不变，v1 协议不变。
+- Local Machine：受信任原生执行，语义与 macOS/Linux 一致（工作区约束文件 API，不约束任意进程）。
+- Container Machine：经 Docker Desktop（Linux 引擎，`npipe` 端点）运行现有 Linux Guest 与 Desktop Guest。
+- Browser：本机 Chrome 或 Edge（Chromium）可执行文件，独立临时 profile。
+- 不包括：Windows 容器、操作 Windows 应用的桌面能力（UIA）。后者需要隔离的 Windows 环境（Windows Sandbox 或 Hyper-V VM），作为 GAM-21 单独评估，不进入本轮交付。
+
+### 9.2 平台映射
+
+| 现有 Unix 机制 | Windows 实现 |
+|---|---|
+| 进程组 `Setpgid` + `kill(-pgid, SIGKILL)` | Job Object（`KILL_ON_JOB_CLOSE`），取消用 `TerminateJobObject` 终止整棵进程树 |
+| `Setsid` 脱离的 Operation worker | `DETACHED_PROCESS` + `CREATE_NEW_PROCESS_GROUP`，worker 自建 Job，不继承调用方控制台 |
+| `flock` 文件锁 | `LockFileEx` / `UnlockFileEx` |
+| `Stat_t` 文件身份 | 卷序列号 + File ID（`GetFileInformationByHandle`） |
+| 0700/0600 私有目录与文件 | 校验 owner 为当前用户且 DACL 不授予其他主体（SYSTEM/Administrators 除外）；创建时写入受保护 DACL |
+| `creack/pty` | ConPTY（`CreatePseudoConsole`），resize 与关闭回收 |
+| `SIGWINCH`、`unix.Poll` 的 CLI 终端 | 控制台模式 + 轮询窗口尺寸；`SIGTERM` 改用 `os.Interrupt` 与控制台关闭事件 |
+| 可执行位检查 | 存在、普通文件且扩展名为 `.exe` |
+| systemd 用户单元 | 当前用户的计划任务示例（登录时启动），不安装 Windows 服务 |
+| `scripts/*.sh` | 等价的 PowerShell 验收入口（`scripts/*.ps1`），sh 版保留 |
+
+退出码沿用 Windows 原始值；被 Job 终止的进程以取消请求是否已送达判定 `Cancelled`，与 Unix 的 SIGKILL 判定对应。不承诺 Unix 信号语义。
+
+### 9.3 工作项
+
+| ID | 工作项与交付 | 完成条件 | 依赖 |
+|---|---|---|---|
+| GAM-14 | Windows 构建基线 | 平台相关代码拆为 `_unix.go` / `_windows.go`；windows/amd64 与 arm64 全包编译、vet、单元测试通过；制品增加 Windows | 无 |
+| GAM-15 | 私有文件与锁 | 状态目录、Token、TLS 私钥的私有性用 ACL 校验并有正反测试；`LockFileEx`；文件身份 | 14 |
+| GAM-16 | Process 与取消 | Job Object 进程树终止；stdout/stderr、退出码、超时、取消语义与 Unix 测试一致 | 14 |
+| GAM-17 | Durable Operation | 脱离的 worker、去重、查询、取消、输出续接；服务重启后恢复，结果不明时为 unknown | 15,16 |
+| GAM-18 | PTY | ConPTY 本机终端（输入、输出、resize、退出、关闭回收）；`gam tty` 在 Windows 控制台可用 | 14 |
+| GAM-19 | Server、Docker 与 Computer | Windows 上 `gam serve`；Docker Desktop 容器 Machine、Guest PTY、Desktop Guest；Chrome/Edge Browser；计划任务部署示例 | 15～18 |
+| GAM-20 | v0.4 验收 | Windows 11 原生运行 v0.1～v0.3 等价验收（PowerShell 入口）；以 Windows 为被测 Server 复测 GAM-12 双设备 A～F | 14～19 |
+| GAM-21 | Windows 应用桌面（评估） | 评估 Windows Sandbox / Hyper-V VM 作为隔离 Windows Guest 及 UIA 语义层的可行性和成本，只出结论，不实现 | 20 |
+
+GAM-16 与 GAM-18 可并行。Windows 原生测试必须在 Windows 上实际运行，WSL2 不能代替原生 Windows 验收；同理 Docker Desktop 的 Linux VM 不能代替原生 Linux 验收。
+
+## 10. M7 语义计算能力（v0.5 规划）
+
+规划日期：2026-11-30。来源：调研 [narmi924/slipwing](https://github.com/narmi924/slipwing)（Apache-2.0，基于 vercel-labs/agent-desktop 与 agent-browser 的 Windows 宿主工具）。目标是在 GAM 现有隔离环境内（独立 Chromium profile 与 Linux 桌面 Guest）获得与其同等的语义操作能力，macOS、Linux、Windows 宿主均可用（依赖 M6）。底层全部用 Go 实现，不引入其 Rust/Node 代码。
+
+### 10.1 取舍
+
+| Slipwing 能力 | GAM 决策 |
+|---|---|
+| 浏览器可访问性快照、ref、按名字/role/邻近文字/序号定位，iframe 与 shadow DOM | 纳入（GAM-22） |
+| select/check/press，动作效果报告（导航、新标签页、对话框），waitText/waitFor/waitIdle | 纳入（GAM-23） |
+| 动作送达回执 verified/unverified/not_delivered 与可否重试 | 纳入（GAM-24），与 Operation unknown 语义一致，不自动重放 |
+| 桌面控件树读取、按名字设值/点击、控件变化 diff（Windows UIA） | 纳入（GAM-25），Linux Guest 用 AT-SPI 实现；Windows 应用见 GAM-21 评估 |
+| 自绘窗口截图 OCR、按画面文字点击、坐标过期检测 | 纳入（GAM-26） |
+| 窗口列表、按名字启动应用、文件拖放进应用 | 纳入（GAM-27），应用限镜像声明的白名单 |
+| 等待窗口/文字/文件出现（watch） | 纳入（GAM-28），会话内有界等待，不触发后续动作 |
+| run 脚本、routines、最终步骤（发送/付款/删除）守卫、模式与偏好、job 原地修复与审批、MCP、skill | 不纳入，属于 GAS/GAR 编排层（第 1 节边界） |
+| 连接用户日常 Chrome/profile、宿主用户桌面、Windows 前台保护、输入法、拟人轨迹、琥珀光标 | 不纳入：GAM 只操作自有隔离资源；私有显示不存在抢前台、输入法与用户争用问题 |
+
+仍不暴露任意 CDP、页面 JavaScript 执行或调试端点；GAM 内部使用 CDP 实现语义操作。语义 API 是物理能力，不是 Agent Tool Schema。
+
+### 10.2 工作项
+
+| ID | 工作项与交付 | 完成条件 | 依赖 |
+|---|---|---|---|
+| GAM-22 | Browser 语义快照与定位 | 可访问性快照（role/name/value/状态/ref，含同进程 iframe 与 shadow DOM）；目标按 ref 或 role+name+near+nth 解析；歧义、未找到、过期 ref 有稳定错误码；click/fill 支持语义目标；被部分遮挡的目标点可见部分；真实本地网页验收 | 10 |
+| GAM-23 | Browser 动作与等待 | select/check/uncheck/press；每个动作返回效果（URL 变化、新标签页、对话框）；标签页列表与切换；对话框显式接受/拒绝；waitText/waitFor/waitIdle 有界等待 | 22 |
+| GAM-24 | 动作送达回执 | Browser/Desktop 动作统一返回 delivery 与 retry；超时或断开的动作不报 not_delivered；客户端可据此决定是否重试 | 22 |
+| GAM-25 | Desktop 语义层 | Guest worker 改为 Go 实现（`gam` guest 子命令）；AT-SPI 控件树、按名字设值/点击/勾选、动作前后控件 diff；GTK 夹具应用验收 | 11 |
+| GAM-26 | 自绘窗口 OCR | Guest 内 OCR 读取窗口文字与坐标；按文字点击并以画面变化确认；窗口尺寸/内容变化使坐标失效 | 25 |
+| GAM-27 | 窗口与应用 | 窗口列表与单窗口截图；按镜像白名单启动应用；文件从 Workspace 拖放进应用 | 25 |
+| GAM-28 | 有界等待 | 会话内等待窗口出现/关闭、文字出现/消失、Workspace 文件稳定；可取消，超时返回已观察事实 | 23,25 |
+| GAM-29 | v0.5 验收 | scripts/verify-v05 真实浏览器与 Desktop Guest 端到端，macOS、Linux、Windows 宿主各跑一次；API/COMPUTER 文档 | 20,22～28 |
+
+GAM-22～24 与 GAM-25～27 两条线可并行，也可与 M6 并行开发，但 GAM-29 需要 M6 完成。跨源 iframe（独立渲染进程）在 GAM-22 中明确不支持，按实际需要再评估。
