@@ -1,32 +1,244 @@
 package machine
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-// GAM-17 seam: detached durable Operation worker on Windows
-// (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, no inherited console; the
-// worker creates its own Job). The cmd/gam side that recovers the inherited
-// lock is cmd/gam/operation_worker_windows.go.
+// GAM-17: detached durable Operation worker on Windows.
 //
-// operationWorkerSupported lets Submit fail before it stages a reservation.
-// Staging cannot complete here yet: Windows refuses to rename the stage
-// directory while it holds the open worker.lock handle.
-func operationWorkerSupported() error {
-	return fmt.Errorf("start operation worker: %w", ErrUnsupportedPlatform)
+// Lock layout. Windows refuses to rename a directory while a file inside it
+// is open, so the worker lock cannot be held inside the staged reservation
+// directory as on Unix. It is the sibling file ROOT\ID.lock instead (an ID
+// never contains a dot, so it cannot collide with an operation directory or
+// with the dot-prefixed submit lock and stage directories). Submit takes the
+// lock before it publishes the staged directory, exactly as on Unix, so no
+// published reservation is ever observable without a held lock: Query cannot
+// report a fresh reservation as unknown. request.json and receipt.json are
+// still written, synced and published by one directory rename before any
+// worker starts, so pre-dispatch persistence and the generation binding are
+// unchanged. Submissions of one ID are serialized by the submit lock and only
+// the Submit that publishes ROOT\ID locks ROOT\ID.lock for a reservation; a
+// leftover lock file from an earlier failed attempt is harmless because its
+// lock is not held.
+//
+// Lock handoff. A LockFileEx lock belongs to the process that took it, not to
+// the handle: an inherited handle does not carry the lock and the lock ends
+// when the locking process exits. The handoff therefore uses two lock bytes:
+// Submit holds byte 0 (submitLockByte); the worker, on the inherited handle,
+// takes byte 1 (workerLockByte) and then confirms that byte 0 is still held,
+// which proves the reservation was never unlocked in between. Submit waits
+// for byte 1 to become held (or for the worker to exit) before it releases
+// byte 0. Query locks the whole file, so it sees the reservation as live
+// while either byte is held, and as lost only after both are released.
+
+const (
+	submitLockByte = 0
+	workerLockByte = 1
+
+	// OperationWorkerLockEnv carries the inherited lock handle value from
+	// Submit to `gam operation-worker`.
+	OperationWorkerLockEnv = "GAM_OPERATION_WORKER_LOCK"
+
+	// workerHandoffTimeout bounds how long Submit waits for the worker to
+	// take its lock byte. A worker that starts later refuses to run, so the
+	// operation is reported unknown and is never executed.
+	workerHandoffTimeout = 30 * time.Second
+)
+
+// operationWorkerSupported reports whether Submit can start a worker here.
+func operationWorkerSupported() error { return nil }
+
+func workerLockFile(root, id string) string { return filepath.Join(root, id+".lock") }
+
+// stagedWorkerLockFile is the lock Submit takes before publication; on
+// Windows it is already at its final path, outside the staged directory.
+func stagedWorkerLockFile(root, _, id string) string { return workerLockFile(root, id) }
+
+// lockReservation takes Submit's lock byte without waiting. The lock is held
+// only by a live reservation, so a held lock here means a worker of a removed
+// operation directory is still running.
+func lockReservation(file string) (*os.File, error) {
+	h, err := openLockFile(file)
+	if err != nil {
+		return nil, err
+	}
+	if err = lockByte(h, submitLockByte, true); err != nil {
+		windows.CloseHandle(h)
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			err = errors.Join(errLockHeld, err)
+		}
+		return nil, &os.PathError{Op: "lock", Path: file, Err: err}
+	}
+	return os.NewFile(uintptr(h), file), nil
+}
+
+func lockByte(h windows.Handle, offset uint32, immediate bool) error {
+	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
+	if immediate {
+		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
+	}
+	return windows.LockFileEx(h, flags, 0, 1, 0, &windows.Overlapped{Offset: offset})
+}
+
+func unlockByte(h windows.Handle, offset uint32) error {
+	return windows.UnlockFileEx(h, 0, 1, 0, &windows.Overlapped{Offset: offset})
 }
 
 // startOperationWorker starts cmd ("gam operation-worker --state-dir DIR
-// --id ID") detached from the caller so that the held lock stays held by the
-// worker after the caller closes its copy.
+// --id ID") detached from the caller: no console (DETACHED_PROCESS), its own
+// process group, and outside the caller's job where the job permits it, so
+// it survives the submitting CLI or service exiting. Only the standard
+// handles (NUL) and an inheritable duplicate of the lock handle are
+// inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, built by os/exec from
+// AdditionalInheritedHandles); the handle value is passed in
+// OperationWorkerLockEnv. Once the worker has started, it returns nil: the
+// receipt may no longer be rewritten as failed, and a worker that cannot
+// adopt the lock leaves an unknown outcome.
 func startOperationWorker(cmd *exec.Cmd, lock *os.File) error {
-	return fmt.Errorf("start operation worker: %w", ErrUnsupportedPlatform)
+	self := windows.CurrentProcess()
+	var inherited windows.Handle
+	if err := windows.DuplicateHandle(self, windows.Handle(lock.Fd()), self, &inherited, 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
+		return fmt.Errorf("start operation worker: duplicate lock handle: %w", err)
+	}
+	defer windows.CloseHandle(inherited)
+	cmd.Env = append(cmd.Environ(), OperationWorkerLockEnv+"="+strconv.FormatUint(uint64(inherited), 10))
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags:              windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP | jobBreakawayFlag(),
+		AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(inherited)},
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	awaitWorkerLock(windows.Handle(lock.Fd()), uint32(cmd.Process.Pid))
+	// Release Submit's byte explicitly: the worker shares this file object,
+	// so closing the handle alone is not guaranteed to release it while
+	// Submit's process lives.
+	_ = unlockByte(windows.Handle(lock.Fd()), submitLockByte)
+	return nil
 }
 
-// adoptWorkerLock confirms, in the worker, that the inherited lock is the
-// one still held for this reservation and keeps it from the workload.
+// awaitWorkerLock waits until the worker holds its lock byte, exits or the
+// handoff times out. Probing the byte briefly takes it when it is free; the
+// worker blocks rather than fails on that, so a probe cannot make it refuse.
+func awaitWorkerLock(lock windows.Handle, pid uint32) {
+	// exec.Cmd holds its own process handle until Wait, so pid is not reused.
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(process)
+	for deadline := time.Now().Add(workerHandoffTimeout); time.Now().Before(deadline); {
+		err := lockByte(lock, workerLockByte, true)
+		if err != nil {
+			return // held by the worker (ERROR_LOCK_VIOLATION) or unusable
+		}
+		_ = unlockByte(lock, workerLockByte)
+		if event, _ := windows.WaitForSingleObject(process, 10); event == windows.WAIT_OBJECT_0 {
+			return
+		}
+	}
+}
+
+// jobBreakawayFlag returns CREATE_BREAKAWAY_FROM_JOB when the caller runs in a
+// job (for example a terminal's or a service host's) that permits breakaway;
+// without that permission CreateProcess with the flag fails. A job with silent
+// breakaway already excludes the worker, and with neither the worker stays
+// in the job: it then ends with the job, which Query reports as unknown.
+// Only the caller's immediate job is inspected; if an outer job forbids
+// breakaway, starting fails and Submit records a failed receipt.
+func jobBreakawayFlag() uint32 {
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if err := windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		return 0 // not in a job
+	}
+	limits := info.BasicLimitInformation.LimitFlags
+	if limits&windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0 && limits&windows.JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK == 0 {
+		return windows.CREATE_BREAKAWAY_FROM_JOB
+	}
+	return 0
+}
+
+// adoptWorkerLock, in the worker, makes the inherited handle non-inheritable
+// so the workload cannot hold the lock, takes the worker's lock byte and then
+// confirms that Submit still holds its byte. If Submit's byte is free, the
+// reservation may already have been observed as unknown, so the worker must
+// not run.
 func adoptWorkerLock(lock *os.File) error {
-	return fmt.Errorf("adopt operation worker lock: %w", ErrUnsupportedPlatform)
+	h := windows.Handle(lock.Fd())
+	if err := windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		return fmt.Errorf("adopt operation worker lock: %w", err)
+	}
+	if err := lockByte(h, workerLockByte, false); err != nil {
+		return fmt.Errorf("adopt operation worker lock: %w", err)
+	}
+	err := lockByte(h, submitLockByte, true)
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return nil
+	}
+	if err == nil {
+		err = errors.Join(errors.New("reservation lock was released before the worker adopted it"), unlockByte(h, submitLockByte))
+	}
+	return fmt.Errorf("adopt operation worker lock: %w", errors.Join(err, unlockByte(h, workerLockByte)))
+}
+
+// InheritedWorkerLock returns, in `gam operation-worker`, the lock handle
+// that startOperationWorker passed in OperationWorkerLockEnv. The variable
+// is removed so that the workload does not see it.
+func InheritedWorkerLock() (*os.File, error) {
+	value, ok := os.LookupEnv(OperationWorkerLockEnv)
+	if !ok {
+		return nil, errors.New("operation worker lock handle not provided")
+	}
+	os.Unsetenv(OperationWorkerLockEnv)
+	n, err := strconv.ParseUint(value, 10, 64)
+	if err != nil || n == 0 || windows.Handle(n) == windows.InvalidHandle {
+		return nil, errors.New("invalid operation worker lock handle")
+	}
+	h := windows.Handle(n)
+	if kind, err := windows.GetFileType(h); err != nil || kind != windows.FILE_TYPE_DISK {
+		return nil, errors.New("invalid operation worker lock handle")
+	}
+	return os.NewFile(uintptr(h), "operation-lock"), nil
+}
+
+// replaceFile atomically replaces newname with oldname, both in the same
+// directory. os.Rename (MoveFileEx) fails with access denied while another
+// process has newname open, for example a concurrent Query reading the
+// receipt. os.Root.Rename uses POSIX rename semantics, which replace a file
+// that readers opened with FILE_SHARE_DELETE (see readFileShared).
+func replaceFile(oldname, newname string) error {
+	root, err := os.OpenRoot(filepath.Dir(newname))
+	if err != nil {
+		return err
+	}
+	return errors.Join(root.Rename(filepath.Base(oldname), filepath.Base(newname)), root.Close())
+}
+
+// readFileShared is os.ReadFile, but opens the file with FILE_SHARE_DELETE
+// so that a concurrent replaceFile is not refused.
+func readFileShared(file string) ([]byte, error) {
+	p, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: file, Err: err}
+	}
+	f := os.NewFile(uintptr(h), file)
+	defer f.Close()
+	return io.ReadAll(f)
 }
