@@ -176,7 +176,7 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 		}
 	}
 	if err = platform.CheckPrivateDir(root); errors.Is(err, platform.ErrNotPrivate) {
-		return nil, errors.New("operation state directory must be private (0700)")
+		return nil, errors.New("operation state directory must be private (" + platform.NotPrivateReason(err, "0700") + ")")
 	} else if err != nil {
 		return nil, err
 	}
@@ -194,15 +194,6 @@ func (s *Operations) dir(id string) (string, error) {
 		return "", errors.New("invalid operation ID")
 	}
 	return filepath.Join(s.root, id), nil
-}
-
-func syncDir(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	err = f.Sync()
-	return errors.Join(err, f.Close())
 }
 
 func writeJSON(file string, value any) error {

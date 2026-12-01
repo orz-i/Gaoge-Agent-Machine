@@ -1,20 +1,50 @@
 package machine
 
 import (
-	"fmt"
+	"errors"
 	"os"
+
+	"golang.org/x/sys/windows"
 )
 
-// GAM-15 seam: exclusive file locks on Windows (LockFileEx / UnlockFileEx).
-//
+// GAM-15: exclusive file locks on Windows (LockFileEx). The lock covers the
+// whole file and belongs to the handle, so two handles conflict even within
+// one process, as with flock on two open file descriptions. The handle is
+// not inheritable, the equivalent of close-on-exec. Closing the returned
+// file releases the lock.
+
 // lockFile opens file (creating it) and blocks until it holds an exclusive
 // lock. Closing the returned file releases the lock.
 func lockFile(file string) (*os.File, error) {
-	return nil, fmt.Errorf("lock %s: %w", file, ErrUnsupportedPlatform)
+	return lockFileEx(file, windows.LOCKFILE_EXCLUSIVE_LOCK)
 }
 
-// tryLockFile is lockFile without waiting; it must return an error matching
-// errLockHeld when another handle holds the lock.
+// tryLockFile is lockFile without waiting; it returns errLockHeld when
+// another handle holds the lock.
 func tryLockFile(file string) (*os.File, error) {
-	return nil, fmt.Errorf("lock %s: %w", file, ErrUnsupportedPlatform)
+	f, err := lockFileEx(file, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return nil, errors.Join(errLockHeld, err)
+	}
+	return f, err
+}
+
+func lockFileEx(file string, flags uint32) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		return nil, err
+	}
+	// FILE_SHARE_DELETE lets a held lock file be removed, as on Unix. A nil
+	// SECURITY_ATTRIBUTES makes the handle non-inheritable.
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: file, Err: err}
+	}
+	if err = windows.LockFileEx(h, flags, 0, ^uint32(0), ^uint32(0), new(windows.Overlapped)); err != nil {
+		windows.CloseHandle(h)
+		return nil, &os.PathError{Op: "lock", Path: file, Err: err}
+	}
+	return os.NewFile(uintptr(h), file), nil
 }

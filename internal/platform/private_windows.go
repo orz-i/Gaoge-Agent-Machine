@@ -1,27 +1,207 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sync"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-// GAM-15 seam: owner-only directories and files on Windows. Privacy means
-// the owner is the current user and the DACL grants no other principal
-// (SYSTEM and Administrators excepted); creation writes a protected DACL.
+// GAM-15: owner-only directories and files on Windows. Privacy means the
+// owner is the current user and no allow ACE in the DACL (inherited,
+// inheritable and inherit-only ACEs included) names a principal other than
+// the current user, SYSTEM or BUILTIN\Administrators. Inheritable ACEs count
+// because Windows does not check traversal: files later created in a state
+// directory inherit them and are reachable by path.
+
+// currentUser is the SID of the user the process token runs as.
+var currentUser = sync.OnceValues(func() (*windows.SID, error) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("current user: %w", err)
+	}
+	return u.User.Sid.Copy()
+})
+
+// privateSDDL is a protected DACL granting full access to the current user,
+// SYSTEM and Administrators, inherited by files and subdirectories.
+func privateSDDL(user *windows.SID) string {
+	return fmt.Sprintf("O:%sD:P(A;OICI;FA;;;%s)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", user, user)
+}
 
 // MkdirAllPrivate creates path and any missing parents accessible only to
 // the current user. Existing directories are left unchanged.
 func MkdirAllPrivate(path string) error {
-	return fmt.Errorf("create private directory %s: %w", path, ErrUnsupported)
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	user, err := currentUser()
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString(privateSDDL(user))
+	if err != nil {
+		return fmt.Errorf("private security descriptor: %w", err)
+	}
+	return mkdirAllPrivate(path, &windows.SecurityAttributes{
+		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+		SecurityDescriptor: sd,
+	})
+}
+
+func mkdirAllPrivate(path string, sa *windows.SecurityAttributes) error {
+	if info, err := os.Stat(path); err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		return &os.PathError{Op: "mkdir", Path: path, Err: windows.ERROR_ALREADY_EXISTS}
+	}
+	if parent := filepath.Dir(path); parent != path {
+		if err := mkdirAllPrivate(parent, sa); err != nil {
+			return err
+		}
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	if err = windows.CreateDirectory(p, sa); err != nil {
+		// Lost a race with another creator: accept an existing directory.
+		if info, e := os.Lstat(path); e == nil && info.IsDir() {
+			return nil
+		}
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return nil
 }
 
 // CheckPrivateDir reports ErrNotPrivate unless path is a private directory.
 func CheckPrivateDir(path string) error {
-	return fmt.Errorf("check private directory %s: %w", path, ErrUnsupported)
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return &NotPrivateError{Reason: "not a directory"}
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return &os.PathError{Op: "read security", Path: path, Err: err}
+	}
+	return checkPrivate(sd)
 }
 
 // CheckPrivateFile reports ErrNotPrivate unless the open file is a private
 // regular file.
 func CheckPrivateFile(f *os.File) error {
-	return fmt.Errorf("check private file %s: %w", f.Name(), ErrUnsupported)
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return &NotPrivateError{Reason: "not a regular file"}
+	}
+	conn, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var sd *windows.SECURITY_DESCRIPTOR
+	ctlErr := conn.Control(func(fd uintptr) {
+		sd, err = windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT,
+			windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	})
+	if err = errors.Join(ctlErr, err); err != nil {
+		return &os.PathError{Op: "read security", Path: f.Name(), Err: err}
+	}
+	return checkPrivate(sd)
+}
+
+// checkPrivate applies the privacy rule to a security descriptor holding
+// the owner and DACL.
+func checkPrivate(sd *windows.SECURITY_DESCRIPTOR) error {
+	user, err := currentUser()
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return fmt.Errorf("read owner: %w", err)
+	}
+	if owner == nil {
+		return &NotPrivateError{Reason: "has no owner"}
+	}
+	if !owner.Equals(user) {
+		return &NotPrivateError{Reason: "is owned by " + accountName(owner) + ", not the current user"}
+	}
+	dacl, _, err := sd.DACL()
+	if errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) || (err == nil && dacl == nil) {
+		return &NotPrivateError{Reason: "has a NULL DACL that grants everyone access"}
+	}
+	if err != nil {
+		return fmt.Errorf("read DACL: %w", err)
+	}
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err = windows.GetAce(dacl, i, &ace); err != nil {
+			return fmt.Errorf("read ACE %d: %w", i, err)
+		}
+		switch ace.Header.AceType {
+		case windows.ACCESS_ALLOWED_ACE_TYPE:
+		case windows.ACCESS_DENIED_ACE_TYPE, accessDeniedObjectACE, accessDeniedCallbackACE, accessDeniedCallbackObjectACE:
+			continue // deny ACEs never grant access
+		default:
+			return &NotPrivateError{Reason: fmt.Sprintf("has an unsupported ACE type %d", ace.Header.AceType)}
+		}
+		if ace.Mask == 0 {
+			continue
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !sid.Equals(user) && !allowedPrincipal(sid) {
+			return &NotPrivateError{Reason: "grants access to " + accountName(sid)}
+		}
+	}
+	return nil
+}
+
+// Deny ACE types from winnt.h not named by x/sys/windows.
+const (
+	accessDeniedObjectACE         = 0x6
+	accessDeniedCallbackACE       = 0xA
+	accessDeniedCallbackObjectACE = 0xC
+)
+
+// allowedPrincipal reports principals other than the current user that may
+// hold access. CREATOR OWNER and OWNER RIGHTS resolve to the owner, which
+// checkPrivate has verified (or to the creator of an inheriting child).
+func allowedPrincipal(sid *windows.SID) bool {
+	for _, t := range []windows.WELL_KNOWN_SID_TYPE{
+		windows.WinLocalSystemSid,
+		windows.WinBuiltinAdministratorsSid,
+		windows.WinCreatorOwnerSid,
+		windows.WinCreatorOwnerRightsSid,
+	} {
+		if sid.IsWellKnown(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// accountName returns DOMAIN\name for sid, or the SID string when it cannot
+// be resolved (for example a deleted account).
+func accountName(sid *windows.SID) string {
+	account, domain, _, err := sid.LookupAccount("")
+	switch {
+	case err != nil:
+		return sid.String()
+	case domain == "":
+		return account
+	}
+	return domain + `\` + account
 }

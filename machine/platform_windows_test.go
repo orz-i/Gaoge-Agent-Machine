@@ -7,11 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
-// The GAM-15..18 seams must fail explicitly until they are implemented.
+// The GAM-16..18 seams must fail explicitly until they are implemented.
 func TestWindowsSeamsUnsupported(t *testing.T) {
 	ws := t.TempDir()
 	m, err := OpenLocal(ws)
@@ -23,28 +21,15 @@ func TestWindowsSeamsUnsupported(t *testing.T) {
 	cmd := Command{Args: []string{"cmd.exe", "/c", "exit 0"}}
 	_, runErr := m.Run(ctx, cmd, Streams{})
 	_, termErr := m.StartTerminal(ctx, cmd, TerminalSize{Rows: 24, Cols: 80})
-	_, opsErr := OpenOperations(OperationConfig{Workspace: ws, StateDir: filepath.Join(t.TempDir(), "state")})
-	lock := filepath.Join(t.TempDir(), "lock")
-	_, lockErr := lockFile(lock)
-	_, tryErr := tryLockFile(lock)
-	info, err := os.Stat(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, idErr := fileIdentity(ws, info)
-	f, err := os.Create(lock)
+	f, err := os.Create(filepath.Join(t.TempDir(), "lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
 	for name, err := range map[string]error{
-		"Run": runErr, "StartTerminal": termErr, "OpenOperations": opsErr,
-		"lockFile": lockErr, "tryLockFile": tryErr, "fileIdentity": idErr,
+		"Run": runErr, "StartTerminal": termErr,
 		"startOperationWorker": startOperationWorker(exec.Command("cmd.exe"), f),
 		"adoptWorkerLock":      adoptWorkerLock(f),
-		"MkdirAllPrivate":      platform.MkdirAllPrivate(filepath.Join(t.TempDir(), "private")),
-		"CheckPrivateDir":      platform.CheckPrivateDir(ws),
-		"CheckPrivateFile":     platform.CheckPrivateFile(f),
 	} {
 		if !errors.Is(err, ErrUnsupportedPlatform) {
 			t.Errorf("%s: got %v, want ErrUnsupportedPlatform", name, err)
