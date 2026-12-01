@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -62,19 +63,26 @@ func privateAcceptanceFile(t *testing.T, file string) []byte {
 	if err != nil {
 		t.Fatal("cannot resolve repository")
 	}
+	// Rel fails only for a path on another volume, which is outside the
+	// repository.
 	rel, err := filepath.Rel(repo, resolved)
-	if err != nil || filepath.IsLocal(rel) {
+	if err == nil && filepath.IsLocal(rel) {
 		t.Fatal("acceptance files must be outside the repository")
 	}
-	st, err := os.Stat(resolved)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	f, err := os.Open(resolved)
+	if err != nil {
+		t.Fatal("cannot read acceptance file")
+	}
+	defer f.Close()
+	// The mode bits on Unix, the owner and DACL on Windows: the rules gam
+	// serve applies to its token.
+	if platform.CheckPrivateFile(f) != nil {
 		t.Fatal("acceptance files must be private regular files (0600)")
 	}
-	parent, err := os.Stat(filepath.Dir(resolved))
-	if err != nil || parent.Mode().Perm()&0077 != 0 {
+	if platform.CheckPrivateDir(filepath.Dir(resolved)) != nil {
 		t.Fatal("acceptance file directory must be private (0700)")
 	}
-	data, err := os.ReadFile(resolved)
+	data, err := io.ReadAll(f)
 	if err != nil {
 		t.Fatal("cannot read acceptance file")
 	}
@@ -105,16 +113,33 @@ func (cfg remoteAcceptanceConfig) request(phase string) machine.OperationRequest
 	if phase == "restart" {
 		wait = "600"
 	}
-	return machine.OperationRequest{Command: machine.Command{Dir: cfg.dir(phase), Args: []string{"/bin/sh", "-c",
-		"printf x >> count; uname -s; uname -m; printf out-before; printf err-before >&2; " +
-			"i=0; while [ ! -f release ] && [ \"$i\" -lt " + wait + " ]; do sleep 1; i=$((i+1)); done; " +
-			"test -f release || exit 99; printf out-after; printf err-after >&2; exit 7"}}}
+	return machine.OperationRequest{Command: machine.Command{Dir: cfg.dir(phase), Args: acceptanceScript(cfg.ExpectedOS,
+		"printf x >> count; uname -s; uname -m; printf out-before; printf err-before >&2; "+
+			"i=0; while [ ! -f release ] && [ \"$i\" -lt "+wait+" ]; do sleep 1; i=$((i+1)); done; "+
+			"test -f release || exit 99; printf out-after; printf err-after >&2; exit 7",
+		"Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write(\"Windows`n$env:PROCESSOR_ARCHITECTURE`n\"); "+
+			"[Console]::Out.Write('out-before'); [Console]::Error.Write('err-before'); "+
+			"$i = 0; while (-not (Test-Path release) -and $i -lt "+wait+") { Start-Sleep 1; $i++ }; "+
+			"if (-not (Test-Path release)) { exit 99 }; [Console]::Out.Write('out-after'); [Console]::Error.Write('err-after'); exit 7")}}
+}
+
+// acceptanceScript returns a command for the Machine under test: posix runs
+// in /bin/sh, windows in Windows PowerShell, which every Windows 10/11 host
+// has. Progress records are disabled so that they cannot reach stderr.
+func acceptanceScript(goos, posix, windows string) []string {
+	if goos == "windows" {
+		return []string{"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$ProgressPreference = 'SilentlyContinue'; " + windows}
+	}
+	return []string{"/bin/sh", "-c", posix}
 }
 
 func (cfg remoteAcceptanceConfig) output() string {
-	osName := map[string]string{"darwin": "Darwin", "linux": "Linux"}[cfg.ExpectedOS]
+	osName := map[string]string{"darwin": "Darwin", "linux": "Linux", "windows": "Windows"}[cfg.ExpectedOS]
 	arch := "x86_64"
-	if cfg.ExpectedArch == "arm64" {
+	if cfg.ExpectedOS == "windows" {
+		// PROCESSOR_ARCHITECTURE: AMD64 or ARM64.
+		arch = strings.ToUpper(cfg.ExpectedArch)
+	} else if cfg.ExpectedArch == "arm64" {
 		arch = map[string]string{"darwin": "arm64", "linux": "aarch64"}[cfg.ExpectedOS]
 	}
 	return osName + "\n" + arch + "\nout-beforeout-after"
@@ -232,9 +257,6 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	_, err = badToken.ListMachines(ctx)
 	checkStatus(t, err, 401)
 	dir := privateTempDir(t)
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal("cannot protect temporary negative authentication credentials")
-	}
 	untrusted := makeCA(t, dir, "untrusted")
 	cert, key := issue(t, dir, "untrusted-client", untrusted, false)
 	badCert, err := client.NewRemote(cfg.BaseURL, token, client.RemoteTLS{ServerCAFile: cfg.ServerCAFile, CertificateFile: cert, PrivateKeyFile: key})
@@ -332,7 +354,9 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	}
 	acceptanceIdentity(t, receipt, again)
 	t.Logf("C/D PASS: remote=%s/%s, exit=7, stable ID, conflict=409, one side effect, fresh client and both SSE offsets", cfg.ExpectedOS, cfg.ExpectedArch)
-	long := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: []string{"/bin/sh", "-c", "printf '%s' \"$$\" > cancel-pid; printf ready; sleep 5; printf late > cancel-late"}}}
+	long := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
+		"printf '%s' \"$$\" > cancel-pid; printf ready; sleep 5; printf late > cancel-late",
+		"Set-Content -NoNewline -Path cancel-pid -Value $PID; [Console]::Out.Write('ready'); Start-Sleep 5; Set-Content -NoNewline -Path cancel-late -Value late")}}
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-cancel", long); err != nil {
 		t.Fatal("cannot submit cancellation test")
 	}
@@ -344,7 +368,8 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	awaitOutput(t, s, "ready")
 	s.Close()
 	cancelled, err := c.CancelOperation(ctx, mid, cfg.RunID+"-cancel")
-	if err != nil || cancelled.State != machine.OperationCancelled || cancelled.ExitCode == nil || *cancelled.ExitCode != -1 || cancelled.Signal == "" {
+	// Windows has no signals: a Job Object termination reports none.
+	if err != nil || cancelled.State != machine.OperationCancelled || cancelled.ExitCode == nil || *cancelled.ExitCode != -1 || (cancelled.Signal == "") != (cfg.ExpectedOS == "windows") {
 		t.Fatal("cancellation did not return an observed process termination")
 	}
 	select {
@@ -355,7 +380,12 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	_, err = c.Download(ctx, mid, path.Join(dir, "cancel-late"), io.Discard)
 	checkStatus(t, err, 404)
 	testPTYAt(t, ctx, c, mid, dir, cfg.ExpectedOS)
-	checkReq := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: []string{"/bin/sh", "-c", "! kill -0 \"$(cat cancel-pid)\" 2>/dev/null && ! kill -0 \"$(cat terminal-pid)\" 2>/dev/null && test ! -e cancel-late && test ! -e terminal-late"}}}
+	// The Windows PTY check cannot record its cmd.exe PID; there the check
+	// relies on the disconnected terminal leaving no late file.
+	checkReq := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
+		"! kill -0 \"$(cat cancel-pid)\" 2>/dev/null && ! kill -0 \"$(cat terminal-pid)\" 2>/dev/null && test ! -e cancel-late && test ! -e terminal-late",
+		"if (Get-Process -Id ([int](Get-Content cancel-pid)) -ErrorAction SilentlyContinue) { exit 1 }; "+
+			"if ((Test-Path cancel-late) -or (Test-Path terminal-late)) { exit 1 }; exit 0")}}
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-reaped", checkReq); err != nil {
 		t.Fatal("cannot check test process reclamation")
 	}
@@ -369,7 +399,11 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	}
 	acceptanceIdentity(t, cancelled, again)
 	t.Log("C/E PASS: cancellation exit=-1, no delayed side effect, PTY input/resize/exit and process reclamation")
-	acceptanceCleanup(t, ctx, cfg, c, "core", "docs", "count", "release", "cancel-pid", "terminal-pid")
+	owned := []string{"docs", "count", "release", "cancel-pid"}
+	if cfg.ExpectedOS != "windows" {
+		owned = append(owned, "terminal-pid")
+	}
+	acceptanceCleanup(t, ctx, cfg, c, "core", owned...)
 }
 
 func acceptancePrepareRestart(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfig, checkpoint string) {
@@ -456,8 +490,8 @@ func TestRemoteAcceptance(t *testing.T) {
 	if err != nil || u.Scheme != "https" || net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsPrivate() || net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" {
 		t.Fatal("external acceptance requires an explicit non-loopback private HTTPS IP and port")
 	}
-	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`).MatchString(cfg.RunID) || cfg.MachineID == "" || (cfg.ExpectedOS != "darwin" && cfg.ExpectedOS != "linux") || (cfg.ExpectedArch != "arm64" && cfg.ExpectedArch != "amd64") {
-		t.Fatal("set a safe run_id, machine_id and expected darwin/linux arm64/amd64 environment")
+	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`).MatchString(cfg.RunID) || cfg.MachineID == "" || (cfg.ExpectedOS != "darwin" && cfg.ExpectedOS != "linux" && cfg.ExpectedOS != "windows") || (cfg.ExpectedArch != "arm64" && cfg.ExpectedArch != "amd64") {
+		t.Fatal("set a safe run_id, machine_id and expected darwin/linux/windows arm64/amd64 environment")
 	}
 	for _, credential := range []string{cfg.TokenFile, cfg.ServerCAFile, cfg.CertificateFile, cfg.PrivateKeyFile} {
 		privateAcceptanceFile(t, credential)
@@ -487,16 +521,8 @@ func TestRemoteAcceptanceFixture(t *testing.T) {
 	if binary == "" {
 		t.Skip("set GAM_SERVER_BINARY to check the acceptance harness locally")
 	}
-	if runtime.GOOS == "windows" {
-		// The harness drives a POSIX shell on the local Machine; Windows
-		// as the Server under test is GAM-20.
-		t.Skip("remote acceptance fixture needs a POSIX local Machine")
-	}
 	args, token := computerServiceArgs(t)
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal("cannot protect fixture credentials")
-	}
+	dir := privateTempDir(t)
 	serverCA, clientCA := makeCA(t, dir, "server-ca"), makeCA(t, dir, "client-ca")
 	sc, sk := issue(t, dir, "server", serverCA, true)
 	cc, ck := issue(t, dir, "client", clientCA, false)
