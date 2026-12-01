@@ -1,0 +1,329 @@
+package machine
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+// terminalOutput collects terminal output until EOF on a separate goroutine.
+type terminalOutput struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	done chan struct{}
+	err  error
+}
+
+func readTerminal(t *Terminal) *terminalOutput {
+	o := &terminalOutput{done: make(chan struct{})}
+	go func() {
+		defer close(o.done)
+		b := make([]byte, 4096)
+		for {
+			n, err := t.Read(b)
+			o.mu.Lock()
+			o.buf.Write(b[:n])
+			o.mu.Unlock()
+			if err != nil {
+				if err != io.EOF {
+					o.err = err
+				}
+				return
+			}
+		}
+	}()
+	return o
+}
+
+func (o *terminalOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.String()
+}
+
+// waitFor polls until the output matches re and returns the submatches.
+func (o *terminalOutput) waitFor(t *testing.T, re *regexp.Regexp) []string {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if m := re.FindStringSubmatch(o.String()); m != nil {
+			return m
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("terminal output never matched %s: %q", re, o.String())
+	return nil
+}
+
+func powershell(script string) Command {
+	return Command{Args: []string{"powershell.exe", "-NoLogo", "-NoProfile", "-Command", script}}
+}
+
+func TestWindowsTerminalInteractive(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	script := `function size { 'size:{0}x{1}' -f [Console]::WindowHeight, [Console]::WindowWidth }
+size; $x = [Console]::ReadLine(); size; 'received:' + $x; exit 7`
+	term, err := m.StartTerminal(ctx, powershell(script), TerminalSize{Rows: 31, Cols: 91})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	out := readTerminal(term)
+	out.waitFor(t, regexp.MustCompile(`size:31x91`))
+	if err = term.Resize(TerminalSize{Rows: 40, Cols: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = term.Write([]byte("hello\r")); err != nil {
+		t.Fatal(err)
+	}
+	result, err := term.Wait(ctx)
+	if err != nil || result.ExitCode != 7 || result.Cancelled || result.StartedAt.IsZero() || result.FinishedAt.Before(result.StartedAt) {
+		t.Fatalf("terminal result: %+v %v", result, err)
+	}
+	select {
+	case <-out.done:
+	case <-ctx.Done():
+		t.Fatalf("terminal output did not reach EOF: %q", out.String())
+	}
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "size:40x100") || !strings.Contains(text, "received:hello") {
+		t.Fatalf("unexpected terminal output: %q", text)
+	}
+	if err = term.Resize(TerminalSize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatalf("resize after exit: %v", err)
+	}
+	if err = term.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = term.Resize(TerminalSize{Rows: 24, Cols: 80}); err == nil {
+		t.Fatal("closed terminal accepted resize")
+	}
+}
+
+func TestWindowsTerminalCmdEcho(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	term, err := m.StartTerminal(ctx, Command{Args: []string{"cmd.exe", "/d", "/q", "/k"}}, TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	out := readTerminal(term)
+	if _, err = term.Write([]byte("echo marker-%OS%\rexit 3\r")); err != nil {
+		t.Fatal(err)
+	}
+	out.waitFor(t, regexp.MustCompile(`marker-Windows_NT`))
+	result, err := term.Wait(ctx)
+	if err != nil || result.ExitCode != 3 || result.Cancelled {
+		t.Fatalf("terminal result: %+v %v", result, err)
+	}
+}
+
+// Closing a running terminal terminates the whole process tree.
+func TestWindowsTerminalCloseKillsTree(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	script := `$p = Start-Process ping.exe -ArgumentList '-n','120','127.0.0.1' -NoNewWindow -PassThru; 'child:' + $p.Id; Start-Sleep 120`
+	term, err := m.StartTerminal(context.Background(), powershell(script), TerminalSize{Rows: 24, Cols: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	out := readTerminal(term)
+	match := out.waitFor(t, regexp.MustCompile(`child:(\d+)`))
+	pid, err := strconv.ParseUint(match[1], 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		t.Fatalf("open child %d: %v", pid, err)
+	}
+	defer windows.CloseHandle(child)
+	if err = term.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := term.Wait(ctx)
+	if err != nil || result.ExitCode != ptyCancelExitCode || !result.Cancelled {
+		t.Fatalf("terminal result: %+v %v", result, err)
+	}
+	if ev, err := windows.WaitForSingleObject(child, 5000); err != nil || ev != windows.WAIT_OBJECT_0 {
+		t.Fatalf("descendant %d survived close: %d %v", pid, ev, err)
+	}
+	select {
+	case <-out.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader did not finish after close")
+	}
+	if _, err = term.Write([]byte("x")); err == nil {
+		t.Fatal("closed PTY remained writable")
+	}
+}
+
+func TestWindowsTerminalContextCancel(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	term, err := m.StartTerminal(ctx, Command{Args: []string{"ping.exe", "-n", "120", "127.0.0.1"}}, TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	out := readTerminal(term)
+	out.waitFor(t, regexp.MustCompile(`127\.0\.0\.1`))
+	cancel()
+	wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wcancel()
+	result, err := term.Wait(wctx)
+	if err != nil || result.ExitCode != ptyCancelExitCode || !result.Cancelled {
+		t.Fatalf("terminal result: %+v %v", result, err)
+	}
+	// The process side closed, so the remaining output drains to EOF.
+	select {
+	case <-out.done:
+	case <-wctx.Done():
+		t.Fatal("output did not reach EOF after cancellation")
+	}
+}
+
+func TestWindowsMachineClosesTerminal(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	term, err := m.StartTerminal(context.Background(), Command{Args: []string{"ping.exe", "-n", "120", "127.0.0.1"}}, TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	if err = m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := term.Wait(ctx)
+	if err != nil || result.ExitCode == 0 || !result.Cancelled {
+		t.Fatalf("terminal still running: %+v %v", result, err)
+	}
+	if _, err = term.Write([]byte("x")); err == nil {
+		t.Fatal("closed PTY remained writable")
+	}
+}
+
+func TestWindowsMachineReclaimsExitedTerminal(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	term, err := m.StartTerminal(context.Background(), Command{Args: []string{"cmd.exe", "/d", "/c", "exit 0"}}, TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result, err := term.Wait(ctx)
+	if err != nil || result.ExitCode != 0 || result.Cancelled {
+		t.Fatalf("terminal result: %+v %v", result, err)
+	}
+	if err = m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = term.Write([]byte("x")); err == nil {
+		t.Fatal("exited terminal was not reclaimed")
+	}
+}
+
+// Exited, running and unread terminals release every goroutine on Close.
+func TestWindowsTerminalNoGoroutineLeak(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	before := runtime.NumGoroutine()
+	for _, args := range [][]string{
+		{"cmd.exe", "/d", "/c", "echo done"},
+		{"ping.exe", "-n", "120", "127.0.0.1"},
+	} {
+		term, err := m.StartTerminal(context.Background(), Command{Args: args}, TerminalSize{Rows: 24, Cols: 80})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if err = term.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before {
+		t.Fatalf("goroutines: %d before, %d after close", before, n)
+	}
+}
+
+func TestWindowsTerminalStartErrors(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx := context.Background()
+	cmd := Command{Args: []string{"cmd.exe", "/d", "/c", "exit 0"}}
+	for _, size := range []TerminalSize{{Rows: 0, Cols: 80}, {Rows: 24, Cols: 0}, {Rows: 40000, Cols: 80}} {
+		if term, err := m.StartTerminal(ctx, cmd, size); err == nil {
+			term.Close()
+			t.Errorf("accepted terminal size %+v", size)
+		}
+	}
+	if term, err := m.StartTerminal(ctx, Command{Args: []string{"gam-no-such-program.exe"}}, TerminalSize{Rows: 24, Cols: 80}); err == nil {
+		term.Close()
+		t.Fatal("started a missing program")
+	}
+	term, err := m.StartTerminal(ctx, cmd, TerminalSize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	if err = term.Resize(TerminalSize{Rows: 0, Cols: 80}); err == nil {
+		t.Fatal("accepted zero resize")
+	}
+	if err = term.Resize(TerminalSize{Rows: 24, Cols: 40000}); err == nil {
+		t.Fatal("accepted oversized resize")
+	}
+}

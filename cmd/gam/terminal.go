@@ -18,7 +18,7 @@ func interactiveTerminal(ctx context.Context, m *machine.Local, req machine.Comm
 	}
 	fd := int(input.Fd())
 	size := func() (machine.TerminalSize, error) {
-		w, h, err := term.GetSize(fd)
+		w, h, err := terminalWindowSize(fd)
 		if err != nil {
 			return machine.TerminalSize{}, err
 		}
@@ -48,6 +48,11 @@ func interactiveTerminal(ctx context.Context, m *machine.Local, req machine.Comm
 		return err
 	}
 	defer term.Restore(fd, raw)
+	restoreOutput, err := prepareTerminalOutput(stdout)
+	if err != nil {
+		return err
+	}
+	defer restoreOutput()
 
 	stopResize := notifyTerminalResize(func() {
 		if s, err := size(); err == nil {

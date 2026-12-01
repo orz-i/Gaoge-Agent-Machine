@@ -11,7 +11,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
-// The GAM-15..18 seams must fail explicitly until they are implemented.
+// The GAM-15..17 seams must fail explicitly until they are implemented.
 func TestWindowsSeamsUnsupported(t *testing.T) {
 	ws := t.TempDir()
 	m, err := OpenLocal(ws)
@@ -22,7 +22,6 @@ func TestWindowsSeamsUnsupported(t *testing.T) {
 	ctx := context.Background()
 	cmd := Command{Args: []string{"cmd.exe", "/c", "exit 0"}}
 	_, runErr := m.Run(ctx, cmd, Streams{})
-	_, termErr := m.StartTerminal(ctx, cmd, TerminalSize{Rows: 24, Cols: 80})
 	_, opsErr := OpenOperations(OperationConfig{Workspace: ws, StateDir: filepath.Join(t.TempDir(), "state")})
 	lock := filepath.Join(t.TempDir(), "lock")
 	_, lockErr := lockFile(lock)
@@ -38,7 +37,7 @@ func TestWindowsSeamsUnsupported(t *testing.T) {
 	}
 	defer f.Close()
 	for name, err := range map[string]error{
-		"Run": runErr, "StartTerminal": termErr, "OpenOperations": opsErr,
+		"Run": runErr, "OpenOperations": opsErr,
 		"lockFile": lockErr, "tryLockFile": tryErr, "fileIdentity": idErr,
 		"startOperationWorker": startOperationWorker(exec.Command("cmd.exe"), f),
 		"adoptWorkerLock":      adoptWorkerLock(f),
