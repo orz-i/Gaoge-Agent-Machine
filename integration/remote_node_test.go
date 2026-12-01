@@ -81,21 +81,15 @@ func TestRemoteDockerNode(t *testing.T) {
 			t.Errorf("fixture cleanup: %v: %s", err, out)
 		}
 	})
-	run := []string{"run", "--pull=never", "-d", "--name", name, "--init", "--network", "bridge",
+	docker("run", "--pull=never", "-d", "--name", name, "--init", "--network", "bridge",
 		"--publish", "127.0.0.1::8787", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
 		"--memory", "512m", "--pids-limit", "128", "--label", "org.gaoge.gam.test=remote-node",
-		"--mount", "type=bind,source=" + binary + ",target=/fixture/gam,readonly"}
-	// A Windows host directory appears in the Linux node without owner-only
-	// modes, which the node rejects for its token, so Windows copies the
-	// credentials into the container and restricts them there instead.
-	if runtime.GOOS != "windows" {
-		run = append(run, "--mount", "type=bind,source="+serverDir+",target=/fixture/credentials,readonly")
-	}
-	docker(append(run, image, "sleep", "infinity")...)
-	if runtime.GOOS == "windows" {
-		docker("cp", serverDir, name+":/fixture/credentials")
-		docker("exec", name, "chmod", "-R", "go-rwx", "/fixture/credentials")
-	}
+		"--mount", "type=bind,source="+binary+",target=/fixture/gam,readonly",
+		image, "sleep", "infinity")
+	// Copy rather than bind-mount the credentials: a Windows host directory
+	// appears in the Linux node without owner-only modes.
+	docker("cp", serverDir, name+":/fixture/credentials")
+	docker("exec", name, "chmod", "-R", "go-rwx", "/fixture/credentials")
 	ip := docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", name)
 	if parsed := net.ParseIP(ip); parsed == nil || !parsed.IsPrivate() || parsed.IsLoopback() {
 		t.Fatalf("expected a non-loopback private node address, got %q", ip)

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -86,7 +88,7 @@ func (p *serviceProcess) stop(t *testing.T) {
 		p.client.Close()
 	}
 	if err := interrupt(cmd); err != nil {
-		t.Logf("interrupt service: %v", err)
+		t.Errorf("interrupt service: %v", err)
 	}
 	select {
 	case err := <-p.done:
@@ -98,6 +100,19 @@ func (p *serviceProcess) stop(t *testing.T) {
 		<-p.done
 		t.Error("service did not shut down")
 	}
+}
+
+// privateTempDir returns a new directory that only the current user can
+// access. Windows has no permission bits: files created by os.WriteFile
+// inherit the parent ACL, and a temporary directory may grant other
+// principals, so token files must be created below a protected DACL.
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := platform.MkdirAllPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func checkStatus(t *testing.T, err error, status int) {
@@ -200,8 +215,8 @@ func testFilesAt(t *testing.T, ctx context.Context, c *client.Client, id, dir st
 	}
 }
 
-// testPTY and testPTYAt run shell commands for the Machine's operating system
-// goos (see machineScript).
+// testPTY and testPTYAt run shell commands for the Machine's operating
+// system goos: cmd.exe on Windows, /bin/sh otherwise.
 func testPTY(t *testing.T, ctx context.Context, c *client.Client, id, goos string) {
 	testPTYAt(t, ctx, c, id, ".", goos)
 }
@@ -209,13 +224,13 @@ func testPTY(t *testing.T, ctx context.Context, c *client.Client, id, goos strin
 func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goos string) {
 	t.Helper()
 	term, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: machineScript(goos, "printf ready; read x; stty size; printf 'value:%s' \"$x\"",
-		"[Console]::Write('ready'); $x = [Console]::ReadLine(); $s = $Host.UI.RawUI.WindowSize; [Console]::Write('size:' + $s.Height + 'x' + $s.Width + ' value:' + $x)")}, machine.TerminalSize{Rows: 24, Cols: 80})
+		"echo ready& set /p x=& mode con& echo value:!x!")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer term.Close()
 	var out strings.Builder
-	for !strings.Contains(terminalText(goos, out.String()), "ready") {
+	for !strings.Contains(out.String(), "ready") {
 		msg, err := term.Next()
 		if err != nil {
 			t.Fatal(err)
@@ -225,7 +240,11 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 	if err = term.Resize(31, 91); err != nil {
 		t.Fatal(err)
 	}
-	if err = term.Input([]byte("hello" + terminalEnter(goos))); err != nil {
+	enter := "\n"
+	if goos == "windows" {
+		enter = "\r" // a console reads Enter as CR
+	}
+	if err = term.Input([]byte("hello" + enter)); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -241,21 +260,24 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 			break
 		}
 	}
-	text, size := terminalText(goos, out.String()), "31 91"
+	text, size := out.String(), regexp.MustCompile(`31 91`)
 	if goos == "windows" {
-		size = "size:31x91"
+		// ConPTY repaints the screen with VT sequences; mode con prints
+		// localized "Lines: 31" and "Columns: 91" rows.
+		text = regexp.MustCompile("\x1b(\\[[0-9;?]*[A-Za-z]|\\][^\a]*\a)").ReplaceAllString(text, "")
+		size = regexp.MustCompile(`:[\s\x{3000}]+31\r?\n[^\n]*:[\s\x{3000}]+91\b`)
 	}
-	if !strings.Contains(text, size) || !strings.Contains(text, "value:hello") {
+	if !size.MatchString(text) || !strings.Contains(text, "value:hello") {
 		t.Fatalf("PTY output: %q", out.String())
 	}
 	live, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: machineScript(goos, "printf '%s' \"$$\" > terminal-pid; printf ready; sleep 1; printf late > terminal-late",
-		"Set-Content -NoNewline -Path terminal-pid -Value $PID; [Console]::Write('ready'); Start-Sleep 1; Set-Content -NoNewline -Path terminal-late -Value late")}, machine.TerminalSize{Rows: 24, Cols: 80})
+		"echo ready& ping -n 2 127.0.0.1 >nul& echo late>terminal-late")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer live.Close()
 	var ready strings.Builder
-	for !strings.Contains(terminalText(goos, ready.String()), "ready") {
+	for !strings.Contains(ready.String(), "ready") {
 		msg, err := live.Next()
 		if err != nil {
 			t.Fatalf("PTY ready: %v", err)
@@ -276,13 +298,13 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 func shutdownPTY(t *testing.T, ctx context.Context, c *client.Client, id, goos string) *client.Terminal {
 	t.Helper()
 	term, err := c.OpenTerminal(ctx, id, machine.Command{Args: machineScript(goos, "printf ready; sleep 3; printf late > shutdown-late",
-		"[Console]::Write('ready'); Start-Sleep 3; Set-Content -NoNewline -Path shutdown-late -Value late")}, machine.TerminalSize{Rows: 24, Cols: 80})
+		"echo ready& ping -n 4 127.0.0.1 >nul& echo late>shutdown-late")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { term.Close() })
 	var text strings.Builder
-	for !strings.Contains(terminalText(goos, text.String()), "ready") {
+	for !strings.Contains(text.String(), "ready") {
 		msg, err := term.Next()
 		if err != nil {
 			t.Fatal(err)
@@ -345,7 +367,7 @@ func TestServerProcess(t *testing.T) {
 	testPTY(t, ctx, c, "local", runtime.GOOS)
 
 	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7",
-		"Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write('first'); Start-Sleep 2; [Console]::Out.Write('second'); [Console]::Error.Write('error'); exit 7")}}
+		">>count <nul set /p =x& <nul set /p =first& ping -n 3 127.0.0.1 >nul& <nul set /p =second& >&2 <nul set /p =error& exit 7")}}
 	r, err := c.SubmitOperation(ctx, "local", "reconnect", req)
 	if err != nil || r.ID != "reconnect" {
 		t.Fatalf("submit: %+v %v", r, err)
@@ -380,7 +402,7 @@ func TestServerProcess(t *testing.T) {
 	}
 	_, err = c.SubmitOperation(ctx, "local", "reconnect", machine.OperationRequest{Command: machine.Command{Args: []string{"true"}}})
 	checkStatus(t, err, 409)
-	long := machine.OperationRequest{Command: machine.Command{Args: localScript("printf ready; sleep 20", "[Console]::Out.Write('ready'); Start-Sleep 20")}}
+	long := machine.OperationRequest{Command: machine.Command{Args: localScript("printf ready; sleep 20", "<nul set /p =ready& ping -n 21 127.0.0.1 >nul")}}
 	if _, err = c.SubmitOperation(ctx, "local", "cancel", long); err != nil {
 		t.Fatal(err)
 	}

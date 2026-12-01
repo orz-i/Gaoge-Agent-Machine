@@ -183,6 +183,12 @@ func TestDesktopService(t *testing.T) {
 		t.Fatalf("agent: %+v %v", agent, err)
 	}
 	checkStatus(t, c.DesktopAction(ctx, m.ID, session.ID, v1.DesktopAction{Kind: "click", X: 10, Y: 10, ControlToken: manual.Token}), 403)
+	for _, a := range []v1.DesktopAction{{Kind: "type", Text: "GAM service"}, {Kind: "key", Key: "enter"}} {
+		a.ControlToken = agent.Token
+		if err = c.DesktopAction(ctx, m.ID, session.ID, a); err != nil {
+			t.Fatalf("%s: %v", a.Kind, err)
+		}
+	}
 	if err = c.CloseDesktop(ctx, m.ID, session.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -219,5 +225,5 @@ func TestDesktopService(t *testing.T) {
 	}
 	_, err = c.DesktopScreenshot(ctx, m.ID, next.ID)
 	checkStatus(t, err, 404)
-	t.Log("desktop service: PNG, control transfer, old-token rejection, close and stop/restart passed")
+	t.Log("desktop service: PNG, control transfer, old-token rejection, click/type/key, close and stop/restart passed")
 }

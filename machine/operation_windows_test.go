@@ -547,15 +547,26 @@ func TestWindowsInheritedWorkerLock(t *testing.T) {
 	if _, err = InheritedWorkerLock(); err == nil {
 		t.Fatal("pipe handle accepted")
 	}
-	f, err := os.Create(filepath.Join(t.TempDir(), "op.lock"))
+	// Pass a raw handle: InheritedWorkerLock returns a new *os.File that owns
+	// it, as in the worker. A second *os.File for the same handle would close
+	// it twice, and the later close could hit an unrelated reused handle.
+	name, err := windows.UTF16PtrFromString(filepath.Join(t.TempDir(), "op.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	t.Setenv(OperationWorkerLockEnv, fmt.Sprint(f.Fd()))
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(OperationWorkerLockEnv, fmt.Sprint(h))
 	got, err := InheritedWorkerLock()
-	if err != nil || got.Fd() != f.Fd() {
-		t.Fatalf("disk handle: %v %v", got, err)
+	if err != nil {
+		windows.CloseHandle(h)
+		t.Fatalf("disk handle: %v", err)
+	}
+	defer got.Close()
+	if got.Fd() != uintptr(h) {
+		t.Fatalf("disk handle: got %v, want %v", got.Fd(), h)
 	}
 	if _, ok := os.LookupEnv(OperationWorkerLockEnv); ok {
 		t.Fatal("lock handle variable left for the workload")
