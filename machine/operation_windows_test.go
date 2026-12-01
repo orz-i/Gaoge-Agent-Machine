@@ -43,6 +43,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if executable := os.Getenv(testBrowserHelperEnv); executable != "" {
+		fmt.Fprintln(os.Stderr, runBrowserHelper(executable))
+		os.Exit(1)
+	}
 	if mode := os.Getenv(testOpModeEnv); mode != "" {
 		if err := runOperationHelper(mode); err != nil {
 			fmt.Fprintln(os.Stderr, err)

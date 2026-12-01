@@ -17,3 +17,11 @@ func browserExecutable(path string, info os.FileInfo) bool {
 func profileBusy(err error) bool {
 	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EBUSY)
 }
+
+// browserProcess is empty: chromedp ends the browser with its parent on
+// Linux (Pdeathsig), and macOS keeps its existing behavior.
+type browserProcess struct{}
+
+func bindBrowserProcess(*os.Process) (browserProcess, error) { return browserProcess{}, nil }
+
+func (browserProcess) close() {}

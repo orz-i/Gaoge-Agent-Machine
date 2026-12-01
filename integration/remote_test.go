@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +93,7 @@ func TestRemoteService(t *testing.T) {
 		t.Skip("set GAM_SERVER_BINARY to run cross-process mTLS test")
 	}
 	args, token := computerServiceArgs(t)
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	serverCA := makeCA(t, dir, "server-ca")
 	clientCA := makeCA(t, dir, "client-ca")
 	otherCA := makeCA(t, dir, "other-ca")
@@ -133,7 +134,7 @@ func TestRemoteService(t *testing.T) {
 	defer badToken.Close()
 	_, err = badToken.ListMachines(ctx)
 	checkStatus(t, err, 401)
-	term, err := c.OpenTerminal(ctx, "local", machine.Command{Args: []string{"/bin/sh", "-c", "printf tls-pty"}}, machine.TerminalSize{Rows: 24, Cols: 80})
+	term, err := c.OpenTerminal(ctx, "local", machine.Command{Args: localScript("printf tls-pty", "[Console]::Write('tls-pty')")}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,10 +153,11 @@ func TestRemoteService(t *testing.T) {
 			break
 		}
 	}
-	if out.String() != "tls-pty" {
+	if terminalText(runtime.GOOS, out.String()) != "tls-pty" {
 		t.Fatalf("TLS terminal: %q", out.String())
 	}
-	req := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf first; sleep 1; printf second"}}}
+	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf first; sleep 1; printf second",
+		"[Console]::Out.Write('first'); Start-Sleep 1; [Console]::Out.Write('second')")}}
 	r, err := c.SubmitOperation(ctx, "local", "tls-reconnect", req)
 	if err != nil {
 		t.Fatal(err)

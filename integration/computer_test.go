@@ -22,7 +22,7 @@ import (
 
 func computerServiceArgs(t *testing.T) ([]string, string) {
 	t.Helper()
-	root := t.TempDir()
+	root := privateTempDir(t)
 	var raw [32]byte
 	rand.Read(raw[:])
 	token := hex.EncodeToString(raw[:])
