@@ -11,6 +11,13 @@ import (
 // worker creates its own Job). The cmd/gam side that recovers the inherited
 // lock is cmd/gam/operation_worker_windows.go.
 //
+// operationWorkerSupported lets Submit fail before it stages a reservation.
+// Staging cannot complete here yet: Windows refuses to rename the stage
+// directory while it holds the open worker.lock handle.
+func operationWorkerSupported() error {
+	return fmt.Errorf("start operation worker: %w", ErrUnsupportedPlatform)
+}
+
 // startOperationWorker starts cmd ("gam operation-worker --state-dir DIR
 // --id ID") detached from the caller so that the held lock stays held by the
 // worker after the caller closes its copy.

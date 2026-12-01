@@ -306,6 +306,9 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 	if !filepath.IsAbs(s.worker) {
 		return OperationReceipt{}, errors.New("absolute GAM worker path required")
 	}
+	if err = operationWorkerSupported(); err != nil {
+		return OperationReceipt{}, err
+	}
 	if err = ctx.Err(); err != nil {
 		return OperationReceipt{}, err
 	}

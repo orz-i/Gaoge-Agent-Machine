@@ -17,8 +17,9 @@ func TestWindowsSeamsUnsupported(t *testing.T) {
 	}
 	defer f.Close()
 	for name, err := range map[string]error{
-		"startOperationWorker": startOperationWorker(exec.Command("cmd.exe"), f),
-		"adoptWorkerLock":      adoptWorkerLock(f),
+		"operationWorkerSupported": operationWorkerSupported(),
+		"startOperationWorker":     startOperationWorker(exec.Command("cmd.exe"), f),
+		"adoptWorkerLock":          adoptWorkerLock(f),
 	} {
 		if !errors.Is(err, ErrUnsupportedPlatform) {
 			t.Errorf("%s: got %v, want ErrUnsupportedPlatform", name, err)
@@ -43,5 +44,25 @@ func TestWindowsBrowserExecutable(t *testing.T) {
 	}
 	if _, err := OpenBrowser(context.Background(), filepath.Join(dir, "chrome")); err == nil {
 		t.Fatal("accepted a browser executable without .exe")
+	}
+}
+
+// Submit must report the missing GAM-17 worker as ErrUnsupportedPlatform and
+// must not publish a reservation, even though the store itself opens.
+func TestWindowsOperationSubmitUnsupported(t *testing.T) {
+	worker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenOperations(OperationConfig{Workspace: t.TempDir(), StateDir: filepath.Join(t.TempDir(), "s"), WorkerPath: worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Submit(context.Background(), "op1", OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "echo hi"}}})
+	if !errors.Is(err, ErrUnsupportedPlatform) {
+		t.Fatalf("Submit: got %v, want ErrUnsupportedPlatform", err)
+	}
+	if _, err := store.Query("op1"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Query after failed Submit: got %v, want not exist", err)
 	}
 }
