@@ -37,7 +37,7 @@ func readServiceToken(path string) (string, error) {
 	}
 	defer f.Close()
 	if err = platform.CheckPrivateFile(f); errors.Is(err, platform.ErrNotPrivate) {
-		return "", errors.New("token file must be a private regular file (0600)")
+		return "", errors.New("token file must be a private regular file (" + platform.NotPrivateReason(err, "0600") + ")")
 	} else if err != nil {
 		return "", err
 	}
