@@ -19,4 +19,7 @@ export * from './linux/terminal.js';
 export * from './linux/machine.js';
 export * from './posix/adapter.js';
 export * from './posix/shell.js';
+export * from './posix/builtin-adapter.js';
+export * from './posix/wasmer-adapter.js';
+export * from './posix/webcontainer-adapter.js';
 export * from './machine.js';
