@@ -11,7 +11,9 @@ import (
 // passes; the full handoff is covered in machine/operation_windows_test.go.
 func TestWindowsOperationWorkerRequiresLock(t *testing.T) {
 	t.Setenv(machine.OperationWorkerLockEnv, "")
-	os.Unsetenv(machine.OperationWorkerLockEnv)
+	if err := os.Unsetenv(machine.OperationWorkerLockEnv); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := inheritedWorkerLock(); err == nil {
 		t.Fatal("worker accepted a missing lock handle")
 	}

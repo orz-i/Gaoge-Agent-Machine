@@ -12,8 +12,8 @@ func TestIdleTerminalInputCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer closeTestResource(t, r)
+	defer closeTestResource(t, w)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})

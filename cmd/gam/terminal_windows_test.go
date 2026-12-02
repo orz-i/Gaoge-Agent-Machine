@@ -35,7 +35,10 @@ func TestWindowsTTYHelper(t *testing.T) {
 		os.Exit(90)
 	}
 	err := run(context.Background(), strings.Split(args, "\x1f"), os.Stdin, os.Stdout, os.Stderr)
-	_ = windows.GetConsoleMode(in, &after)
+	if err := windows.GetConsoleMode(in, &after); err != nil {
+		fmt.Println("helper: read restored console mode:", err)
+		os.Exit(92)
+	}
 	fmt.Printf("restored:%t\r\n", before == after)
 	var status exitStatus
 	switch {
@@ -63,14 +66,14 @@ func TestWindowsTTYConsole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	term, err := m.StartTerminal(ctx, machine.Command{Args: []string{exe, "-test.run=^TestWindowsTTYHelper$"}}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTestResource(t, term)
 	var mu sync.Mutex
 	var out bytes.Buffer
 	eof := make(chan struct{})
@@ -191,15 +194,19 @@ func TestWindowsTerminalOutputRedirected(t *testing.T) {
 	if err != nil || out != &buf {
 		t.Fatalf("redirected output wrapped or failed: %v", err)
 	}
-	restore()
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
 	f, err := os.Create(t.TempDir() + `\out`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer closeTestResource(t, f)
 	out, restore, err = prepareTerminalOutput(f)
 	if err != nil || out != f {
 		t.Fatalf("redirected output wrapped or failed: %v", err)
 	}
-	restore()
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
 }

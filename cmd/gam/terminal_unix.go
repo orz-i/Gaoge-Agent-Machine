@@ -19,16 +19,18 @@ func terminalWindowSize(fd int) (width, height int, err error) { return term.Get
 
 // prepareTerminalOutput has nothing to enable: a Unix terminal interprets
 // escape sequences already.
-func prepareTerminalOutput(stdout io.Writer) (out io.Writer, restore func(), err error) {
-	return stdout, func() {}, nil
+func prepareTerminalOutput(stdout io.Writer) (out io.Writer, restore func() error, err error) {
+	return stdout, func() error { return nil }, nil
 }
 
 // notifyTerminalResize calls resize on every SIGWINCH until stop is called.
 func notifyTerminalResize(resize func()) (stop func()) {
 	resized := make(chan os.Signal, 1)
 	finished := make(chan struct{})
+	exited := make(chan struct{})
 	signal.Notify(resized, syscall.SIGWINCH)
 	go func() {
+		defer close(exited)
 		for {
 			select {
 			case <-finished:
@@ -41,6 +43,7 @@ func notifyTerminalResize(resize func()) (stop func()) {
 	return func() {
 		signal.Stop(resized)
 		close(finished)
+		<-exited
 	}
 }
 

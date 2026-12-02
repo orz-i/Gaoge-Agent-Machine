@@ -11,11 +11,25 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 const operationUsage = "usage: gam operation {submit,query,cancel,output} --state-dir DIR --workspace DIR --id ID [flags] [-- COMMAND ...]"
+
+type operationOptions struct {
+	config      machine.OperationConfig
+	id          string
+	guestGen    bool
+	dir         string
+	stream      string
+	offset      int64
+	limit       int
+	timeout     time.Duration
+	withInput   bool
+	requestJSON bool
+}
 
 func operationRequest(flags *flag.FlagSet, dir string, input, requestJSON bool, stdin io.Reader) (machine.OperationRequest, error) {
 	var req machine.OperationRequest
@@ -49,92 +63,111 @@ func operationRequest(flags *flag.FlagSet, dir string, input, requestJSON bool, 
 
 func runOperation(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(stdout, operationUsage)
-		return nil
-	}
-	action := args[0]
-	flags := flag.NewFlagSet("operation "+action, flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	state := flags.String("state-dir", "", "private state directory outside workspace")
-	workspace := flags.String("workspace", "", "trusted workspace")
-	id := flags.String("id", "", "stable operation ID")
-	mid := flags.String("machine-id", "", "external machine ID (guest internal)")
-	gen := flags.String("generation", "", "external machine generation (guest internal)")
-	guestGen := flags.Bool("guest-generation", false, "resolve generation inside the Linux guest")
-	dir := flags.String("dir", ".", "relative working directory")
-	stream := flags.String("stream", "stdout", "stdout or stderr")
-	offset := flags.Int64("offset", 0, "output byte offset")
-	limit := flags.Int("limit", machine.MaxOutputChunk, "maximum output bytes")
-	timeout := flags.Duration("timeout", 0, "control call timeout")
-	withInput := flags.Bool("stdin", false, "read bounded input before submission")
-	requestJSON := flags.Bool("request-json", false, "read operation request JSON (guest internal)")
-	if err := flags.Parse(args[1:]); err != nil {
+		_, err := fmt.Fprintln(stdout, operationUsage)
 		return err
 	}
-	if *timeout < 0 {
-		return errors.New("timeout must be nonnegative")
+	action := args[0]
+	opts, flags, err := parseOperationOptions(action, args[1:], stderr)
+	if err != nil {
+		return err
 	}
-	if *timeout > 0 {
+	if opts.timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		ctx, cancel = context.WithTimeout(ctx, opts.timeout)
 		defer cancel()
+	}
+	s, err := openOperationStore(opts)
+	if err != nil {
+		return err
+	}
+	return runOperationAction(ctx, s, action, opts, flags, stdin, stdout)
+}
+
+func parseOperationOptions(action string, args []string, stderr io.Writer) (operationOptions, *flag.FlagSet, error) {
+	var opts operationOptions
+	flags := flag.NewFlagSet("operation "+action, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&opts.config.StateDir, "state-dir", "", "private state directory outside workspace")
+	flags.StringVar(&opts.config.Workspace, "workspace", "", "trusted workspace")
+	flags.StringVar(&opts.id, "id", "", "stable operation ID")
+	flags.StringVar(&opts.config.MachineID, "machine-id", "", "external machine ID (guest internal)")
+	flags.StringVar(&opts.config.Generation, "generation", "", "external machine generation (guest internal)")
+	flags.BoolVar(&opts.guestGen, "guest-generation", false, "resolve generation inside the Linux guest")
+	flags.StringVar(&opts.dir, "dir", ".", "relative working directory")
+	flags.StringVar(&opts.stream, "stream", "stdout", "stdout or stderr")
+	flags.Int64Var(&opts.offset, "offset", 0, "output byte offset")
+	flags.IntVar(&opts.limit, "limit", machine.MaxOutputChunk, "maximum output bytes")
+	flags.DurationVar(&opts.timeout, "timeout", 0, "control call timeout")
+	flags.BoolVar(&opts.withInput, "stdin", false, "read bounded input before submission")
+	flags.BoolVar(&opts.requestJSON, "request-json", false, "read operation request JSON (guest internal)")
+	if err := flags.Parse(args); err != nil {
+		return opts, flags, err
+	}
+	if opts.timeout < 0 {
+		return opts, flags, errors.New("timeout must be nonnegative")
 	}
 	switch action {
 	case "submit":
 	case "query", "cancel", "output":
 		if flags.NArg() != 0 {
-			return errors.New("unexpected positional arguments")
+			return opts, flags, errors.New("unexpected positional arguments")
 		}
 	default:
-		return fmt.Errorf("unknown operation command %q", action)
+		return opts, flags, fmt.Errorf("unknown operation command %q", action)
 	}
+	return opts, flags, nil
+}
+
+func openOperationStore(opts operationOptions) (*machine.Operations, error) {
 	worker, err := os.Executable()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if *guestGen {
-		if *mid == "" || *gen != "" {
-			return errors.New("guest generation requires machine ID and no explicit generation")
+	opts.config.WorkerPath = worker
+	if opts.guestGen {
+		if opts.config.MachineID == "" || opts.config.Generation != "" {
+			return nil, errors.New("guest generation requires machine ID and no explicit generation")
 		}
-		*gen, err = guestGeneration()
+		opts.config.Generation, err = guestGeneration()
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	s, err := machine.OpenOperations(machine.OperationConfig{StateDir: *state, Workspace: *workspace, WorkerPath: worker, MachineID: *mid, Generation: *gen})
-	if err != nil {
-		return err
-	}
-	encode := func(r machine.OperationReceipt, e error) error {
-		if r.ID != "" {
-			if err := json.NewEncoder(stdout).Encode(r); err != nil {
-				return err
-			}
-		}
-		return e
-	}
+	return machine.OpenOperations(opts.config)
+}
+
+func runOperationAction(ctx context.Context, s *machine.Operations, action string, opts operationOptions, flags *flag.FlagSet, stdin io.Reader, stdout io.Writer) error {
 	switch action {
 	case "submit":
-		req, err := operationRequest(flags, *dir, *withInput, *requestJSON, stdin)
+		req, err := operationRequest(flags, opts.dir, opts.withInput, opts.requestJSON, stdin)
 		if err != nil {
 			return err
 		}
-		r, err := s.Submit(ctx, *id, req)
-		return encode(r, err)
+		r, err := s.Submit(ctx, opts.id, req)
+		return writeOperationReceipt(stdout, r, err)
 	case "query":
-		r, err := s.Query(*id)
-		return encode(r, err)
+		r, err := s.Query(opts.id)
+		return writeOperationReceipt(stdout, r, err)
 	case "cancel":
-		r, err := s.Cancel(ctx, *id)
-		return encode(r, err)
+		r, err := s.Cancel(ctx, opts.id)
+		return writeOperationReceipt(stdout, r, err)
 	case "output":
-		chunk, err := s.ReadOutput(*id, *stream, *offset, *limit)
+		chunk, err := s.ReadOutput(opts.id, opts.stream, opts.offset, opts.limit)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(chunk)
 	}
 	return errors.New("unreachable operation command")
+}
+
+func writeOperationReceipt(stdout io.Writer, receipt machine.OperationReceipt, err error) error {
+	if receipt.ID != "" {
+		if writeErr := json.NewEncoder(stdout).Encode(receipt); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
+	}
+	return err
 }
 
 // Derive the generation at the point of execution, inside the actual

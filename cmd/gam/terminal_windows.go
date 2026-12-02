@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -49,7 +50,11 @@ func terminalWindowSize(fd int) (width, height int, err error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("open console output: %w", err)
 	}
-	defer windows.CloseHandle(out)
+	defer func() {
+		if closeErr := windows.CloseHandle(out); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close console output: %w", closeErr))
+		}
+	}()
 	return term.GetSize(int(out))
 }
 
@@ -57,15 +62,18 @@ func terminalWindowSize(fd int) (width, height int, err error) {
 // pseudoconsole's escape sequences are rendered, and returns the writer for
 // pseudoconsole output. Redirected output is left alone. The returned
 // function flushes the writer and restores the original mode.
-func prepareTerminalOutput(stdout io.Writer) (out io.Writer, restore func(), err error) {
+func prepareTerminalOutput(stdout io.Writer) (out io.Writer, restore func() error, err error) {
 	f, ok := stdout.(*os.File)
 	if !ok {
-		return stdout, func() {}, nil
+		return stdout, func() error { return nil }, nil
+	}
+	if !term.IsTerminal(int(f.Fd())) {
+		return stdout, func() error { return nil }, nil
 	}
 	h := windows.Handle(f.Fd())
 	var mode uint32
-	if windows.GetConsoleMode(h, &mode) != nil {
-		return stdout, func() {}, nil
+	if err := windows.GetConsoleMode(h, &mode); err != nil {
+		return nil, nil, fmt.Errorf("read console output mode: %w", err)
 	}
 	vt := mode | windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING
 	// The pseudoconsole emits explicit CR LF; older consoles reject this flag.
@@ -75,9 +83,11 @@ func prepareTerminalOutput(stdout io.Writer) (out io.Writer, restore func(), err
 		}
 	}
 	w := &win32InputModeFilter{w: stdout}
-	return w, func() {
-		_ = w.Flush()
-		_ = windows.SetConsoleMode(h, mode)
+	return w, func() error {
+		// Restore the mode even if flushing the final partial escape sequence fails.
+		flushErr := w.Flush()
+		restoreErr := windows.SetConsoleMode(h, mode)
+		return errors.Join(flushErr, restoreErr)
 	}, nil
 }
 
@@ -131,8 +141,12 @@ func (f *win32InputModeFilter) Write(p []byte) (int, error) {
 		out, i = append(out, data[i]), i+1
 	}
 	if len(out) > 0 {
-		if _, err := f.w.Write(out); err != nil {
+		n, err := f.w.Write(out)
+		if err != nil {
 			return 0, err
+		}
+		if n != len(out) {
+			return 0, io.ErrShortWrite
 		}
 	}
 	return len(p), nil
@@ -143,7 +157,10 @@ func (f *win32InputModeFilter) Flush() error {
 	if len(f.pending) == 0 {
 		return nil
 	}
-	_, err := f.w.Write(f.pending)
+	n, err := f.w.Write(f.pending)
+	if err == nil && n != len(f.pending) {
+		err = io.ErrShortWrite
+	}
 	f.pending = nil
 	return err
 }
@@ -157,7 +174,11 @@ func notifyTerminalResize(resize func()) (stop func()) {
 func pollTerminalResize(interval time.Duration, size func() (int, int, error), resize func()) (stop func()) {
 	finished := make(chan struct{})
 	exited := make(chan struct{})
-	lastW, lastH, _ := size()
+	lastW, lastH, err := size()
+	if err != nil {
+		// Retry on the next tick, and report the first successful measurement.
+		lastW, lastH = -1, -1
+	}
 	go func() {
 		defer close(exited)
 		ticker := time.NewTicker(interval)

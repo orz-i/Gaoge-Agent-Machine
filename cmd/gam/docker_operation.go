@@ -7,73 +7,79 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
-func runContainerOperation(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	action := args[0]
+type containerOperationOptions struct {
+	host      string
+	machineID string
+	id        string
+	dir       string
+	stream    string
+	offset    int64
+	limit     int
+	timeout   time.Duration
+	withInput bool
+}
+
+func parseContainerOperationOptions(action string, args []string, stderr io.Writer) (containerOperationOptions, *flag.FlagSet, error) {
+	var opts containerOperationOptions
 	flags := flag.NewFlagSet("container "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	host := flags.String("docker-host", "", "Docker Engine address")
-	mid := flags.String("id", "", "GAM machine ID")
-	id := flags.String("operation-id", "", "stable operation ID")
-	dir := flags.String("dir", ".", "relative working directory")
-	stream := flags.String("stream", "stdout", "stdout or stderr")
-	offset := flags.Int64("offset", 0, "output byte offset")
-	limit := flags.Int("limit", machine.MaxOutputChunk, "maximum output bytes")
-	timeout := flags.Duration("timeout", 0, "control call timeout")
-	withInput := flags.Bool("stdin", false, "read bounded input before submission")
-	if err := flags.Parse(args[1:]); err != nil {
-		return err
+	flags.StringVar(&opts.host, "docker-host", "", "Docker Engine address")
+	flags.StringVar(&opts.machineID, "id", "", "GAM machine ID")
+	flags.StringVar(&opts.id, "operation-id", "", "stable operation ID")
+	flags.StringVar(&opts.dir, "dir", ".", "relative working directory")
+	flags.StringVar(&opts.stream, "stream", "stdout", "stdout or stderr")
+	flags.Int64Var(&opts.offset, "offset", 0, "output byte offset")
+	flags.IntVar(&opts.limit, "limit", machine.MaxOutputChunk, "maximum output bytes")
+	flags.DurationVar(&opts.timeout, "timeout", 0, "control call timeout")
+	flags.BoolVar(&opts.withInput, "stdin", false, "read bounded input before submission")
+	if err := flags.Parse(args); err != nil {
+		return opts, flags, err
 	}
-	if *mid == "" || *id == "" {
-		return errors.New("machine ID and operation ID required")
+	if opts.machineID == "" || opts.id == "" {
+		return opts, flags, errors.New("machine ID and operation ID required")
 	}
-	if *timeout < 0 {
-		return errors.New("timeout must be nonnegative")
-	}
-	if *timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *timeout)
-		defer cancel()
+	if opts.timeout < 0 {
+		return opts, flags, errors.New("timeout must be nonnegative")
 	}
 	if action != "op-submit" && flags.NArg() != 0 {
-		return errors.New("unexpected positional arguments")
+		return opts, flags, errors.New("unexpected positional arguments")
 	}
-	d, err := machine.OpenDocker(*host)
+	return opts, flags, nil
+}
+
+func runContainerOperation(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	action := args[0]
+	opts, flags, err := parseContainerOperationOptions(action, args[1:], stderr)
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	encode := func(r machine.OperationReceipt, e error) error {
-		if r.ID != "" {
-			if err := json.NewEncoder(stdout).Encode(r); err != nil {
+	return withDockerClient(ctx, opts.host, opts.timeout, func(ctx context.Context, d *machine.Docker) error {
+		switch action {
+		case "op-submit":
+			req, err := operationRequest(flags, opts.dir, opts.withInput, false, stdin)
+			if err != nil {
 				return err
 			}
+			r, err := d.SubmitOperation(ctx, opts.machineID, opts.id, req)
+			return writeOperationReceipt(stdout, r, err)
+		case "op-query":
+			r, err := d.QueryOperation(ctx, opts.machineID, opts.id)
+			return writeOperationReceipt(stdout, r, err)
+		case "op-cancel":
+			r, err := d.CancelOperation(ctx, opts.machineID, opts.id)
+			return writeOperationReceipt(stdout, r, err)
+		case "op-output":
+			chunk, err := d.ReadOperationOutput(ctx, opts.machineID, opts.id, opts.stream, opts.offset, opts.limit)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(stdout).Encode(chunk)
 		}
-		return e
-	}
-	switch action {
-	case "op-submit":
-		req, err := operationRequest(flags, *dir, *withInput, false, stdin)
-		if err != nil {
-			return err
-		}
-		r, err := d.SubmitOperation(ctx, *mid, *id, req)
-		return encode(r, err)
-	case "op-query":
-		r, err := d.QueryOperation(ctx, *mid, *id)
-		return encode(r, err)
-	case "op-cancel":
-		r, err := d.CancelOperation(ctx, *mid, *id)
-		return encode(r, err)
-	case "op-output":
-		chunk, err := d.ReadOperationOutput(ctx, *mid, *id, *stream, *offset, *limit)
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(stdout).Encode(chunk)
-	}
-	return fmt.Errorf("unknown container operation command %q", action)
+		return fmt.Errorf("unknown container operation command %q", action)
+	})
 }

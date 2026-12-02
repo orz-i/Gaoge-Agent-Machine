@@ -1,12 +1,25 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
+)
 
 func TestListenLoopback(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:0", "[::]:0", ":0", "localhost:0"} {
 		ln, err := listenLoopback(addr)
 		if err == nil {
-			ln.Close()
+			closeTestResource(t, ln)
 			t.Fatalf("accepted disallowed listener %s", addr)
 		}
 	}
@@ -14,5 +27,56 @@ func TestListenLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln.Close()
+	closeTestResource(t, ln)
+}
+
+func TestServeShutdownClosesListener(t *testing.T) {
+	writeErr := errors.New("cannot write service address")
+	for _, tt := range []struct {
+		name   string
+		cancel bool
+		out    io.Writer
+		want   error
+	}{
+		{"cancel before serving", true, io.Discard, nil},
+		{"address output failure", false, failingWriter{writeErr}, writeErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			service, err := server.New(server.Config{
+				Token: strings.Repeat("a", 32), Workspace: t.TempDir(),
+				StateDir: filepath.Join(t.TempDir(), "state"), WorkerPath: executable,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeTestResource(t, service)
+			ln, err := listenLoopback("127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if tt.cancel {
+				cancel()
+			}
+			if err := serveHTTP(ctx, &http.Server{Handler: service}, service, ln, tt.out); !errors.Is(err, tt.want) {
+				t.Fatalf("serve error %v, want %v", err, tt.want)
+			}
+			if tcp, ok := ln.(*net.TCPListener); ok {
+				if err := tcp.SetDeadline(time.Now()); err != nil && !errors.Is(err, net.ErrClosed) {
+					t.Fatal(err)
+				}
+			}
+			if conn, err := ln.Accept(); !errors.Is(err, net.ErrClosed) {
+				if conn != nil {
+					closeTestResource(t, conn)
+				}
+				t.Fatalf("service listener remains open: %v", err)
+			}
+		})
+	}
 }

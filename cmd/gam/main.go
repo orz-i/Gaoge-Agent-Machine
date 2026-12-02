@@ -19,52 +19,69 @@ const version = "0.4.0"
 type exitStatus int
 
 func (e exitStatus) Error() string { return fmt.Sprintf("process exit status %d", e) }
+func (e exitStatus) exitCode() int { return int(e) }
 
 func main() {
+	os.Exit(mainExitCode())
+}
+
+func mainExitCode() int {
 	// On Windows, Go delivers Ctrl+C/Ctrl+Break as os.Interrupt and console
 	// close, logoff and shutdown events as syscall.SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
-		var status exitStatus
-		if errors.As(err, &status) {
-			os.Exit(int(status))
-		}
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	return commandExitCode(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr), os.Stderr)
+}
+
+func commandExitCode(err error, stderr io.Writer) int {
+	if err == nil {
+		return 0
 	}
+	// A direct process status is silent. Wrapped statuses can carry cleanup
+	// failures, which must be diagnosed while preserving the process exit code.
+	if status, ok := err.(interface{ exitCode() int }); ok {
+		return status.exitCode()
+	}
+	code := 1
+	var status exitStatus
+	if errors.As(err, &status) {
+		code = int(status)
+	}
+	// There is no further diagnostic channel if writing stderr itself fails.
+	fmt.Fprintln(stderr, err) //nolint:errcheck // Best effort final diagnostic; the command already exits with a failure status.
+	return code
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if len(args) > 0 {
-		switch args[0] {
-		case "serve":
-			return runServe(ctx, args[1:], stdout, stderr)
-		case "container":
-			return runContainer(ctx, args[1:], stdin, stdout, stderr)
-		case "operation":
-			return runOperation(ctx, args[1:], stdin, stdout, stderr)
-		case "operation-worker":
-			return runOperationWorker(args[1:])
-		case "terminal-worker":
-			if len(args) != 1 {
-				return errors.New("invalid guest terminal arguments")
-			}
-			return machine.RunGuestTerminal(ctx, stdin, stdout)
-		}
-	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "usage: gam version | serve ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
-		return nil
+		_, err := fmt.Fprintln(stdout, "usage: gam version | serve ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
+		return err
 	}
 	switch args[0] {
+	case "serve":
+		return runServe(ctx, args[1:], stdout, stderr)
+	case "container":
+		return runContainer(ctx, args[1:], stdin, stdout, stderr)
+	case "operation":
+		return runOperation(ctx, args[1:], stdin, stdout, stderr)
+	case "operation-worker":
+		return runOperationWorker(args[1:])
+	case "terminal-worker":
+		if len(args) != 1 {
+			return errors.New("invalid guest terminal arguments")
+		}
+		return machine.RunGuestTerminal(ctx, stdin, stdout)
 	case "version":
-		fmt.Fprintln(stdout, version)
-		return nil
+		_, err := fmt.Fprintln(stdout, version)
+		return err
 	case "info", "ls", "read", "write", "mkdir", "rm", "run", "tty":
+		return runLocal(ctx, args, stdin, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (err error) {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	workspace := flags.String("workspace", "", "existing trusted local workspace")
@@ -73,24 +90,41 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	want := 1
-	if args[0] == "info" {
-		want = 0
-	}
 	if args[0] == "run" || args[0] == "tty" {
 		if flags.NArg() < 1 || *timeout < 0 {
 			return errors.New("command required and timeout must be nonnegative")
 		}
-	} else if flags.NArg() != want {
-		return errors.New("incorrect number of positional arguments")
+	} else {
+		want := 1
+		if args[0] == "info" {
+			want = 0
+		}
+		if flags.NArg() != want {
+			return errors.New("incorrect number of positional arguments")
+		}
 	}
 	m, err := machine.OpenLocal(*workspace)
 	if err != nil {
 		return err
 	}
-	defer m.Close()
-	name := flags.Arg(0)
-	switch args[0] {
+	defer func() {
+		if closeErr := m.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close local machine: %w", closeErr))
+		}
+	}()
+	if args[0] == "run" || args[0] == "tty" {
+		if *timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, *timeout)
+			defer cancel()
+		}
+		return runLocalProcess(ctx, m, args[0], machine.Command{Args: flags.Args(), Dir: *dir}, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
+	}
+	return runLocalFile(m, args[0], flags.Arg(0), stdin, stdout)
+}
+
+func runLocalFile(m *machine.Local, action, name string, stdin io.Reader, stdout io.Writer) error {
+	switch action {
 	case "info":
 		return json.NewEncoder(stdout).Encode(m.Info())
 	case "ls":
@@ -109,27 +143,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return m.MkdirAll(name)
 	case "rm":
 		return m.Remove(name)
-	case "run", "tty":
-		if *timeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, *timeout)
-			defer cancel()
-		}
-		command := machine.Command{Args: flags.Args(), Dir: *dir}
-		if args[0] == "tty" {
-			return interactiveTerminal(ctx, m, command, stdin, stdout)
-		}
-		result, err := m.Run(ctx, command, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
-		if err != nil {
-			return err
-		}
-		if result.ExitCode == 0 {
-			return nil
-		}
-		if result.ExitCode < 0 {
-			return fmt.Errorf("process terminated: %s (cancelled=%t)", result.Signal, result.Cancelled)
-		}
-		return exitStatus(result.ExitCode)
 	}
 	return errors.New("unreachable command")
+}
+
+func runLocalProcess(ctx context.Context, m *machine.Local, action string, command machine.Command, streams machine.Streams) error {
+	if action == "tty" {
+		return interactiveTerminal(ctx, m, command, streams.Stdin, streams.Stdout)
+	}
+	result, err := m.Run(ctx, command, streams)
+	if err != nil {
+		return err
+	}
+	if result.ExitCode == 0 {
+		return nil
+	}
+	if result.ExitCode < 0 {
+		return fmt.Errorf("process terminated: %s (cancelled=%t)", result.Signal, result.Cancelled)
+	}
+	return exitStatus(result.ExitCode)
 }

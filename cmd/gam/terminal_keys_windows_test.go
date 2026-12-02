@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -60,6 +62,35 @@ func TestWin32InputModeFilterStreaming(t *testing.T) {
 	}
 }
 
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) { return len(p) / 2, nil }
+
+func TestWin32InputModeFilterWriteErrors(t *testing.T) {
+	writeErr := errors.New("terminal output failed")
+	for _, tt := range []struct {
+		name string
+		out  io.Writer
+		want error
+	}{
+		{"write error", failingWriter{writeErr}, writeErr},
+		{"short write", shortWriter{}, io.ErrShortWrite},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &win32InputModeFilter{w: tt.out}
+			if _, err := f.Write([]byte("output")); !errors.Is(err, tt.want) {
+				t.Fatalf("write error %v, want %v", err, tt.want)
+			}
+			if _, err := f.Write([]byte("\x1b[?900")); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Flush(); !errors.Is(err, tt.want) {
+				t.Fatalf("flush error %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
 var vtSequence = regexp.MustCompile("\x1b(\\[[0-9;?]*[ -/]*[@-~]|\\][^\a\x1b]*(\a|\x1b\\\\)|[@-Z\\\\-_])")
 
 // TestWindowsTTYKeys types into `gam tty` through a pseudoconsole the bytes
@@ -76,7 +107,7 @@ func TestWindowsTTYKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	start := func(args ...string) (*machine.Terminal, func() string) {
@@ -86,7 +117,7 @@ func TestWindowsTTYKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { term.Close() })
+		t.Cleanup(func() { closeTestResource(t, term) })
 		var mu sync.Mutex
 		var out bytes.Buffer
 		go func() {

@@ -7,136 +7,186 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 const dockerUsage = "usage: gam container {workspace-create,workspace-rm,create,info,start,stop,rm,run,ls,read,write,mkdir,rm-file,op-submit,op-query,op-cancel,op-output} [flags]"
 
+type containerOptions struct {
+	host      string
+	id        string
+	config    machine.ContainerConfig
+	dir       string
+	timeout   time.Duration
+	withInput bool
+	args      []string
+}
+
 func runContainer(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(stdout, dockerUsage)
-		return nil
+		_, err := fmt.Fprintln(stdout, dockerUsage)
+		return err
 	}
 	action := args[0]
 	switch action {
 	case "op-submit", "op-query", "op-cancel", "op-output":
 		return runContainerOperation(ctx, args, stdin, stdout, stderr)
 	}
-	flags := flag.NewFlagSet("container "+action, flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	host := flags.String("docker-host", "", "Docker Engine address (defaults to Docker environment)")
-	id := flags.String("id", "", "GAM machine ID")
-	image := flags.String("image", "", "preloaded Linux image")
-	workspace := flags.String("workspace", "", "GAM workspace volume name")
-	nanoCPUs := flags.Int64("nano-cpus", 0, "CPU quota in billionths of a CPU (0: default)")
-	memory := flags.Int64("memory", 0, "RAM limit in bytes (0: default)")
-	pids := flags.Int64("pids", 0, "process/thread limit (0: default)")
-	network := flags.String("network", "", "network mode: none (default) or bridge")
-	tmpfs := flags.Int64("tmpfs", 0, "/tmp capacity in bytes (0: default)")
-	shm := flags.Int64("shm", 0, "/dev/shm capacity in bytes (0: default)")
-	dir := flags.String("dir", ".", "command directory within workspace")
-	timeout := flags.Duration("timeout", 0, "operation timeout (0 means none)")
-	withInput := flags.Bool("stdin", false, "read bounded stdin before dispatch")
-	if err := flags.Parse(args[1:]); err != nil {
+	opts, err := parseContainerOptions(action, args[1:], stderr)
+	if err != nil {
 		return err
 	}
-	if *timeout < 0 {
-		return errors.New("timeout must be nonnegative")
+	if err := validateContainerArgs(action, len(opts.args)); err != nil {
+		return err
 	}
-	if *timeout > 0 {
+	return withDockerClient(ctx, opts.host, opts.timeout, func(ctx context.Context, d *machine.Docker) error {
+		return runContainerAction(ctx, d, action, opts, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
+	})
+}
+
+// withDockerClient owns the control-call timeout and client lifetime shared by
+// container commands and durable container-operation commands.
+func withDockerClient(ctx context.Context, host string, timeout time.Duration, run func(context.Context, *machine.Docker) error) (err error) {
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	d, err := machine.OpenDocker(host)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := d.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close Docker client: %w", closeErr))
+		}
+	}()
+	return run(ctx, d)
+}
+
+func parseContainerOptions(action string, args []string, stderr io.Writer) (containerOptions, error) {
+	var opts containerOptions
+	flags := flag.NewFlagSet("container "+action, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&opts.host, "docker-host", "", "Docker Engine address (defaults to Docker environment)")
+	flags.StringVar(&opts.id, "id", "", "GAM machine ID")
+	flags.StringVar(&opts.config.Image, "image", "", "preloaded Linux image")
+	flags.StringVar(&opts.config.Workspace, "workspace", "", "GAM workspace volume name")
+	flags.Int64Var(&opts.config.NanoCPUs, "nano-cpus", 0, "CPU quota in billionths of a CPU (0: default)")
+	flags.Int64Var(&opts.config.Memory, "memory", 0, "RAM limit in bytes (0: default)")
+	flags.Int64Var(&opts.config.PidsLimit, "pids", 0, "process/thread limit (0: default)")
+	flags.StringVar(&opts.config.NetworkMode, "network", "", "network mode: none (default) or bridge")
+	flags.Int64Var(&opts.config.TmpfsSize, "tmpfs", 0, "/tmp capacity in bytes (0: default)")
+	flags.Int64Var(&opts.config.ShmSize, "shm", 0, "/dev/shm capacity in bytes (0: default)")
+	flags.StringVar(&opts.dir, "dir", ".", "command directory within workspace")
+	flags.DurationVar(&opts.timeout, "timeout", 0, "operation timeout (0 means none)")
+	flags.BoolVar(&opts.withInput, "stdin", false, "read bounded stdin before dispatch")
+	if err := flags.Parse(args); err != nil {
+		return opts, err
+	}
+	if opts.timeout < 0 {
+		return opts, errors.New("timeout must be nonnegative")
+	}
+	opts.args = flags.Args()
+	return opts, nil
+}
+
+func validateContainerArgs(action string, count int) error {
 	switch action {
 	case "workspace-create", "workspace-rm", "create", "info", "start", "stop", "rm":
-		if flags.NArg() != 0 {
+		if count != 0 {
 			return errors.New("unexpected positional arguments")
 		}
 	case "run":
-		if flags.NArg() == 0 {
+		if count == 0 {
 			return errors.New("command required")
 		}
 	case "ls", "read", "write", "mkdir", "rm-file":
-		if flags.NArg() != 1 {
+		if count != 1 {
 			return errors.New("workspace path required")
 		}
 	default:
 		return fmt.Errorf("unknown container command %q", action)
 	}
-	d, err := machine.OpenDocker(*host)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
+	return nil
+}
+
+func runContainerAction(ctx context.Context, d *machine.Docker, action string, opts containerOptions, streams machine.Streams) error {
 	switch action {
 	case "workspace-create":
 		name, err := d.CreateWorkspace(ctx)
 		if name != "" {
-			fmt.Fprintln(stdout, name)
+			_, writeErr := fmt.Fprintln(streams.Stdout, name)
+			return errors.Join(err, writeErr)
 		}
 		return err
 	case "workspace-rm":
-		return d.RemoveWorkspace(ctx, *workspace)
+		return d.RemoveWorkspace(ctx, opts.config.Workspace)
 	case "create":
-		info, err := d.Create(ctx, machine.ContainerConfig{
-			Image: *image, Workspace: *workspace, NanoCPUs: *nanoCPUs, Memory: *memory,
-			PidsLimit: *pids, NetworkMode: *network, TmpfsSize: *tmpfs, ShmSize: *shm,
-		})
+		info, err := d.Create(ctx, opts.config)
 		if info.ID != "" {
-			if encodeErr := json.NewEncoder(stdout).Encode(info); encodeErr != nil {
-				return encodeErr
-			}
+			return errors.Join(err, json.NewEncoder(streams.Stdout).Encode(info))
 		}
 		return err
 	case "info":
-		info, err := d.Inspect(ctx, *id)
+		info, err := d.Inspect(ctx, opts.id)
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(stdout).Encode(info)
+		return json.NewEncoder(streams.Stdout).Encode(info)
 	case "start":
-		return d.Start(ctx, *id)
+		return d.Start(ctx, opts.id)
 	case "stop":
-		return d.Stop(ctx, *id)
+		return d.Stop(ctx, opts.id)
 	case "rm":
-		return d.Remove(ctx, *id)
+		return d.Remove(ctx, opts.id)
 	case "run":
-		streams := machine.Streams{Stdout: stdout, Stderr: stderr}
-		if *withInput {
-			streams.Stdin = stdin
-		}
-		result, err := d.Run(ctx, *id, machine.Command{Args: flags.Args(), Dir: *dir}, streams)
-		if err != nil {
-			return err
-		}
-		if result.ExitCode == nil {
-			return machine.ErrOutcomeUnknown
-		}
-		if *result.ExitCode == 0 {
-			return nil
-		}
-		if *result.ExitCode < 0 {
-			return fmt.Errorf("container process terminated: exit %d", *result.ExitCode)
-		}
-		return exitStatus(*result.ExitCode)
+		return runContainerProcess(ctx, d, opts, streams)
+	default:
+		return runContainerFile(ctx, d, action, opts.id, opts.args[0], streams.Stdin, streams.Stdout)
+	}
+}
+
+func runContainerProcess(ctx context.Context, d *machine.Docker, opts containerOptions, streams machine.Streams) error {
+	if !opts.withInput {
+		streams.Stdin = nil
+	}
+	result, err := d.Run(ctx, opts.id, machine.Command{Args: opts.args, Dir: opts.dir}, streams)
+	if err != nil {
+		return err
+	}
+	if result.ExitCode == nil {
+		return machine.ErrOutcomeUnknown
+	}
+	if *result.ExitCode == 0 {
+		return nil
+	}
+	if *result.ExitCode < 0 {
+		return fmt.Errorf("container process terminated: exit %d", *result.ExitCode)
+	}
+	return exitStatus(*result.ExitCode)
+}
+
+func runContainerFile(ctx context.Context, d *machine.Docker, action, id, name string, stdin io.Reader, stdout io.Writer) error {
+	switch action {
 	case "ls":
-		entries, err := d.List(ctx, *id, flags.Arg(0))
+		entries, err := d.List(ctx, id, name)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(entries)
 	case "read":
-		_, err := d.Download(ctx, *id, flags.Arg(0), stdout)
+		_, err := d.Download(ctx, id, name, stdout)
 		return err
 	case "write":
-		_, err := d.Upload(ctx, *id, flags.Arg(0), stdin)
+		_, err := d.Upload(ctx, id, name, stdin)
 		return err
 	case "mkdir":
-		return d.MkdirAll(ctx, *id, flags.Arg(0))
+		return d.MkdirAll(ctx, id, name)
 	case "rm-file":
-		return d.RemoveFile(ctx, *id, flags.Arg(0))
+		return d.RemoveFile(ctx, id, name)
 	}
 	return errors.New("unreachable container command")
 }
