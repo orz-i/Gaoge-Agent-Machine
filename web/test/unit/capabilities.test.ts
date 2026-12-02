@@ -43,6 +43,8 @@ describe('evaluateCapabilities', () => {
     expect(caps.tiers.tier1Wasi.reasons).toContain(
       'OPFS FileSystemSyncAccessHandle in Dedicated Worker is unavailable',
     );
+    expect(caps.tiers.tier2Posix.available).toBe(true);
+    expect(caps.tiers.tier2Posix.reasons).toEqual([]);
     expect(caps.tiers.tier3Linux.available).toBe(true);
     expect(caps.tiers.tier3Linux.reasons).toEqual([]);
   });

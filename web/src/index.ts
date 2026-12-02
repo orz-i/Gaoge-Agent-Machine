@@ -17,4 +17,6 @@ export * from './linux/v86-engine.js';
 export * from './linux/c2w-engine.js';
 export * from './linux/terminal.js';
 export * from './linux/machine.js';
+export * from './posix/adapter.js';
+export * from './posix/shell.js';
 export * from './machine.js';

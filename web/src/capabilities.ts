@@ -52,7 +52,7 @@ export function evaluateCapabilities(env: CapabilityEnvironment): BrowserCapabil
     coiReasons.push('WebAssembly shared memory is unavailable');
   }
 
-  const tier2Reasons = [...coiReasons, 'Tier 2 (browser-posix) backend adapter is not enabled yet'];
+  const tier2Reasons = [...coiReasons];
   const tier3Reasons = [...coiReasons];
 
   const mk = (reasons: string[]): TierAvailability => ({
