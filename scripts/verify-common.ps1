@@ -6,9 +6,58 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $GamRoot = Split-Path -Parent $PSScriptRoot
+# Build-GamGuestImage, shared with build-guest.ps1 and build-desktop.ps1.
+. (Join-Path $PSScriptRoot 'guest-image.ps1')
 
 function Write-GamStep([string]$Message) {
     Write-Host "==> $Message"
+}
+
+function Assert-GamCommand([string[]]$Names) {
+    foreach ($name in $Names) {
+        [void](Get-Command -Name $name -CommandType Application -ErrorAction Stop)
+    }
+}
+
+function Save-GamEnvironment([string[]]$Names) {
+    $saved = @{}
+    foreach ($name in $Names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    return $saved
+}
+
+function Restore-GamEnvironment([hashtable]$Saved) {
+    foreach ($name in $Saved.Keys) { [Environment]::SetEnvironmentVariable($name, $Saved[$name], 'Process') }
+}
+
+# A byte[] in a PowerShell pipeline is enumerated and formatted as decimal
+# lines. Write directly to the child's stream instead, without a final newline.
+function Invoke-GamNativeWithInput([string]$Command, [string[]]$Arguments, [byte[]]$InputBytes) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = (Get-Command -Name $Command -CommandType Application -ErrorAction Stop).Source
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.WorkingDirectory = (Get-Location).ProviderPath
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    $started = $false
+    try {
+        $started = $process.Start()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        try { $process.StandardInput.BaseStream.Write($InputBytes, 0, $InputBytes.Length) }
+        finally { $process.StandardInput.Close() }
+        $process.WaitForExit()
+        $output = $stdout.GetAwaiter().GetResult()
+        $errorOutput = $stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw "$Command failed with exit code $($process.ExitCode): $errorOutput" }
+        if ($output) { return $output }
+    } finally {
+        if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
+    }
 }
 
 # New-GamPrivateDir creates a uniquely named temporary directory whose
@@ -17,6 +66,9 @@ function Write-GamStep([string]$Message) {
 # it inherit that DACL. It is never inside the repository.
 function New-GamPrivateDir([string]$Prefix) {
     $path = Join-Path ([IO.Path]::GetTempPath()) ($Prefix + [Guid]::NewGuid().ToString('N').Substring(0, 12))
+    if ([IO.Path]::GetFullPath($path).StartsWith($GamRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'temporary directory must be outside the repository'
+    }
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $security = [Security.AccessControl.DirectorySecurity]::new()
     $security.SetAccessRuleProtection($true, $false)
@@ -47,11 +99,13 @@ function Remove-GamDir([string]$Path) {
 # scripts (GAM_DOCKER_HOST, DOCKER_HOST, then the current context) and
 # returns the engine architecture as a Go GOARCH.
 function Initialize-GamDocker {
+    Assert-GamCommand @('docker', 'go')
     $hostAddress = $env:GAM_DOCKER_HOST
     if (-not $hostAddress) { $hostAddress = $env:DOCKER_HOST }
     if (-not $hostAddress) { $hostAddress = (docker context inspect --format '{{.Endpoints.docker.Host}}').Trim() }
     $env:DOCKER_HOST = $hostAddress
     $env:GAM_DOCKER_HOST = $hostAddress
+    if ((docker info --format '{{.OSType}}').Trim() -ne 'linux') { throw 'acceptance requires a Linux Docker Engine' }
     $arch = (docker info --format '{{.Architecture}}').Trim()
     switch ($arch) {
         { $_ -in 'aarch64', 'arm64' } { return 'arm64' }
@@ -64,26 +118,14 @@ function Initialize-GamDocker {
 # and restores the previous values afterwards.
 function Invoke-GamWithEnv([hashtable]$Environment, [scriptblock]$Script) {
     $saved = @{}
-    foreach ($k in $Environment.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k)
-        [Environment]::SetEnvironmentVariable($k, $Environment[$k])
-    }
-    try { & $Script } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
-    }
-}
-
-# Build-GamGuestImage is scripts/build-guest.sh and build-desktop.sh: a
-# static Linux gam for the engine architecture in a context holding only it.
-function Build-GamGuestImage([string]$Tag, [string]$Base, [string]$Arch, [string]$Dockerfile) {
-    $context = New-GamPrivateDir 'gam-image-'
     try {
-        Invoke-GamWithEnv @{ CGO_ENABLED = '0'; GOOS = 'linux'; GOARCH = $Arch } {
-            go build -trimpath -o (Join-Path $context 'gam') ./cmd/gam
+        foreach ($k in $Environment.Keys) {
+            $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+            [Environment]::SetEnvironmentVariable($k, $Environment[$k], 'Process')
         }
-        docker build --platform "linux/$Arch" --build-arg "BASE_IMAGE=$Base" -f (Join-Path $GamRoot $Dockerfile) -t $Tag $context
+        & $Script
     } finally {
-        Remove-GamDir $context
+        Restore-GamEnvironment $saved
     }
 }
 
@@ -130,6 +172,12 @@ function Wait-GamOperation([scriptblock]$Query, [int]$TimeoutSeconds = 60) {
         Start-Sleep -Milliseconds 100
     }
     throw 'operation did not finish'
+}
+
+# New-GamToken returns 32 random bytes as hex, like the shell scripts'
+# openssl rand -hex 32.
+function New-GamToken {
+    return [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 }
 
 function Assert-Gam([bool]$Condition, [string]$Message) {

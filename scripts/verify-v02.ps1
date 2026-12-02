@@ -3,8 +3,11 @@
 # Windows host: the PowerShell 7 equivalent of verify-v02.sh, plus a forced
 # service termination (what Stop-ScheduledTask does) and restart.
 #   pwsh -File scripts/verify-v02.ps1
+[CmdletBinding()]
+param()
 . (Join-Path $PSScriptRoot 'verify-common.ps1')
 
+$savedEnvironment = Save-GamEnvironment @('DOCKER_HOST', 'GAM_DOCKER_HOST', 'GAM_DOCKER_IMAGE', 'GAM_DOCKER_VOLUME_IMAGE', 'GAM_DOCKER_GUEST_IMAGE', 'GAM_SERVER_BINARY')
 $base = if ($env:GAM_DOCKER_IMAGE) { $env:GAM_DOCKER_IMAGE } else { 'node:24-bookworm-slim' }
 $volumeImage = if ($env:GAM_DOCKER_VOLUME_IMAGE) { $env:GAM_DOCKER_VOLUME_IMAGE } else { 'postgres:16-alpine' }
 
@@ -17,19 +20,26 @@ function Start-GamServe([string]$Gam, [string]$Dir, [string[]]$Arguments, [int]$
     $list = (@('serve', '--listen', '127.0.0.1:0') + $Arguments) | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
     $p = Start-Process -FilePath $Gam -ArgumentList $list `
         -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $line = if (Test-Path $out) { Get-Content -LiteralPath $out -TotalCount 1 } else { $null }
-        if ($line) { return @{ Process = $p; Url = $line.Trim() } }
-        if ($p.HasExited) { throw "gam serve exited: $(Get-Content -Raw -LiteralPath $err)" }
-        Start-Sleep -Milliseconds 100
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $line = if (Test-Path $out) { Get-Content -LiteralPath $out -TotalCount 1 } else { $null }
+            if ($p.HasExited) { throw "gam serve exited: $(Get-Content -Raw -LiteralPath $err)" }
+            if ($line) { return @{ Process = $p; Url = $line.Trim() } }
+            Start-Sleep -Milliseconds 100
+        }
+        throw 'gam serve did not report its address'
+    } catch {
+        if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit() }
+        $p.Dispose()
+        throw
     }
-    throw 'gam serve did not report its address'
 }
 
 Push-Location $GamRoot
 $tmp = $null; $tag = $null; $serve = $null
 try {
+    Assert-GamCommand @('powershell.exe')
     $arch = Initialize-GamDocker
     $env:GAM_DOCKER_IMAGE = $base
     $env:GAM_DOCKER_VOLUME_IMAGE = $volumeImage
@@ -37,7 +47,7 @@ try {
     $tmp = New-GamPrivateDir 'gam-verify-v02-'
     $tag = 'gaoge-agent-machine:verify-v02-' + (Split-Path -Leaf $tmp).ToLowerInvariant()
     Write-GamStep "build guest image $tag"
-    Build-GamGuestImage $tag $base $arch 'Dockerfile.guest'
+    Build-GamGuestImage -Tag $tag -Base $base -Arch $arch -Dockerfile 'Dockerfile.guest'
     $env:GAM_DOCKER_GUEST_IMAGE = $tag
     $gam = Join-Path $tmp 'gam.exe'
     go build -trimpath -o $gam ./cmd/gam
@@ -67,7 +77,7 @@ try {
     $workspace = Join-Path $tmp 'workspace'
     New-Item -ItemType Directory -Path $workspace | Out-Null
     $tokenFile = Join-Path $tmp 'token'
-    $token = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
+    $token = New-GamToken
     [IO.File]::WriteAllText($tokenFile, $token)
     $serveArgs = @('--token-file', $tokenFile, '--workspace', $workspace, '--state-dir', (Join-Path $tmp 'state'))
     $headers = @{ Authorization = "Bearer $token" }
@@ -84,6 +94,8 @@ try {
     Assert-Gam ($first -eq 'first') 'operation produced output before termination'
     Stop-Process -Id $serve.Process.Id -Force
     $serve.Process.WaitForExit()
+    $serve.Process.Dispose()
+    $serve = $null
     $serve = Start-GamServe $gam $tmp $serveArgs 2
     $op = "$($serve.Url)/v1/machines/local/operations/forced-restart"
     $running = Invoke-RestMethod -Uri $op -Headers $headers
@@ -97,8 +109,14 @@ try {
     Assert-Gam ((Get-Content -Raw (Join-Path $workspace 'count')) -eq 'x') 'side effect ran exactly once'
     Write-Host "`nv0.2 service acceptance PASS"
 } finally {
-    if ($serve -and -not $serve.Process.HasExited) { Stop-Process -Id $serve.Process.Id -Force }
+    if ($serve) {
+        try {
+            if (-not $serve.Process.HasExited) { $serve.Process.Kill($true); $serve.Process.WaitForExit() }
+        } catch { Write-Warning 'could not stop the acceptance service' }
+        finally { $serve.Process.Dispose() }
+    }
     Remove-GamImage $tag
     Pop-Location
     Remove-GamDir $tmp
+    Restore-GamEnvironment $savedEnvironment
 }

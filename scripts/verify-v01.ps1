@@ -3,13 +3,17 @@
 # of verify-v01.sh. Uses only uniquely named disposable resources and Docker
 # Desktop's Linux engine. Run from any directory:
 #   pwsh -File scripts/verify-v01.ps1
+[CmdletBinding()]
+param()
 . (Join-Path $PSScriptRoot 'verify-common.ps1')
 
+$savedEnvironment = Save-GamEnvironment @('DOCKER_HOST', 'GAM_DOCKER_HOST', 'GAM_DOCKER_IMAGE', 'GAM_DOCKER_VOLUME_IMAGE', 'GAM_DOCKER_GUEST_IMAGE')
 $base = if ($env:GAM_DOCKER_IMAGE) { $env:GAM_DOCKER_IMAGE } else { 'node:24-bookworm-slim' }
 $volumeImage = if ($env:GAM_DOCKER_VOLUME_IMAGE) { $env:GAM_DOCKER_VOLUME_IMAGE } else { 'postgres:16-alpine' }
 Push-Location $GamRoot
 $tmp = $null; $tag = $null; $gam = $null; $mid = $null; $ws = $null
 try {
+    Assert-GamCommand @('powershell.exe')
     $arch = Initialize-GamDocker
     $env:GAM_DOCKER_IMAGE = $base
     $env:GAM_DOCKER_VOLUME_IMAGE = $volumeImage
@@ -17,7 +21,7 @@ try {
     $tmp = New-GamPrivateDir 'gam-verify-v01-'
     $tag = 'gaoge-agent-machine:verify-' + (Split-Path -Leaf $tmp).ToLowerInvariant()
     Write-GamStep "build guest image $tag"
-    Build-GamGuestImage $tag $base $arch 'Dockerfile.guest'
+    Build-GamGuestImage -Tag $tag -Base $base -Arch $arch -Dockerfile 'Dockerfile.guest'
     $env:GAM_DOCKER_GUEST_IMAGE = $tag
     $race = Test-GamRace
     Write-GamStep 'go vet'
@@ -92,8 +96,7 @@ try {
     $info = & $gam container create --image $tag --workspace $ws | ConvertFrom-Json
     $mid = $info.id
     & $gam container start --id $mid
-    # Pipe raw bytes: a string pipeline would append a newline.
-    [Text.Encoding]::UTF8.GetBytes('persistent') | & $gam container write --id $mid result
+    Invoke-GamNativeWithInput $gam @('container', 'write', '--id', $mid, 'result') ([Text.Encoding]::UTF8.GetBytes('persistent'))
     function container_op([string]$Action, [string[]]$Rest) {
         & $gam container "op-$Action" --id $mid --operation-id cli @Rest
     }
@@ -116,6 +119,11 @@ try {
     Write-Host "`nv0.1 local acceptance PASS"
 } finally {
     if ($gam -and (Test-Path $gam)) {
+        if (Test-Path -LiteralPath (Join-Path $tmp 'state')) {
+            foreach ($operation in @('cli', 'reconnect', 'cancel')) {
+                try { local_op cancel $operation *> $null } catch { }
+            }
+        }
         if ($mid) {
             try { & $gam container stop --id $mid *> $null } catch { }
             try { & $gam container rm --id $mid *> $null } catch { }
@@ -125,4 +133,5 @@ try {
     Remove-GamImage $tag
     Pop-Location
     Remove-GamDir $tmp
+    Restore-GamEnvironment $savedEnvironment
 }

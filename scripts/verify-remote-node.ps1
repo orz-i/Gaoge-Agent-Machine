@@ -5,8 +5,11 @@
 # Docker Desktop container. It requires a preloaded image and no other
 # device; it is not two-device acceptance (see docs/REMOTE_ACCEPTANCE.md).
 #   pwsh -File scripts/verify-remote-node.ps1
+[CmdletBinding()]
+param()
 . (Join-Path $PSScriptRoot 'verify-common.ps1')
 
+$savedEnvironment = Save-GamEnvironment @('DOCKER_HOST', 'GAM_DOCKER_HOST', 'GAM_REMOTE_DOCKER_IMAGE', 'GAM_REMOTE_LINUX_BINARY')
 Push-Location $GamRoot
 $tmp = $null
 try {
@@ -24,4 +27,5 @@ try {
 } finally {
     Pop-Location
     Remove-GamDir $tmp
+    Restore-GamEnvironment $savedEnvironment
 }
