@@ -6,3 +6,8 @@ export * from './opfs.js';
 export * from './workspace.js';
 export * from './operations.js';
 export * from './bundle-cache.js';
+export * from './wasi/vfs.js';
+export * from './wasi/wasi-p1.js';
+export * from './wasi/quickjs-runner.js';
+export * from './wasi/pyodide-runner.js';
+export * from './machine.js';
