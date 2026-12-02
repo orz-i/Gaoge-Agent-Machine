@@ -32,8 +32,8 @@ func localPath(name string) (string, error) {
 	return filepath.Clean(name), nil
 }
 
-func (m *Local) List(name string) ([]Entry, error) {
-	name, err := localPath(name)
+func (m *Local) List(name string) (out []Entry, err error) {
+	name, err = localPath(name)
 	if err != nil {
 		return nil, err
 	}
@@ -46,12 +46,12 @@ func (m *Local) List(name string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { err = errors.Join(err, f.Close()) }()
 	entries, err := f.ReadDir(-1)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Entry, 0, len(entries))
+	out = make([]Entry, 0, len(entries))
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
@@ -101,8 +101,8 @@ func (r machineReader) Read(p []byte) (int, error) {
 
 // Download copies a regular workspace file to the caller's writer. Close
 // stops new reads but cannot interrupt an arbitrary caller's blocked Write.
-func (m *Local) Download(name string, dst io.Writer) (int64, error) {
-	name, err := localPath(name)
+func (m *Local) Download(name string, dst io.Writer) (n int64, err error) {
+	name, err = localPath(name)
 	if err != nil {
 		return 0, err
 	}
@@ -110,7 +110,7 @@ func (m *Local) Download(name string, dst io.Writer) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer root.Close()
+	defer func() { err = errors.Join(err, root.Close()) }()
 	info, err := root.Stat(name)
 	if err != nil {
 		return 0, err
@@ -122,7 +122,7 @@ func (m *Local) Download(name string, dst io.Writer) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+	defer func() { err = errors.Join(err, f.Close()) }()
 	if info, err := f.Stat(); err != nil {
 		return 0, err
 	} else if !info.Mode().IsRegular() {
@@ -134,8 +134,8 @@ func (m *Local) Download(name string, dst io.Writer) (int64, error) {
 // Upload atomically replaces a workspace file after a bounded streaming write.
 // The parent directory must already exist. Failed uploads leave the old file
 // untouched. New files are private to the executing OS user.
-func (m *Local) Upload(name string, src io.Reader) (int64, error) {
-	name, err := localPath(name)
+func (m *Local) Upload(name string, src io.Reader) (n int64, err error) {
+	name, err = localPath(name)
 	if err != nil {
 		return 0, err
 	}
@@ -146,7 +146,7 @@ func (m *Local) Upload(name string, src io.Reader) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer root.Close()
+	defer func() { err = errors.Join(err, root.Close()) }()
 	var token [16]byte
 	rand.Read(token[:])
 	tmp := filepath.Join(filepath.Dir(name), ".gam-upload-"+hex.EncodeToString(token[:]))
@@ -154,17 +154,20 @@ func (m *Local) Upload(name string, src io.Reader) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer root.Remove(tmp)
-	n, copyErr := io.Copy(f, io.LimitReader(machineReader{m: m, r: src}, MaxUploadBytes+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		return n, copyErr
-	}
+	defer func() {
+		if cleanupErr := root.Remove(tmp); !errors.Is(cleanupErr, os.ErrNotExist) {
+			err = errors.Join(err, cleanupErr)
+		}
+	}()
+	n, err = io.Copy(f, io.LimitReader(machineReader{m: m, r: src}, MaxUploadBytes+1))
 	if n > MaxUploadBytes {
-		return n, ErrUploadLimit
+		err = errors.Join(err, ErrUploadLimit)
 	}
-	if closeErr != nil {
-		return n, closeErr
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return n, err
 	}
 	// The final publication is serialized with Close, so a blocked upload
 	// cannot publish a new file after the machine has closed.

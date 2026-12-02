@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -12,7 +13,7 @@ import (
 //
 // fileIdentity returns an opaque identity ("volume:index") of the file at
 // path; info is the os.Stat result for path. It changes if path is replaced.
-func fileIdentity(path string, info os.FileInfo) (string, error) {
+func fileIdentity(path string, info os.FileInfo) (identity string, err error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return "", err
@@ -24,7 +25,7 @@ func fileIdentity(path string, info os.FileInfo) (string, error) {
 	if err != nil {
 		return "", &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	defer windows.CloseHandle(h)
+	defer func() { err = errors.Join(err, windows.CloseHandle(h)) }()
 	var d windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(h, &d); err != nil {
 		return "", &os.PathError{Op: "file identity", Path: path, Err: err}

@@ -3,6 +3,7 @@ package machine
 import (
 	"bufio"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +44,7 @@ func TestWindowsLockContention(t *testing.T) {
 		if f == nil {
 			t.FailNow()
 		}
-		f.Close()
+		closeOwnedTestResource(t, f)
 	case <-time.After(5 * time.Second):
 		t.Fatal("blocking lock not acquired after release")
 	}
@@ -51,7 +52,7 @@ func TestWindowsLockContention(t *testing.T) {
 	if err != nil {
 		t.Fatalf("released lock: %v", err)
 	}
-	f.Close()
+	closeOwnedTestResource(t, f)
 }
 
 // The lock handle must not leak into child processes (close-on-exec), and
@@ -62,7 +63,7 @@ func TestWindowsLockHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer closeOwnedTestResource(t, f)
 	var flags uint32
 	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetHandleInformation")
 	if r, _, e := proc.Call(f.Fd(), uintptr(unsafe.Pointer(&flags))); r == 0 {
@@ -87,9 +88,13 @@ func TestWindowsLockHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	os.Stdout.WriteString("locked\n")
-	bufio.NewReader(os.Stdin).ReadString('\n')
+	defer closeOwnedTestResource(t, f)
+	if _, err = os.Stdout.WriteString("locked\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = bufio.NewReader(os.Stdin).ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
 }
 
 func TestWindowsLockAcrossProcesses(t *testing.T) {
@@ -107,14 +112,14 @@ func TestWindowsLockAcrossProcesses(t *testing.T) {
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer cmd.Process.Kill()
+	defer stopOperationTestProcess(t, cmd)
 	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "locked\n" {
 		t.Fatalf("helper: %q %v", line, err)
 	}
 	if _, err = tryLockFile(file); !errors.Is(err, errLockHeld) {
 		t.Fatalf("lock held by another process: got %v, want errLockHeld", err)
 	}
-	stdin.Close()
+	closeOwnedTestResource(t, stdin)
 	if err = cmd.Wait(); err != nil {
 		t.Fatalf("helper: %v", err)
 	}
@@ -122,5 +127,5 @@ func TestWindowsLockAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lock after helper exit: %v", err)
 	}
-	f.Close()
+	closeOwnedTestResource(t, f)
 }

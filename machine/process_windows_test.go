@@ -25,7 +25,7 @@ func TestWindowsProcessResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	if err = m.MkdirAll("sub"); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestWindowsProcessExitCodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	// The last code equals jobTerminatedExitCode: exiting with it without a
 	// GAM cancellation is still a normal result.
 	for _, code := range []int{0, 1, 7, 255, 1000, jobTerminatedExitCode} {
@@ -76,7 +76,7 @@ func TestWindowsProcessLargeOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	var stdout, stderr bytes.Buffer
 	script := "[Console]::Out.Write('o' * 4MB); [Console]::Error.Write('e' * 2MB); [Console]::Out.Write('end')"
 	result, err := m.Run(context.Background(), Command{Args: powershell(script)}, Streams{Stdout: &stdout, Stderr: &stderr})
@@ -96,7 +96,7 @@ func TestWindowsProcessTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -113,7 +113,7 @@ func TestWindowsCancelKillsGrandchild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	script := "$p = Start-Process -PassThru -NoNewWindow -FilePath ping.exe -ArgumentList '-n','60','127.0.0.1'; " +
@@ -134,7 +134,7 @@ func TestWindowsCancelKillsGrandchild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open grandchild %d: %v", pid, err)
 	}
-	defer windows.CloseHandle(grandchild)
+	defer closeOperationTestHandle(t, grandchild)
 	start := time.Now()
 	cancel()
 	var got outcome
@@ -193,7 +193,7 @@ func TestWindowsCloseCancelsRunningProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {

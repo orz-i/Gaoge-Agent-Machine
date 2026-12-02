@@ -72,8 +72,11 @@ func TestOperationWorkerTokenDoesNotBreakDedupe(t *testing.T) {
 			// or a stored reservation token before checking Query and Submit.
 			var saved map[string]json.RawMessage
 			data, err := os.ReadFile(filepath.Join(dir, "request.json"))
-			if err != nil || json.Unmarshal(data, &saved) != nil {
+			if err != nil {
 				t.Fatalf("read fixture: %v", err)
+			}
+			if err = json.Unmarshal(data, &saved); err != nil {
+				t.Fatalf("decode fixture: %v", err)
 			}
 			_, hasToken := saved["worker_token"]
 			if hasToken != (test.token != "") {

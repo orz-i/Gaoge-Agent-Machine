@@ -35,8 +35,7 @@ func lockFileEx(file string, flags uint32) (*os.File, error) {
 		return nil, err
 	}
 	if err = windows.LockFileEx(h, flags, 0, ^uint32(0), ^uint32(0), new(windows.Overlapped)); err != nil {
-		windows.CloseHandle(h)
-		return nil, &os.PathError{Op: "lock", Path: file, Err: err}
+		return nil, &os.PathError{Op: "lock", Path: file, Err: errors.Join(err, windows.CloseHandle(h))}
 	}
 	return os.NewFile(uintptr(h), file), nil
 }

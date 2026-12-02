@@ -9,9 +9,9 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
@@ -121,33 +121,13 @@ func readWorkerRecord(dir, workerToken string) (operationRecord, error) {
 	return rec, nil
 }
 
-// operationWorkerReady reports whether this reservation's worker has
-// validated its token and advanced the durable receipt. A held lock byte by
-// itself is not an acknowledgement: a delayed worker for a removed
-// reservation can still hold that byte while a new reservation is starting.
-func operationWorkerReady(dir, id, workerToken string) bool {
-	rec, err := readWorkerRecord(dir, workerToken)
-	if err != nil {
-		return false
-	}
-	var r OperationReceipt
-	if err = readJSON(filepath.Join(dir, "receipt.json"), &r); err != nil {
-		return false
-	}
-	if r.ID != id || r.MachineID != rec.MachineID || r.Generation != rec.Generation ||
-		(r.State != OperationRunning && !r.Terminal()) {
-		return false
-	}
-	current, err := readWorkerRecord(dir, workerToken)
-	return err == nil && sameOperationRecord(rec, current)
-}
-
 func sameOperationRecord(a, b operationRecord) bool {
 	// The token identifies one published reservation, not the caller's request.
-	a.WorkerToken, b.WorkerToken = "", ""
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return bytes.Equal(x, y)
+	return a.Workspace == b.Workspace && a.WorkspaceID == b.WorkspaceID &&
+		a.MachineID == b.MachineID && a.Generation == b.Generation &&
+		a.Request.Command.Dir == b.Request.Command.Dir &&
+		slices.Equal(a.Request.Command.Args, b.Request.Command.Args) &&
+		bytes.Equal(a.Request.Input, b.Request.Input)
 }
 
 func workspaceIdentity(dir string) (string, error) {
@@ -185,56 +165,8 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.StateDir == "" {
-		return nil, errors.New("operation state directory required")
-	}
-	// Resolve the existing ancestor before creating anything; refuse state
-	// nested in the workspace even if a parent is a symlink.
-	root, err := filepath.Abs(cfg.StateDir)
+	root, err := prepareOperationStateDir(workspace, cfg.StateDir)
 	if err != nil {
-		return nil, err
-	}
-	parent := root
-	var missing []string
-	for {
-		resolved, e := filepath.EvalSymlinks(parent)
-		if e == nil {
-			root = resolved
-			for i := len(missing) - 1; i >= 0; i-- {
-				root = filepath.Join(root, missing[i])
-			}
-			break
-		}
-		if !errors.Is(e, os.ErrNotExist) {
-			return nil, e
-		}
-		next := filepath.Dir(parent)
-		if next == parent {
-			return nil, e
-		}
-		missing = append(missing, filepath.Base(parent))
-		parent = next
-	}
-	rel, err := filepath.Rel(workspace, root)
-	if err != nil {
-		return nil, err
-	}
-	if filepath.IsLocal(rel) {
-		return nil, errors.New("operation state must be outside the workspace")
-	}
-	if err = platform.MkdirAllPrivate(root); err != nil {
-		return nil, err
-	}
-	// Persist the state directory and each newly created ancestor before
-	// any reservation can be published beneath it.
-	for p, i := root, 0; i <= max(1, len(missing)); p, i = filepath.Dir(p), i+1 {
-		if err = syncDir(p); err != nil {
-			return nil, err
-		}
-	}
-	if err = platform.CheckPrivateDir(root); errors.Is(err, platform.ErrNotPrivate) {
-		return nil, errors.New("operation state directory must be private (" + platform.NotPrivateReason(err, "0700") + ")")
-	} else if err != nil {
 		return nil, err
 	}
 	mid, gen := cfg.MachineID, cfg.Generation
@@ -244,6 +176,71 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 		return nil, errors.New("machine generation required")
 	}
 	return &Operations{root: root, workspace: workspace, worker: cfg.WorkerPath, machineID: mid, generation: gen, workspaceID: wsID}, nil
+}
+
+// resolveOperationStateDir resolves existing ancestors without creating state
+// beneath a workspace symlink. missing counts the directories still to create.
+func resolveOperationStateDir(stateDir string) (root string, missing int, err error) {
+	if stateDir == "" {
+		return "", 0, errors.New("operation state directory required")
+	}
+	// Resolve the existing ancestor before creating anything; refuse state
+	// nested in the workspace even if a parent is a symlink.
+	root, err = filepath.Abs(stateDir)
+	if err != nil {
+		return "", 0, err
+	}
+	parent := root
+	var components []string
+	for {
+		resolved, e := filepath.EvalSymlinks(parent)
+		if e == nil {
+			root = resolved
+			for i := len(components) - 1; i >= 0; i-- {
+				root = filepath.Join(root, components[i])
+			}
+			return root, len(components), nil
+		}
+		if !errors.Is(e, os.ErrNotExist) {
+			return "", 0, e
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return "", 0, e
+		}
+		components = append(components, filepath.Base(parent))
+		parent = next
+	}
+}
+
+func prepareOperationStateDir(workspace, stateDir string) (string, error) {
+	root, missing, err := resolveOperationStateDir(stateDir)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(workspace, root)
+	if err != nil {
+		return "", err
+	}
+	if filepath.IsLocal(rel) {
+		return "", errors.New("operation state must be outside the workspace")
+	}
+	if err = platform.MkdirAllPrivate(root); err != nil {
+		return "", err
+	}
+	// Persist the state directory and each newly created ancestor before
+	// any reservation can be published beneath it.
+	for p, i := root, 0; i <= max(1, missing); p, i = filepath.Dir(p), i+1 {
+		if err = syncDir(p); err != nil {
+			return "", err
+		}
+	}
+	if err = platform.CheckPrivateDir(root); errors.Is(err, platform.ErrNotPrivate) {
+		return "", errors.New("operation state directory must be private (" + platform.NotPrivateReason(err, "0700") + ")")
+	} else if err != nil {
+		return "", err
+	}
+	return root, nil
 }
 
 // validOperationID reports whether id is an operation ID that names its own
@@ -262,12 +259,16 @@ func (s *Operations) dir(id string) (string, error) {
 	return filepath.Join(s.root, operationDirName(id)), nil
 }
 
-func writeJSON(file string, value any) error {
+func writeJSON(file string, value any) (err error) {
 	f, err := os.CreateTemp(filepath.Dir(file), ".gam-record-")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() {
+		if cleanupErr := os.Remove(f.Name()); !errors.Is(cleanupErr, os.ErrNotExist) {
+			err = errors.Join(err, cleanupErr)
+		}
+	}()
 	err = json.NewEncoder(f).Encode(value)
 	if err == nil {
 		err = f.Sync()
@@ -329,115 +330,7 @@ func unknownReceipt(id string, r OperationReceipt, err error) OperationReceipt {
 	return r
 }
 
-// Submit reserves the ID before dispatch. Repeated identical submissions
-// return the existing receipt, even after process exit. A reservation whose
-// worker outcome is unknown is never launched again.
-func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest) (OperationReceipt, error) {
-	dir, err := s.dir(id)
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	req, err = normalizeOperation(req)
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	if err = ctx.Err(); err != nil {
-		return OperationReceipt{}, err
-	}
-	// Serialize reservations across clients, but never hold this lock while
-	// the workload runs.
-	global, err := lockFile(filepath.Join(s.root, ".submit.lock"))
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	defer global.Close()
-	record := operationRecord{Request: req, Workspace: s.workspace, WorkspaceID: s.workspaceID, MachineID: s.machineID, Generation: s.generation}
-	if _, err = os.Stat(dir); err == nil {
-		old, e := s.record(dir)
-		if e != nil {
-			if errors.Is(e, ErrOperationConflict) {
-				return OperationReceipt{}, e
-			}
-			return unknownReceipt(id, OperationReceipt{}, e), ErrOperationUnknown
-		}
-		if !sameOperationRecord(old, record) {
-			return OperationReceipt{}, ErrOperationConflict
-		}
-		return s.Query(id)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return OperationReceipt{}, err
-	}
-	if !filepath.IsAbs(s.worker) {
-		return OperationReceipt{}, errors.New("absolute GAM worker path required")
-	}
-	if err = operationWorkerSupported(); err != nil {
-		return OperationReceipt{}, err
-	}
-	if err = ctx.Err(); err != nil {
-		return OperationReceipt{}, err
-	}
-	workerToken, err := newOperationWorkerToken()
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	record.WorkerToken = workerToken
-	// Stage the complete reservation privately. A failed pre-dispatch
-	// write cannot publish an incomplete public operation ID.
-	stage, err := os.MkdirTemp(s.root, ".reservation-")
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	defer os.RemoveAll(stage)
-	receipt := OperationReceipt{ID: id, MachineID: s.machineID, Generation: s.generation, State: OperationAccepted, AcceptedAt: time.Now().UTC()}
-	unknown := func(e error) (OperationReceipt, error) {
-		return unknownReceipt(id, receipt, e), errors.Join(ErrOperationUnknown, e)
-	}
-	// The worker lock is held before the reservation is published, so a
-	// published reservation is never observed without a live lock. On Unix
-	// the lock is inside the staged directory; Windows cannot rename a
-	// directory holding an open file, so there it is a sibling of the
-	// operation directory (see operation_worker_windows.go).
-	workerLock, err := lockReservation(stagedWorkerLockFile(s.root, stage, id))
-	if err != nil {
-		return OperationReceipt{}, err
-	}
-	defer workerLock.Close() // the worker holds the lock after handoff
-	if err = writeJSON(filepath.Join(stage, "request.json"), record); err != nil {
-		return OperationReceipt{}, err
-	}
-	if err = writeJSON(filepath.Join(stage, "receipt.json"), receipt); err != nil {
-		return OperationReceipt{}, err
-	}
-	if err = ctx.Err(); err != nil {
-		return OperationReceipt{}, err
-	}
-	if err = os.Rename(stage, dir); err != nil {
-		return OperationReceipt{}, err
-	}
-	if err = syncDir(s.root); err != nil {
-		// No worker has been started. Remove only our own newly published
-		// reservation; if cleanup is uncertain, preserve unknown semantics.
-		if cleanup := errors.Join(os.RemoveAll(dir), syncDir(s.root)); cleanup != nil {
-			return unknown(errors.Join(err, cleanup))
-		}
-		return OperationReceipt{}, err
-	}
-	cmd := exec.Command(s.worker, "operation-worker", "--state-dir", s.root, "--id", id)
-	cmd.Env = append(cmd.Environ(), OperationWorkerTokenEnv+"="+workerToken)
-	if err = startOperationWorker(cmd, workerLock, dir, id, workerToken); err != nil {
-		receipt.State = OperationFailed
-		receipt.Error = err.Error()
-		receipt.FinishedAt = time.Now().UTC()
-		if e := writeJSON(filepath.Join(dir, "receipt.json"), receipt); e != nil {
-			return unknown(errors.Join(err, e))
-		}
-		return receipt, nil
-	}
-	go func() { _ = cmd.Wait() }()
-	return receipt, nil
-}
-
-func (s *Operations) Query(id string) (OperationReceipt, error) {
+func (s *Operations) Query(id string) (receipt OperationReceipt, err error) {
 	dir, err := s.dir(id)
 	if err != nil {
 		return OperationReceipt{}, err
@@ -466,7 +359,7 @@ func (s *Operations) Query(id string) (OperationReceipt, error) {
 	if err != nil {
 		return unknownReceipt(id, r, err), nil
 	}
-	defer lock.Close()
+	defer func() { err = errors.Join(err, lock.Close()) }()
 	// The worker can finish and release its lock between the first read
 	// and the lock acquisition. Re-read before declaring a lost outcome.
 	if err = readJSON(file, &r); err != nil {
@@ -530,17 +423,21 @@ func (s *Operations) ReadOutput(id, stream string, offset int64, limit int) (Out
 	if err != nil {
 		return OutputChunk{}, err
 	}
-	f, err := os.Open(filepath.Join(dir, stream))
+	return readOperationOutput(filepath.Join(dir, stream), offset, limit, r.Terminal())
+}
+
+func readOperationOutput(file string, offset int64, limit int, terminal bool) (chunk OutputChunk, err error) {
+	f, err := os.Open(file)
 	if errors.Is(err, os.ErrNotExist) {
 		if offset != 0 {
 			return OutputChunk{}, errors.New("offset beyond output")
 		}
-		return OutputChunk{Complete: r.Terminal()}, nil
+		return OutputChunk{Complete: terminal}, nil
 	}
 	if err != nil {
 		return OutputChunk{}, err
 	}
-	defer f.Close()
+	defer func() { err = errors.Join(err, f.Close()) }()
 	info, err := f.Stat()
 	if err != nil {
 		return OutputChunk{}, err
@@ -554,7 +451,7 @@ func (s *Operations) ReadOutput(id, stream string, offset int64, limit int) (Out
 		return OutputChunk{}, err
 	}
 	next := offset + int64(n)
-	return OutputChunk{Data: buf[:n], NextOffset: next, Complete: r.Terminal() && next >= info.Size()}, nil
+	return OutputChunk{Data: buf[:n], NextOffset: next, Complete: terminal && next >= info.Size()}, nil
 }
 
 type limitedOperationWriter struct {
@@ -588,145 +485,4 @@ func (w *limitedOperationWriter) Write(p []byte) (int, error) {
 // outcome, rather than a new execution entitlement.
 func RunOperationWorker(root, id string, lock *os.File) error {
 	return runOperationWorker(root, id, lock, nil)
-}
-
-// runOperationWorker keeps the post-token-check seam private so Windows tests
-// can pause a real worker immediately before lock adoption.
-func runOperationWorker(root, id string, lock *os.File, beforeAdopt func() error) error {
-	if lock == nil {
-		return errors.New("worker lock descriptor required")
-	}
-	defer lock.Close()
-	workerToken, ok := os.LookupEnv(OperationWorkerTokenEnv)
-	_ = os.Unsetenv(OperationWorkerTokenEnv)
-	if !ok || workerToken == "" {
-		return errors.New("operation worker reservation token not provided")
-	}
-	if !validOperationID(id) {
-		return ErrInvalidOperationID
-	}
-	dir := filepath.Join(root, operationDirName(id))
-	got, err := lock.Stat()
-	if err != nil {
-		return err
-	}
-	want, err := os.Stat(workerLockFile(root, id))
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(got, want) {
-		return errors.New("invalid worker lock")
-	}
-	// Check before taking the shared per-ID worker byte so a worker delayed
-	// past its handoff cannot temporarily impersonate a later reservation.
-	if _, err = readWorkerRecord(dir, workerToken); err != nil {
-		return err
-	}
-	if beforeAdopt != nil {
-		if err = beforeAdopt(); err != nil {
-			return err
-		}
-	}
-	if err = adoptWorkerLock(lock); err != nil {
-		return err
-	}
-	var rec operationRecord
-	var r OperationReceipt
-	// The directory may have been replaced while this worker waited for the
-	// shared lock. Revalidate after acquiring it before touching the receipt or
-	// running any command.
-	if rec, err = readWorkerRecord(dir, workerToken); err != nil {
-		return err
-	}
-	receiptFile := filepath.Join(dir, "receipt.json")
-	if err = readJSON(receiptFile, &r); err != nil {
-		return err
-	}
-	if r.State != OperationAccepted || r.ID != id || r.MachineID != rec.MachineID || r.Generation != rec.Generation {
-		return errors.New("operation is not an accepted worker reservation")
-	}
-	finish := func(state OperationState, e error) error {
-		r.State = state
-		r.FinishedAt = time.Now().UTC()
-		if e != nil {
-			r.Error = e.Error()
-		}
-		return writeJSON(receiptFile, r)
-	}
-	cancelled := func() bool {
-		_, e := os.Stat(filepath.Join(dir, "cancel"))
-		return e == nil
-	}
-	if cancelled() {
-		return finish(OperationCancelled, nil)
-	}
-	wsID, err := workspaceIdentity(rec.Workspace)
-	if err != nil || wsID != rec.WorkspaceID {
-		return finish(OperationFailed, errors.Join(errors.New("workspace changed before dispatch"), err))
-	}
-	m, err := OpenLocal(rec.Workspace)
-	if err != nil {
-		return finish(OperationFailed, err)
-	}
-	defer m.Close()
-	stdout, err := os.OpenFile(filepath.Join(dir, "stdout"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return finish(OperationFailed, err)
-	}
-	defer stdout.Close()
-	stderr, err := os.OpenFile(filepath.Join(dir, "stderr"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return finish(OperationFailed, err)
-	}
-	defer stderr.Close()
-	out := &limitedOperationWriter{w: stdout, left: MaxOperationOutput}
-	errOut := &limitedOperationWriter{w: stderr, left: MaxOperationOutput}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		tick := time.NewTicker(50 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			if cancelled() {
-				cancel()
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	if cancelled() {
-		cancel()
-	}
-	r.State = OperationRunning
-	if err = writeJSON(receiptFile, r); err != nil {
-		cancel()
-		<-watchDone
-		return err
-	}
-	result, runErr := m.Run(ctx, rec.Request.Command, Streams{Stdin: bytes.NewReader(rec.Request.Input), Stdout: out, Stderr: errOut})
-	cancel()
-	<-watchDone
-	r.StdoutTruncated = out.truncated
-	r.StderrTruncated = errOut.truncated
-	if !result.StartedAt.IsZero() {
-		r.StartedAt = result.StartedAt
-		code := result.ExitCode
-		r.ExitCode = &code
-		r.Signal = result.Signal
-	}
-	logErr := errors.Join(stdout.Sync(), stderr.Sync())
-	runErr = errors.Join(runErr, logErr)
-	if result.Cancelled || (result.StartedAt.IsZero() && errors.Is(runErr, context.Canceled)) {
-		return finish(OperationCancelled, logErr)
-	}
-	if runErr != nil || result.ExitCode != 0 {
-		return finish(OperationFailed, runErr)
-	}
-	return finish(OperationSucceeded, nil)
 }

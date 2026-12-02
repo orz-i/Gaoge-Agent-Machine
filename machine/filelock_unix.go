@@ -31,8 +31,7 @@ func flockFile(file string, flags int) (*os.File, error) {
 		return nil, err
 	}
 	if err = unix.Flock(int(f.Fd()), flags); err != nil {
-		f.Close()
-		return nil, err
+		return nil, errors.Join(err, f.Close())
 	}
 	return f, nil
 }

@@ -18,7 +18,7 @@ func TestLocalProcessResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	if err = m.MkdirAll("sub"); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestProcessCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -67,7 +67,7 @@ func TestCloseCancelsRunningProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {

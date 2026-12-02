@@ -35,11 +35,11 @@ func TestLocalBinding(t *testing.T) {
 
 func TestLocalRequiresExistingWorkspace(t *testing.T) {
 	if m, err := OpenLocal(""); err == nil {
-		m.Close()
+		closeOwnedTestResource(t, m)
 		t.Fatal("empty workspace accepted")
 	}
 	if m, err := OpenLocal(filepath.Join(t.TempDir(), "missing")); err == nil {
-		m.Close()
+		closeOwnedTestResource(t, m)
 		t.Fatal("nonexistent workspace accepted")
 	}
 }

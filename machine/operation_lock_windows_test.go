@@ -17,7 +17,7 @@ func TestWindowsSubmitRefusesLockOfRunningWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := os.NewFile(uintptr(h), file)
-	defer old.Close()
+	defer closeOwnedTestResource(t, old)
 	if err = lockByte(h, workerLockByte, true); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestWindowsSubmitRefusesLockOfRunningWorker(t *testing.T) {
 	// The refused probe left the old worker's byte held and took nothing.
 	if f, err := tryLockFile(file); !errors.Is(err, errLockHeld) {
 		if f != nil {
-			f.Close()
+			closeOwnedTestResource(t, f)
 		}
 		t.Fatalf("old worker byte: %v", err)
 	}

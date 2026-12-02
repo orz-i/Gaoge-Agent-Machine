@@ -122,7 +122,7 @@ func lockReservation(file string) (*os.File, error) {
 		}
 	}
 	if err != nil {
-		windows.CloseHandle(h)
+		err = errors.Join(err, windows.CloseHandle(h))
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			err = errors.Join(errLockHeld, err)
 		}
@@ -143,6 +143,28 @@ func unlockByte(h windows.Handle, offset uint32) error {
 	return windows.UnlockFileEx(h, 0, 1, 0, &windows.Overlapped{Offset: offset})
 }
 
+// operationWorkerReady reports whether this reservation's worker has
+// validated its token and advanced the durable receipt. A held lock byte by
+// itself is not an acknowledgement: a delayed worker for a removed
+// reservation can still hold that byte while a new reservation is starting.
+// This acknowledgement is needed only for Windows' two-byte lock handoff.
+func operationWorkerReady(dir, id, workerToken string) bool {
+	rec, err := readWorkerRecord(dir, workerToken)
+	if err != nil {
+		return false
+	}
+	var r OperationReceipt
+	if err = readJSON(filepath.Join(dir, "receipt.json"), &r); err != nil {
+		return false
+	}
+	if r.ID != id || r.MachineID != rec.MachineID || r.Generation != rec.Generation ||
+		(r.State != OperationRunning && !r.Terminal()) {
+		return false
+	}
+	current, err := readWorkerRecord(dir, workerToken)
+	return err == nil && sameOperationRecord(rec, current)
+}
+
 // startOperationWorker starts cmd ("gam operation-worker --state-dir DIR
 // --id ID") detached from the caller: no console (DETACHED_PROCESS), its own
 // process group, and outside the caller's job where the job permits it, so
@@ -150,20 +172,26 @@ func unlockByte(h windows.Handle, offset uint32) error {
 // handles (NUL) and an inheritable duplicate of the lock handle are
 // inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, built by os/exec from
 // AdditionalInheritedHandles); the handle value is passed in
-// OperationWorkerLockEnv. Once the worker has started, it returns nil: the
-// receipt may no longer be rewritten as failed, and a worker that cannot
+// OperationWorkerLockEnv. Errors after start carry errOperationWorkerStarted:
+// the receipt may no longer be rewritten as failed, and a worker that cannot
 // adopt the lock leaves an unknown outcome.
 func startOperationWorker(cmd *exec.Cmd, lock *os.File, dir, id, workerToken string) error {
 	return startOperationWorkerWithTimeout(cmd, lock, dir, id, workerToken, workerHandoffTimeout)
 }
 
-func startOperationWorkerWithTimeout(cmd *exec.Cmd, lock *os.File, dir, id, workerToken string, timeout time.Duration) error {
+func startOperationWorkerWithTimeout(cmd *exec.Cmd, lock *os.File, dir, id, workerToken string, timeout time.Duration) (err error) {
 	self := windows.CurrentProcess()
 	var inherited windows.Handle
 	if err := windows.DuplicateHandle(self, windows.Handle(lock.Fd()), self, &inherited, 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
 		return fmt.Errorf("start operation worker: duplicate lock handle: %w", err)
 	}
-	defer windows.CloseHandle(inherited)
+	started := false
+	defer func() {
+		err = errors.Join(err, windows.CloseHandle(inherited))
+		if started && err != nil {
+			err = errors.Join(errOperationWorkerStarted, err)
+		}
+	}()
 	cmd.Env = append(cmd.Environ(), OperationWorkerLockEnv+"="+strconv.FormatUint(uint64(inherited), 10))
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags:              windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP | jobBreakawayFlag(),
@@ -172,38 +200,39 @@ func startOperationWorkerWithTimeout(cmd *exec.Cmd, lock *os.File, dir, id, work
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	awaitWorkerLock(uint32(cmd.Process.Pid), func() bool {
+	started = true
+	err = awaitWorkerLock(uint32(cmd.Process.Pid), func() bool {
 		return operationWorkerReady(dir, id, workerToken)
 	}, timeout)
 	// Release Submit's byte explicitly: the worker shares this file object,
 	// so closing the handle alone is not guaranteed to release it while
 	// Submit's process lives.
-	_ = unlockByte(windows.Handle(lock.Fd()), submitLockByte)
-	return nil
+	return errors.Join(err, unlockByte(windows.Handle(lock.Fd()), submitLockByte))
 }
 
 // awaitWorkerLock waits until the spawned worker has acknowledged its
 // token-matched reservation, exits or the handoff times out. Checking the
 // receipt (rather than the shared lock byte) prevents a delayed worker for a
 // removed reservation from acknowledging a newer Submit.
-func awaitWorkerLock(pid uint32, ready func() bool, timeout time.Duration) bool {
+func awaitWorkerLock(pid uint32, ready func() bool, timeout time.Duration) (err error) {
 	// exec.Cmd holds its own process handle until Wait, so pid is not reused.
 	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 	if err != nil {
-		return false
+		return err
 	}
-	defer windows.CloseHandle(process)
+	defer func() { err = errors.Join(err, windows.CloseHandle(process)) }()
 	deadline := time.Now().Add(timeout)
 	for {
 		if ready() {
-			return true
+			return nil
 		}
-		if event, _ := windows.WaitForSingleObject(process, 0); event == windows.WAIT_OBJECT_0 {
-			return false
+		event, waitErr := windows.WaitForSingleObject(process, 0)
+		if waitErr != nil || event == windows.WAIT_OBJECT_0 {
+			return waitErr
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return false
+			return nil
 		}
 		wait := 10 * time.Millisecond
 		if remaining < wait {
@@ -213,7 +242,9 @@ func awaitWorkerLock(pid uint32, ready func() bool, timeout time.Duration) bool 
 		if ms == 0 {
 			ms = 1
 		}
-		_, _ = windows.WaitForSingleObject(process, ms)
+		if _, err = windows.WaitForSingleObject(process, ms); err != nil {
+			return err
+		}
 	}
 }
 
@@ -270,7 +301,9 @@ func InheritedWorkerLock() (*os.File, error) {
 	if !ok {
 		return nil, errors.New("operation worker lock handle not provided")
 	}
-	os.Unsetenv(OperationWorkerLockEnv)
+	if err := os.Unsetenv(OperationWorkerLockEnv); err != nil {
+		return nil, err
+	}
 	n, err := strconv.ParseUint(value, 10, 64)
 	if err != nil || n == 0 || windows.Handle(n) == windows.InvalidHandle {
 		return nil, errors.New("invalid operation worker lock handle")
@@ -297,18 +330,29 @@ func replaceFile(oldname, newname string) error {
 
 // readFileShared is os.ReadFile, but opens the file with FILE_SHARE_DELETE
 // so that a concurrent replaceFile is not refused.
-func readFileShared(file string) ([]byte, error) {
+func readFileShared(file string) (data []byte, err error) {
 	p, err := windows.UTF16PtrFromString(file)
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: file, Err: err}
+	var h windows.Handle
+	// Windows can briefly deny opening a name being atomically replaced,
+	// including when the old target becomes delete-pending during lookup.
+	// Bound retries to opening metadata; permanent failures still propagate.
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for {
+		h, err = windows.CreateFile(p, windows.GENERIC_READ,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		if err == nil {
+			break
+		}
+		if (!errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION)) || time.Now().After(deadline) {
+			return nil, &os.PathError{Op: "open", Path: file, Err: err}
+		}
+		time.Sleep(time.Millisecond)
 	}
 	f := os.NewFile(uintptr(h), file)
-	defer f.Close()
+	defer func() { err = errors.Join(err, f.Close()) }()
 	return io.ReadAll(f)
 }

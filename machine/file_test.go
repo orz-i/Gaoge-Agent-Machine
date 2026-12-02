@@ -11,13 +11,20 @@ import (
 	"time"
 )
 
+func closeOwnedTestResource(t *testing.T, closer io.Closer) {
+	t.Helper()
+	if err := closer.Close(); err != nil {
+		t.Errorf("close test resource: %v", err)
+	}
+}
+
 func TestWorkspaceFileOperations(t *testing.T) {
 	dir := t.TempDir()
 	m, err := OpenLocal(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	if err := m.MkdirAll("docs"); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +60,7 @@ func TestWorkspaceFileEscapeAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	for _, path := range []string{"../file", secret, "link/file"} {
 		if _, err := m.Download(path, io.Discard); err == nil {
 			t.Fatalf("read escape %s", path)
@@ -88,7 +95,7 @@ func TestCloseDoesNotWaitForBlockedUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	if _, err = m.Upload("file", strings.NewReader("original")); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +142,7 @@ func TestCloseDoesNotWaitForBlockedDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	if _, err = m.Upload("file", strings.NewReader("data")); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +177,7 @@ func TestUploadPreservesOldFileOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeOwnedTestResource(t, m)
 	if _, err = m.Upload("file", strings.NewReader("original")); err != nil {
 		t.Fatal(err)
 	}

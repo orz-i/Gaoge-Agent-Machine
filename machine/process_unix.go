@@ -5,6 +5,7 @@ package machine
 import (
 	"errors"
 	"os"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -32,10 +33,11 @@ func (p *preparedProcess) killTree() error {
 
 // observeExit records the exit code and terminating signal. Only a SIGKILL
 // after a delivered cancellation counts as Cancelled.
-func (p *preparedProcess) observeExit(state *os.ProcessState, result *ProcessResult) {
+func (*processPlatform) observeExit(state *os.ProcessState, result *ProcessResult, killDelivered *atomic.Bool) error {
 	result.ExitCode = state.ExitCode()
 	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		result.Signal = status.Signal().String()
-		result.Cancelled = p.killDelivered.Load() && status.Signal() == syscall.SIGKILL
+		result.Cancelled = killDelivered.Load() && status.Signal() == syscall.SIGKILL
 	}
+	return nil
 }

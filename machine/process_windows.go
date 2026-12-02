@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -51,8 +53,7 @@ func (p *preparedProcess) startTree() error {
 	p.platform.mu.Lock()
 	if err = p.cmd.Start(); err != nil {
 		p.platform.mu.Unlock()
-		windows.CloseHandle(job)
-		return err
+		return errors.Join(err, windows.CloseHandle(job))
 	}
 	err = assignAndResume(job, uint32(p.cmd.Process.Pid))
 	if err == nil {
@@ -60,13 +61,19 @@ func (p *preparedProcess) startTree() error {
 	}
 	p.platform.mu.Unlock()
 	if err != nil {
-		// The process never ran workload code. Kill and reap it so the exec
-		// stream goroutines finish; Wait must not run under mu because the
-		// context watcher may be blocked in killTree.
-		_ = p.cmd.Process.Kill()
-		_ = p.cmd.Wait()
-		windows.CloseHandle(job)
-		return err
+		// Setup did not complete cleanly. Kill and reap the process so the
+		// exec stream goroutines finish; Wait must not run under mu because
+		// the context watcher may be blocked in killTree.
+		killErr := p.cmd.Process.Kill()
+		if errors.Is(killErr, os.ErrProcessDone) {
+			killErr = nil
+		}
+		waitErr := p.cmd.Wait()
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			waitErr = nil // Reaping our terminated, suspended process normally reports an exit error.
+		}
+		return errors.Join(err, killErr, waitErr, windows.CloseHandle(job))
 	}
 	return nil
 }
@@ -97,18 +104,22 @@ func (p *preparedProcess) killTree() error {
 // descendants still running after the leader exited (KILL_ON_JOB_CLOSE).
 // Windows has no signals, so Signal stays empty. A cancelled process reports
 // ExitCode -1 as on Unix, where a SIGKILLed process has no exit status.
-func (p *preparedProcess) observeExit(state *os.ProcessState, result *ProcessResult) {
-	p.platform.mu.Lock()
-	if p.platform.job != 0 {
-		windows.CloseHandle(p.platform.job)
-		p.platform.job = 0
+func (platform *processPlatform) observeExit(state *os.ProcessState, result *ProcessResult, killDelivered *atomic.Bool) error {
+	platform.mu.Lock()
+	var err error
+	if platform.job != 0 {
+		err = windows.CloseHandle(platform.job)
+		if err == nil {
+			platform.job = 0
+		}
 	}
-	p.platform.mu.Unlock()
+	platform.mu.Unlock()
 	result.ExitCode = state.ExitCode()
-	if p.killDelivered.Load() && uint32(state.ExitCode()) == jobTerminatedExitCode {
+	if killDelivered.Load() && uint32(state.ExitCode()) == jobTerminatedExitCode {
 		result.Cancelled = true
 		result.ExitCode = -1
 	}
+	return err
 }
 
 // newKillOnCloseJob creates an unnamed, non-inheritable job whose processes
@@ -123,19 +134,18 @@ func newKillOnCloseJob() (windows.Handle, error) {
 		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE},
 	}
 	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		windows.CloseHandle(job)
-		return 0, fmt.Errorf("configure job object: %w", err)
+		return 0, fmt.Errorf("configure job object: %w", errors.Join(err, windows.CloseHandle(job)))
 	}
 	return job, nil
 }
 
-func assignAndResume(job windows.Handle, pid uint32) error {
+func assignAndResume(job windows.Handle, pid uint32) (err error) {
 	// exec.Cmd holds its own process handle until Wait, so pid cannot be reused.
 	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
 	if err != nil {
 		return fmt.Errorf("open process: %w", err)
 	}
-	defer windows.CloseHandle(process)
+	defer func() { err = errors.Join(err, windows.CloseHandle(process)) }()
 	if err = windows.AssignProcessToJobObject(job, process); err != nil {
 		return fmt.Errorf("assign process to job object: %w", err)
 	}
@@ -143,12 +153,12 @@ func assignAndResume(job windows.Handle, pid uint32) error {
 }
 
 // resumeProcess resumes every thread of a process created suspended.
-func resumeProcess(pid uint32) error {
+func resumeProcess(pid uint32) (err error) {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
 	if err != nil {
 		return fmt.Errorf("snapshot threads: %w", err)
 	}
-	defer windows.CloseHandle(snapshot)
+	defer func() { err = errors.Join(err, windows.CloseHandle(snapshot)) }()
 	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
 	resumed := 0
 	for err = windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
@@ -160,7 +170,7 @@ func resumeProcess(pid uint32) error {
 			return fmt.Errorf("open thread: %w", openErr)
 		}
 		_, resumeErr := windows.ResumeThread(thread)
-		windows.CloseHandle(thread)
+		resumeErr = errors.Join(resumeErr, windows.CloseHandle(thread))
 		if resumeErr != nil {
 			return fmt.Errorf("resume thread: %w", resumeErr)
 		}

@@ -180,6 +180,12 @@ func checkPrivate(sd *windows.SECURITY_DESCRIPTOR) error {
 	if !ownerAllowed(owner, user, def) {
 		return &NotPrivateError{Reason: "is owned by " + accountName(owner) + ", not the current user"}
 	}
+	return checkPrivateDACL(sd, user)
+}
+
+// checkPrivateDACL checks every allow ACE, including inherited and inherit-only
+// entries, after checkPrivate has verified the owner.
+func checkPrivateDACL(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID) error {
 	dacl, _, err := sd.DACL()
 	if errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) || (err == nil && dacl == nil) {
 		return &NotPrivateError{Reason: "has a NULL DACL that grants everyone access"}

@@ -88,14 +88,14 @@ func (m *Local) prepare(ctx context.Context, req Command) (*preparedProcess, err
 func (p *preparedProcess) wait(start time.Time) (ProcessResult, error) {
 	err := p.cmd.Wait()
 	result := ProcessResult{StartedAt: start, FinishedAt: time.Now().UTC(), ExitCode: -1}
-	if state := p.cmd.ProcessState; state != nil {
-		p.observeExit(state, &result)
-	}
 	var exitErr *exec.ExitError
 	// A nonzero exit or a signal is an observed process result, not a
 	// dispatch/transport error. Other errors retain their own semantics.
 	if errors.As(err, &exitErr) {
 		err = nil
+	}
+	if state := p.cmd.ProcessState; state != nil {
+		err = errors.Join(err, p.platform.observeExit(state, &result, &p.killDelivered))
 	}
 	return result, err
 }

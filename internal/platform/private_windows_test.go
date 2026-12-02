@@ -93,8 +93,8 @@ func checkFile(path string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return CheckPrivateFile(f)
+	err = CheckPrivateFile(f)
+	return errors.Join(err, f.Close())
 }
 
 func wantUsersRejected(t *testing.T, what string, err error) {
@@ -221,7 +221,11 @@ func TestElevatedTokenDefaultOwner(t *testing.T) {
 	if err != nil {
 		t.Skipf("no linked token: %v", err)
 	}
-	defer linked.Close()
+	defer func() {
+		if err := linked.Close(); err != nil {
+			t.Errorf("close linked token: %v", err)
+		}
+	}()
 	if !linked.IsElevated() {
 		t.Skip("linked token is not elevated")
 	}
