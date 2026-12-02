@@ -70,7 +70,7 @@ Linux 独立报告在 `/root/.cache/gam-security-linux-20261202-product`。
 快照完成相应编译或 race 检查；脚本与质量工具段也分别从暂存快照通过门禁及工具测试。
 原始报告保留提交前的 SHA 与 `vcs.modified=true`，后续运行按实际提交重新生成元数据。
 
-## 续接本地补验（2026-12-02，`e9c14ec`）
+## 续接本地补验（旧快照，2026-12-02，`e9c14ec`）
 
 接续时实际状态与交接一致：`main`、工作区干净，HEAD 为
 `e9c14ec4b72ee5f9d4c1cfb42855c06504f3c841`，领先本地 `origin/main` 10 个提交。
@@ -128,23 +128,59 @@ Docker 启动前 `docker version/info` 均因缺少 `dockerDesktopLinuxEngine` �
   `main-verification-summary.json`、资源前后快照和 `capabilities-349284545/` 下两组
   原始 JSON/汇总；独立复核了全部 17 项 exact pass 及资源保留边界。
 
+## macOS 原生补验（2026-12-02，HEAD `418b0fd`）
+
+本节是本轮在原生 macOS 27.2.1 arm64、固定 Go 1.27.4 下的补验记录；上面的
+“续接本地补验”是更早的旧快照，不能用来覆盖本节结果。原始证据保存在
+`.cache/quality/macos-native-20261202T102721Z/`。本轮唯一的产品树改动是
+`integration/remote_acceptance_test.go` 中针对 macOS/Go HTTP/2 mTLS 拒绝包装错误的
+窄范围测试兼容调整，未修改产品代码。
+
+| 检查 | macOS 原生结果 |
+| --- | --- |
+| race 快测 | 退出 **0**；706 pass 事件、0 fail、17 skip。能力入口的 skip 另由下方专项验收处理。 |
+| 产品覆盖率 | **1693/3313（51.1%）**；同 Mac、同架构、同 Go 1.27.4 重测原始基准 **895/3141（28.5%）**；精确比例比较通过。 |
+| 严格 lint | 退出 **0**，0 issues；测试修改后复跑仍通过。 |
+| 服务 acceptance | 三个指定入口 exact pass，0 fail、0 skip；修改后再次通过。 |
+| 安全 | `go mod verify`、`go mod tidy -diff` 通过；原生源码及新构建 macOS 制品 govulncheck 均零发现。 |
+| 六目标构建 | 退出 **0**；构建信息和 SHA-256 报告已保存。 |
+| 重复检查 | 生产 Go 0 clones；Shell/PowerShell 观察扫描 0 clones；测试观察保留 5 组。 |
+| Chrome | Chrome **158.0.8127.89**；`TestBrowserAcceptance`、`TestBrowserService` 均 exact pass。首次服务测试的相对二进制路径失败已改用绝对路径复验通过。 |
+| 完整 capabilities | 最终退出 **0**；宿主 723 pass 事件、0 fail、2 skip；Darwin 适用的 14 个宿主入口及 1 个远程入口全部 exact pass；独立 `TestRemoteDockerNode` 为 1 pass、0 fail、0 skip。Windows 专属的 2 个入口不适用于本机。 |
+
+完整 capabilities 宿主阶段的两个 skip 是物理设备入口及单独执行的远程 Docker 节点入口；
+后者随后实际通过。当前 Darwin 清单为 14 个宿主入口加 1 个远程入口，共 15 个；Windows
+专属入口不适用。Docker guest 测试为 Linux/arm64，不计作 macOS 原生测试。HTTP/2
+兼容调整后的 fixture 连续 5 次 race 通过。
+
+完整 `QUALITY_BASE_REF=HEAD go run ./tools/quality check` 实际退出 **1**：lint 已通过，
+但脚本阶段因宿主没有 `pwsh` 中止；PowerShell 分析没有执行，不能算通过，也未安装系统级
+PowerShell。只读核对的 GitHub run **46859096473**（SHA `418b0fd`）总体为 **failure**；
+其中 `native (macos-15)` 成功，`service-acceptance`、`capabilities` 和 `gate` 失败，
+因此不能宣称远端 CI 全部通过。
+
+本轮 Docker 临时标签已精确清理：`desktop`、`remote-root`、`remote-user501` 三个
+实际存在的标签按镜像 ID 校验后移除，`remote-user` 在清理前已不存在；未使用 force/prune，
+容器和卷均未改动，原有镜像行保持不变。清理前后快照及校验结果见
+`.cache/quality/macos-native-20261202T102721Z/closeout/`。
+
 ## 必须保留的边界
 
-本机 Docker/guest/desktop、本机远程 Docker 节点专项及完整统一能力入口已经完成；仍没有第二台物理
-设备，本机容器不能替代物理双设备验收。macOS 原生运行需由 CI/对应设备完成。
+本机 Docker/guest/desktop、本机远程 Docker 节点专项、完整统一能力入口及 macOS 原生运行已经完成；
+仍没有第二台物理设备，本机容器不能替代物理双设备验收。
 Linux 原生漏洞数据库直连仍超时，历史及本轮直连失败均保留；本轮通过已有代理取得
 完整原生扫描成功结果，复现依赖该代理或其他已验证通路，不能将直连记为通过。
-这些都不能用交叉构建或 capability skip 代替。CI 配置已写入仓库，尚未在 GitHub
-远端执行；管理员需将 `Quality / gate` 设置为 required check。
-macOS 原生运行、第二台物理设备，以及正式制品/镜像和实际部署后的重新验收仍未完成；
-本轮仅产生临时验收制品，没有替换 `dist/` 或既有部署。正式发布、部署和远端保护设置
+这些都不能用交叉构建或 capability skip 代替。CI 配置已写入仓库；本轮已只读核对
+GitHub run 的实际结果，但该 run 未通过。管理员仍需将 `Quality / gate` 设置为 required check。
+第二台物理设备，以及正式制品/镜像和实际部署后的重新验收仍未完成；本轮仅产生临时
+验收制品，没有替换 `dist/` 或既有部署。正式发布、部署和远端保护设置
 继续等待后续明确指令；提交与推送状态以 Git 记录为准。
 
 扩展 gosec/revive 等规则的分诊、新增逻辑 80% 变更覆盖率、跨进程 worker/guest 完整
 覆盖数据回收尚未作为阻断门禁。当前阻断范围及必要例外见 [质量检查指南](QUALITY.md)，
 依赖版本、扫描限制及专项验收见 [安全基线](DEPENDENCY_SECURITY.md)。
 
-本地补验结束时的交接快照（文档提交/推送前）：HEAD 为 `e9c14ec`，相对本地 `origin/main` 领先 10 个提交；
-仅本文与 `docs/DEPENDENCY_SECURITY.md` 有未提交的验收记录更新，没有产品代码修改。
-本轮两个子 agent 和所有验收子进程均已结束，Docker Desktop 有意保持运行。
-macOS 原生/物理设备证据仍待补齐；CI 结果以远端实际运行记录为准，required check 设置及正式发版事项按后续指令执行。
+上面的本地补验交接快照属于旧状态；本轮 macOS 验收证据对应基线 HEAD 为 `418b0fd`，
+其后测试兼容调整与本文档更新按领域分段记录。Docker Desktop 有意保持运行，临时标签
+已按上文清理。macOS 原生证据已补齐；第二台物理设备、CI required check 设置及正式
+发版事项仍以实际后续验收和明确指令为准。
