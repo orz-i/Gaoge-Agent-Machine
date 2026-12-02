@@ -352,19 +352,14 @@ export class BrowserWasiMachine {
     this.activeWorkers.delete(id);
 
     // Wait for the browser to release the worker's Web Lock.
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
       const held = await isLockHeld(this.storage.locks, operationLockName(id));
       if (!held) break;
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
 
-    const current = await this.ops.query(id);
-    if (isTerminalReceipt(current)) {
-      return current;
-    }
-
-    // Record observed cancellation on the receipt using our reservation token.
+    // Atomically record observed cancellation unless the worker already wrote a terminal receipt.
     return await this.ops.markTerminal(id, active.workerToken, {
       state: 'cancelled',
       finished_at: new Date().toISOString(),
