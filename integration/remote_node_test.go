@@ -199,7 +199,7 @@ func TestRemoteDockerNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	offset, first := awaitOutput(t, stream, "first")
-	stream.Close()
+	closeTestResource(t, stream)
 	stopNode()
 	stopNode, c = startNode()
 	again, err := c.SubmitOperation(ctx, "local", r.ID, req)
@@ -211,7 +211,7 @@ func TestRemoteDockerNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	rest, stderr, receipt := readToTerminal(t, stream)
-	stream.Close()
+	closeTestResource(t, stream)
 	if first+rest != "Linux\nfirstsecond" || stderr != "diagnostic" || receipt.ExitCode == nil || *receipt.ExitCode != 7 || receipt.State != machine.OperationFailed {
 		t.Fatalf("remote output or receipt: %q %q %+v", first+rest, stderr, receipt)
 	}
@@ -228,7 +228,7 @@ func TestRemoteDockerNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitOutput(t, stream, "ready")
-	stream.Close()
+	closeTestResource(t, stream)
 	r, err = c.CancelOperation(ctx, "local", "cross-node-cancel")
 	if err != nil || r.State != machine.OperationCancelled || r.ExitCode == nil || *r.ExitCode != -1 {
 		t.Fatalf("remote cancellation: %+v %v", r, err)

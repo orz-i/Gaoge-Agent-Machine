@@ -33,17 +33,18 @@ func (c *Client) OpenTerminal(ctx context.Context, id string, command machine.Co
 	conn, resp, err := dial.DialContext(ctx, base+v1.Prefix+mp(id)+"/terminal", http.Header{"Authorization": {"Bearer " + c.token}})
 	if err != nil {
 		if resp != nil {
-			resp.Body.Close()
+			defer resp.Body.Close() //nolint:errcheck // Preserve the upgrade status when closing the failed handshake body.
 			return nil, &APIError{Status: resp.StatusCode, Detail: v1.Error{Code: "terminal_upgrade_failed", Message: resp.Status}}
 		}
 		return nil, err
 	}
 	t := &Terminal{conn: conn}
 	conn.SetReadLimit(256 << 10)
-	t.stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+	t.stop = context.AfterFunc(ctx, func() {
+		conn.Close() //nolint:errcheck // Cancellation must interrupt reads; the socket may already be closed.
+	})
 	if err = t.Send(v1.TerminalMessage{Type: "start", Command: &command, Rows: size.Rows, Cols: size.Cols}); err != nil {
-		t.Close()
-		return nil, err
+		return nil, errors.Join(err, t.Close())
 	}
 	return t, nil
 }

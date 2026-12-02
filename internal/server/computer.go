@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -93,30 +94,14 @@ func (s *Server) openComputer(r *http.Request, m v1.Machine, kind string, opts v
 	c := &computerSession{info: v1.ComputerSession{ID: randomComputerID(), MachineID: m.ID, Kind: kind, ExpiresAt: deadline.UTC().Format(time.RFC3339)}, ctx: ctx, cancel: cancel}
 	stopReq := context.AfterFunc(r.Context(), cancel)
 	timer := time.AfterFunc(computerStartTimeout, cancel)
-	var err error
-	switch kind {
-	case "browser":
-		if m.Backend != "local" || s.browserExecutable == "" {
-			err = errDisabled
-		} else {
-			c.browser, err = machine.OpenBrowser(ctx, s.browserExecutable)
-		}
-	case "desktop":
-		if m.Backend != "container" || !m.Desktop {
-			err = errDisabled
-		} else {
-			c.desktop, err = s.docker.StartDesktop(ctx, m.ID, machine.DesktopOptions{Width: opts.Width, Height: opts.Height})
-			c.control = v1.DesktopControl{Mode: "agent", Token: randomComputerID()}
-		}
-	}
+	err := s.startComputer(c, m, opts)
 	timer.Stop()
 	stopReq()
 	if err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
-		_ = c.close()
-		return nil, err
+		return nil, errors.Join(err, c.close())
 	}
 	s.computers[c.info.ID] = c
 	context.AfterFunc(ctx, func() {
@@ -124,10 +109,30 @@ func (s *Server) openComputer(r *http.Request, m v1.Machine, kind string, opts v
 		defer s.computerMu.Unlock()
 		if s.computers[c.info.ID] == c {
 			delete(s.computers, c.info.ID)
-			_ = c.close()
+			if err := c.close(); err != nil {
+				log.Printf("GAM: close expired computer session: %v", err)
+			}
 		}
 	})
 	return c, nil
+}
+
+func (s *Server) startComputer(c *computerSession, m v1.Machine, opts v1.DesktopCreate) error {
+	var err error
+	switch c.info.Kind {
+	case "browser":
+		if m.Backend != "local" || s.browserExecutable == "" {
+			return errDisabled
+		}
+		c.browser, err = machine.OpenBrowser(c.ctx, s.browserExecutable)
+	case "desktop":
+		if m.Backend != "container" || !m.Desktop {
+			return errDisabled
+		}
+		c.desktop, err = s.docker.StartDesktop(c.ctx, m.ID, machine.DesktopOptions{Width: opts.Width, Height: opts.Height})
+		c.control = v1.DesktopControl{Mode: "agent", Token: randomComputerID()}
+	}
+	return err
 }
 
 func (s *Server) closeComputersLocked(mid string) error {
@@ -307,9 +312,14 @@ func sendScreenshot(w http.ResponseWriter, data []byte) error {
 	if len(data) == 0 || len(data) > 16<<20 {
 		return errors.New("screenshot exceeds size limit or is empty")
 	}
+	if err := setWriteDeadline(w, 10*time.Second); err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "image/png")
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
-	_, _ = w.Write(data)
+	if _, err := w.Write(data); err != nil {
+		// Write committed the response; withComputer must not append JSON.
+		log.Printf("GAM: write screenshot response: %v", err)
+	}
 	return nil
 }
 

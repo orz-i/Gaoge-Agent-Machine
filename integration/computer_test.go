@@ -55,7 +55,9 @@ func TestBrowserService(t *testing.T) {
 	}
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, `<!doctype html><title>GAM local fixture</title><input id="name"><button id="apply" onclick="document.getElementById('result').textContent=document.getElementById('name').value">Apply</button><p id="result">Ready</p>`)
+		if _, err := io.WriteString(w, `<!doctype html><title>GAM local fixture</title><input id="name"><button id="apply" onclick="document.getElementById('result').textContent=document.getElementById('name').value">Apply</button><p id="result">Ready</p>`); err != nil {
+			t.Errorf("write browser fixture: %v", err)
+		}
 	}))
 	defer fixture.Close()
 	args, token := computerServiceArgs(t)
@@ -150,7 +152,9 @@ func TestDesktopService(t *testing.T) {
 	defer func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
 		defer stop()
-		_ = c.StopMachine(cleanup, m.ID)
+		if err := c.StopMachine(cleanup, m.ID); err != nil {
+			t.Errorf("stop desktop test machine: %v", err)
+		}
 		if err := c.RemoveMachine(cleanup, m.ID); err != nil {
 			t.Error(err)
 		}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -70,69 +71,84 @@ type Server struct {
 }
 
 func New(cfg Config) (*Server, error) {
-	if len(cfg.Token) < 32 || strings.ContainsAny(cfg.Token, " \t\r\n") {
-		return nil, errors.New("token must be at least 32 non-whitespace characters")
-	}
-	if cfg.Workspace == "" && cfg.DockerScope == "" {
-		return nil, errors.New("at least one backend must be explicitly configured")
-	}
-	if cfg.DockerScope != "" && len(cfg.AllowedImages) == 0 {
-		return nil, errors.New("Docker requires an explicit image allowlist")
-	}
-	if cfg.BrowserExecutable != "" && (cfg.Workspace == "" || len(cfg.BrowserOrigins) == 0) {
-		return nil, errors.New("browser requires a configured local workspace and explicit navigation origins")
-	}
-	if cfg.BrowserExecutable == "" && len(cfg.BrowserOrigins) > 0 {
-		return nil, errors.New("browser origins require browser executable")
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
 	s.computers = make(map[string]*computerSession)
 	s.browserExecutable = cfg.BrowserExecutable
 	s.browserOrigins = make(map[string]bool)
+	if err := s.configurePolicies(cfg); err != nil {
+		cancel()
+		return nil, err
+	}
+	if err := s.openBackends(cfg); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	s.routes()
+	return s, nil
+}
+
+func validateConfig(cfg Config) error {
+	if len(cfg.Token) < 32 || strings.ContainsAny(cfg.Token, " \t\r\n") {
+		return errors.New("token must be at least 32 non-whitespace characters")
+	}
+	if cfg.Workspace == "" && cfg.DockerScope == "" {
+		return errors.New("at least one backend must be explicitly configured")
+	}
+	if cfg.DockerScope != "" && len(cfg.AllowedImages) == 0 {
+		return errors.New("docker requires an explicit image allowlist")
+	}
+	if cfg.BrowserExecutable != "" && (cfg.Workspace == "" || len(cfg.BrowserOrigins) == 0) {
+		return errors.New("browser requires a configured local workspace and explicit navigation origins")
+	}
+	if cfg.BrowserExecutable == "" && len(cfg.BrowserOrigins) > 0 {
+		return errors.New("browser origins require browser executable")
+	}
+	return nil
+}
+
+func (s *Server) configurePolicies(cfg Config) error {
 	for _, raw := range cfg.BrowserOrigins {
 		origin, err := browserOrigin(raw)
 		if err != nil || origin != strings.TrimSuffix(strings.ToLower(raw), "/") {
-			cancel()
-			return nil, errors.New("browser origin must be an HTTP(S) origin without path or query")
+			return errors.New("browser origin must be an HTTP(S) origin without path or query")
 		}
 		s.browserOrigins[origin] = true
 	}
 	for _, image := range cfg.AllowedImages {
 		if image == "" {
-			cancel()
-			return nil, errors.New("empty allowed image")
+			return errors.New("empty allowed image")
 		}
 		s.images[image] = true
 	}
+	return nil
+}
+
+func (s *Server) openBackends(cfg Config) error {
 	if cfg.Workspace != "" {
 		if cfg.WorkerPath == "" {
-			cancel()
-			return nil, errors.New("worker path required for local operations")
+			return errors.New("worker path required for local operations")
 		}
 		var err error
 		s.local, err = machine.OpenLocal(cfg.Workspace)
 		if err != nil {
-			cancel()
-			return nil, err
+			return err
 		}
 		s.ops, err = machine.OpenOperations(machine.OperationConfig{Workspace: cfg.Workspace, StateDir: cfg.StateDir, WorkerPath: cfg.WorkerPath})
 		if err != nil {
-			s.local.Close()
-			cancel()
-			return nil, err
+			return err
 		}
 	}
 	if cfg.DockerScope != "" {
 		var err error
 		s.docker, err = machine.OpenScopedDocker(cfg.DockerHost, cfg.DockerScope)
 		if err != nil {
-			s.Close()
-			return nil, err
+			return err
 		}
 	}
-	s.routes()
-	return s, nil
+	return nil
 }
 
 // BeginShutdown cancels active requests, including upgraded connections.
@@ -196,7 +212,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func jsonResponse(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		// The status is committed; a second response would corrupt the body.
+		log.Printf("GAM: write JSON response: %v", err)
+	}
 }
 
 func fail(w http.ResponseWriter, status int, code string, err error, receipt *machine.OperationReceipt) {
@@ -245,7 +264,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		fail(w, 400, "invalid_json", err, nil)
 		return false
 	}
-	if err := dec.Decode(new(any)); err != io.EOF {
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		fail(w, 400, "invalid_json", errors.New("expected one JSON value"), nil)
 		return false
 	}
@@ -376,7 +395,9 @@ func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, action string
 	s.computerMu.Lock()
 	defer s.computerMu.Unlock()
 	if action == "stop" || action == "remove" {
-		_ = s.closeComputersLocked(m.ID)
+		if err := s.closeComputersLocked(m.ID); err != nil {
+			log.Printf("GAM: close computer sessions before %s: %v", action, err)
+		}
 	}
 	var err error
 	switch action {
@@ -479,7 +500,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, machine.MaxUploadBytes)
-	defer body.Close()
+	defer func() {
+		if err := body.Close(); err != nil {
+			log.Printf("GAM: close upload body: %v", err)
+		}
+	}()
 	var n int64
 	var err error
 	if m.Backend == "local" {
@@ -500,9 +525,20 @@ type downloadWriter struct {
 }
 
 func (d *downloadWriter) Write(p []byte) (int, error) {
-	_ = http.NewResponseController(d.w).SetWriteDeadline(time.Now().Add(15 * time.Second))
+	if err := setWriteDeadline(d.w, 15*time.Second); err != nil {
+		return 0, err
+	}
 	d.started = true
 	return d.w.Write(p)
+}
+
+func setWriteDeadline(w http.ResponseWriter, timeout time.Duration) error {
+	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout))
+	if errors.Is(err, http.ErrNotSupported) {
+		// In-memory writers and middleware may not expose deadline control.
+		return nil
+	}
+	return err
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {

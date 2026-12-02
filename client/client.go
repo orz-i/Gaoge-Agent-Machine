@@ -37,6 +37,26 @@ func (e *APIError) Error() string {
 }
 
 func New(base, token string) (*Client, error) {
+	u, err := parseEndpoint(base)
+	if err != nil {
+		return nil, err
+	}
+	if token == "" || strings.ContainsAny(token, " \r\n\t") {
+		return nil, errors.New("bearer token required")
+	}
+	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, errors.New("default HTTP transport must be *http.Transport")
+	}
+	transport := defaultTransport.Clone()
+	transport.Proxy = nil
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &Client{base: strings.TrimSuffix(u.String(), "/"), token: token, http: &http.Client{
+		Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+func parseEndpoint(base string) (*url.URL, error) {
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, err
@@ -50,15 +70,7 @@ func New(base, token string) (*Client, error) {
 			return nil, errors.New("plain HTTP is allowed only for loopback")
 		}
 	}
-	if token == "" || strings.ContainsAny(token, " \r\n\t") {
-		return nil, errors.New("bearer token required")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	transport.ResponseHeaderTimeout = 30 * time.Second
-	return &Client{base: strings.TrimSuffix(u.String(), "/"), token: token, http: &http.Client{
-		Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	return u, nil
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
@@ -77,7 +89,7 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
+		defer resp.Body.Close() //nolint:errcheck // The API error takes precedence over closing its response body.
 		e := &APIError{Status: resp.StatusCode}
 		if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&e.Detail); err != nil {
 			e.Detail.Code = "http_error"
@@ -88,7 +100,7 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	return resp, nil
 }
 
-func (c *Client) json(ctx context.Context, method, path string, body, result any) error {
+func (c *Client) json(ctx context.Context, method, path string, body, result any) (err error) {
 	var src io.Reader
 	ctype := ""
 	if body != nil {
@@ -103,7 +115,7 @@ func (c *Client) json(ctx context.Context, method, path string, body, result any
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
 	if result == nil {
 		_, err = io.Copy(io.Discard, resp.Body)
 		return err
@@ -177,24 +189,24 @@ func (c *Client) RemoveFile(ctx context.Context, id, path string) error {
 	return c.json(ctx, "DELETE", filePath(id, path), nil, nil)
 }
 
-func (c *Client) Upload(ctx context.Context, id, path string, src io.Reader) (int64, error) {
+func (c *Client) Upload(ctx context.Context, id, path string, src io.Reader) (n int64, err error) {
 	resp, err := c.request(ctx, "PUT", filePath(id, path), "application/octet-stream", src)
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
 	var r v1.Transfer
 	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r)
 	return r.Bytes, err
 }
 
-func (c *Client) Download(ctx context.Context, id, path string, dst io.Writer) (int64, error) {
+func (c *Client) Download(ctx context.Context, id, path string, dst io.Writer) (n int64, err error) {
 	resp, err := c.request(ctx, "GET", filePath(id, path), "", nil)
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
-	n, err := io.Copy(dst, resp.Body)
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
+	n, err = io.Copy(dst, resp.Body)
 	if err == nil && resp.Trailer.Get("Gam-Error") != "" {
 		err = errors.New("GAM download failed after streaming began")
 	}

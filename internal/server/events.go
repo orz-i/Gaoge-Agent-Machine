@@ -60,42 +60,19 @@ func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64, initi
 	w.WriteHeader(200)
 	ctrl := http.NewResponseController(w)
 	send := func(event string, value v1.OutputEvent) bool {
-		data, err := json.Marshal(value)
-		if err != nil {
-			return false
-		}
-		_ = ctrl.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if _, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
-			return false
-		}
-		return ctrl.Flush() == nil
+		return sendEvent(w, ctrl, event, value)
 	}
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
-	first := true
 	for {
-		progress := false
-		allComplete := true
-		for i, stream := range streams {
-			chunk := initial[i]
-			if !first {
-				var err error
-				chunk, err = readOutput(stream, offsets[i])
-				if err != nil {
-					send("error", v1.OutputEvent{Error: &v1.Error{Code: "output_failed", Message: err.Error()}})
-					return
-				}
-			}
-			if len(chunk.Data) > 0 {
-				if !send("output", v1.OutputEvent{Stream: stream, Chunk: &chunk}) {
-					return
-				}
-				offsets[i] = chunk.NextOffset
-				progress = true
-			}
-			allComplete = allComplete && chunk.Complete
+		if r.Context().Err() != nil {
+			return
 		}
-		first = false
+		progress, allComplete, ok := sendOutputEvents(send, streams, offsets, initial, readOutput)
+		if !ok {
+			return
+		}
+		initial = nil
 		receipt, err := readReceipt()
 		if err != nil {
 			send("error", v1.OutputEvent{Error: &v1.Error{Code: "query_failed", Message: err.Error()}})
@@ -130,4 +107,46 @@ func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64, initi
 		case <-tick.C:
 		}
 	}
+}
+
+func sendEvent(w http.ResponseWriter, ctrl *http.ResponseController, event string, value v1.OutputEvent) bool {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+	if err := setWriteDeadline(w, 10*time.Second); err != nil {
+		return false
+	}
+	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
+		return false
+	}
+	return ctrl.Flush() == nil
+}
+
+func sendOutputEvents(send func(string, v1.OutputEvent) bool, streams []string, offsets []int64, initial []machine.OutputChunk,
+	readOutput func(string, int64) (machine.OutputChunk, error),
+) (progress, allComplete, ok bool) {
+	allComplete = true
+	for i, stream := range streams {
+		var chunk machine.OutputChunk
+		if initial != nil {
+			chunk = initial[i]
+		} else {
+			var err error
+			chunk, err = readOutput(stream, offsets[i])
+			if err != nil {
+				send("error", v1.OutputEvent{Error: &v1.Error{Code: "output_failed", Message: err.Error()}})
+				return progress, false, false
+			}
+		}
+		if len(chunk.Data) > 0 {
+			if !send("output", v1.OutputEvent{Stream: stream, Chunk: &chunk}) {
+				return progress, false, false
+			}
+			offsets[i] = chunk.NextOffset
+			progress = true
+		}
+		allComplete = allComplete && chunk.Complete
+	}
+	return progress, allComplete, true
 }

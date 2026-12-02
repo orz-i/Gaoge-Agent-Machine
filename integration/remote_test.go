@@ -145,7 +145,7 @@ func TestRemoteService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTestResource(t, term)
 	var out strings.Builder
 	for {
 		msg, err := term.Next()
@@ -181,7 +181,7 @@ func TestRemoteService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stream.Close()
+	defer closeTestResource(t, stream)
 	text, _, result := readToTerminal(t, stream)
 	if text != "firstsecond" || result.State != machine.OperationSucceeded {
 		t.Fatalf("TLS recovered operation: %q %+v", text, result)

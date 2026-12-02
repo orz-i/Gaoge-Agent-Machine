@@ -64,17 +64,17 @@ func (c *Client) DesktopAction(ctx context.Context, mid, id string, action v1.De
 	return c.json(ctx, "POST", desktopPath(mid, id)+"/actions", action, nil)
 }
 
-func (c *Client) screenshot(ctx context.Context, path string) ([]byte, error) {
+func (c *Client) screenshot(ctx context.Context, path string) (data []byte, err error) {
 	resp, err := c.request(ctx, "GET", path, "", nil)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
 	typ, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || typ != "image/png" {
 		return nil, errors.New("expected PNG screenshot")
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxScreenshot+1))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, maxScreenshot+1))
 	if err == nil && len(data) > maxScreenshot {
 		err = errors.New("screenshot exceeds limit")
 	}

@@ -3,6 +3,7 @@ package integration
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,6 +29,25 @@ var (
 
 const wmClose = 0x0010
 
+// killConsoleTestProcess waits for a concurrent Wait before deciding whether a
+// Kill error is meaningful: Windows can reject Kill after the process exited.
+func killConsoleTestProcess(t *testing.T, process *os.Process, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+		return
+	default:
+	}
+	killErr := process.Kill()
+	select {
+	case <-done:
+		// The process has been reaped. Its business exit status is checked by
+		// the caller; a racing Kill adds no further cleanup failure.
+	case <-time.After(2 * time.Second):
+		t.Errorf("console process did not exit during cleanup: kill=%v", killErr)
+	}
+}
+
 // TestMain lets the test binary act as the helper that closes the service's
 // console window: a process can only reach a console it is attached to.
 func TestMain(m *testing.M) {
@@ -47,9 +67,9 @@ func closeConsoleOf(pid string) int {
 		fmt.Println("attach:", err)
 		return 3
 	}
-	hwnd, _, _ := getConsoleWindow.Call()
+	hwnd, _, callErr := getConsoleWindow.Call()
 	if hwnd == 0 {
-		fmt.Println("no console window")
+		fmt.Println("no console window:", callErr)
 		return 4
 	}
 	// Closing the window sends CTRL_CLOSE_EVENT to every attached process,
@@ -100,18 +120,18 @@ func TestServeConsoleClose(t *testing.T) {
 	done := make(chan struct{})
 	go func() { waitErr = cmd.Wait(); close(done) }()
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		<-done
+		killConsoleTestProcess(t, cmd.Process, done)
 	})
 	scan := bufio.NewScanner(out)
 	if !scan.Scan() || !strings.HasPrefix(scan.Text(), "http://127.0.0.1:") {
 		t.Fatalf("server ready: %q %v", scan.Text(), scan.Err())
 	}
+	baseURL := scan.Text()
 	go func() {
 		for scan.Scan() {
 		}
 	}()
-	c, err := client.New(scan.Text(), token)
+	c, err := client.New(baseURL, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +166,25 @@ func TestServeConsoleClose(t *testing.T) {
 	if err = helper.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = helper.Process.Kill(); _ = helper.Wait() }()
-	line, _ := bufio.NewReader(report).ReadString('\n')
+	helperDone := make(chan struct{})
+	var helperWaitErr error
+	go func() { helperWaitErr = helper.Wait(); close(helperDone) }()
+	defer func() {
+		killConsoleTestProcess(t, helper.Process, helperDone)
+		// The helper receives the console close event too, or is killed here.
+		var exitErr *exec.ExitError
+		select {
+		case <-helperDone:
+			if helperWaitErr != nil && !errors.As(helperWaitErr, &exitErr) {
+				t.Errorf("wait for console helper: %v", helperWaitErr)
+			}
+		default:
+		}
+	}()
+	line, err := bufio.NewReader(report).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read console helper readiness: %v", err)
+	}
 	if strings.TrimSpace(line) != "closing" {
 		t.Fatalf("close console helper: %q", line)
 	}

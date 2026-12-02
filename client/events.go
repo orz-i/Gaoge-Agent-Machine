@@ -27,8 +27,7 @@ func (c *Client) Events(ctx context.Context, mid, id string, stdoutOffset, stder
 		return nil, err
 	}
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		resp.Body.Close()
-		return nil, errors.New("GAM returned non-SSE content")
+		return nil, errors.Join(errors.New("GAM returned non-SSE content"), resp.Body.Close())
 	}
 	scan := bufio.NewScanner(resp.Body)
 	scan.Buffer(make([]byte, 4096), 1<<20)

@@ -56,6 +56,10 @@ func NewRemote(base, token string, opts RemoteTLS) (*Client, error) {
 		return nil, err
 	}
 	c.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{pair}}
-	c.http.Transport.(*http.Transport).TLSClientConfig = c.tlsConfig.Clone()
+	transport, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		return nil, errors.New("remote HTTP transport must be *http.Transport")
+	}
+	transport.TLSClientConfig = c.tlsConfig.Clone()
 	return c, nil
 }

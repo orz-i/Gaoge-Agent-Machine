@@ -73,7 +73,7 @@ func privateAcceptanceFile(t *testing.T, file string) []byte {
 	if err != nil {
 		t.Fatal("cannot read acceptance file")
 	}
-	defer f.Close()
+	defer closeTestResource(t, f)
 	// The mode bits on Unix, the owner and DACL on Windows: the rules gam
 	// serve applies to its token.
 	if platform.CheckPrivateFile(f) != nil {
@@ -192,7 +192,7 @@ func acceptanceFinish(t *testing.T, ctx context.Context, cfg remoteAcceptanceCon
 	if err != nil {
 		t.Fatal("cannot resume SSE")
 	}
-	defer s.Close()
+	defer closeTestResource(t, s)
 	out, stderr, receipt := readToTerminal(t, s)
 	acceptanceIdentity(t, cp.Receipt, receipt)
 	if cp.Stdout+out != cfg.output() || cp.Stderr+stderr != "err-beforeerr-after" || receipt.State != machine.OperationFailed || receipt.ExitCode == nil || *receipt.ExitCode != 7 || receipt.StartedAt.IsZero() || receipt.FinishedAt.Before(receipt.StartedAt) {
@@ -241,13 +241,16 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	if err != nil {
 		t.Fatal("invalid client keypair")
 	}
-	u, _ := url.Parse(cfg.BaseURL)
+	u, err := url.Parse(cfg.BaseURL)
+	if err != nil {
+		t.Fatal("invalid acceptance endpoint")
+	}
 	dialer := tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{pair}}}
 	conn, err := dialer.DialContext(ctx, "tcp", u.Host)
 	if err != nil {
 		t.Fatal("TLS 1.3 handshake failed")
 	}
-	conn.Close()
+	closeTestResource(t, conn)
 	token := strings.TrimSpace(string(privateAcceptanceFile(t, cfg.TokenFile)))
 	badToken, err := client.NewRemote(cfg.BaseURL, "invalid-acceptance-token", cfg.tlsOptions())
 	if err != nil {
@@ -314,18 +317,24 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("cannot submit stable operation; query the same ID before further action")
 	}
 	// On test failure request cancellation only for the exact test-owned IDs.
+	pending := map[string]bool{id: true}
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
-		for _, owned := range []string{id, cfg.RunID + "-cancel"} {
-			_, _ = c.CancelOperation(cleanup, mid, owned)
+		for owned := range pending {
+			_, err := c.CancelOperation(cleanup, mid, owned)
+			var apiErr *client.APIError
+			// A failure before submission leaves no operation to cancel.
+			if err != nil && (!errors.As(err, &apiErr) || apiErr.Status != 404) {
+				t.Errorf("cancel owned acceptance operation: %v", err)
+			}
 		}
 	})
 	s, err := c.Events(ctx, mid, id, 0, 0)
 	if err != nil {
 		t.Fatal("cannot open operation SSE")
 	}
-	defer s.Close()
+	defer closeTestResource(t, s)
 	out, stderr, stdoutOffset, stderrOffset := acceptancePrefix(t, s)
 	running, err := c.QueryOperation(ctx, mid, id)
 	if err != nil || running.State != machine.OperationRunning {
@@ -339,7 +348,7 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	acceptanceIdentity(t, r, again)
 	_, err = c.SubmitOperation(ctx, mid, id, machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", ":"}}})
 	checkStatus(t, err, 409)
-	s.Close()
+	closeTestResource(t, s)
 	c.Close()
 	c = cfg.connect(t)
 	queried, err := c.QueryOperation(ctx, mid, id)
@@ -348,6 +357,7 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	}
 	acceptanceIdentity(t, r, queried)
 	receipt := acceptanceFinish(t, ctx, cfg, c, "core", remoteCheckpoint{Receipt: r, Stdout: out, Stderr: stderr, StdoutOffset: stdoutOffset, StderrOffset: stderrOffset})
+	delete(pending, id) // Its terminal receipt proves that cancellation is no longer needed.
 	again, err = c.SubmitOperation(ctx, mid, id, req)
 	if err != nil || !reflect.DeepEqual(receipt, again) {
 		t.Fatal("terminal operation was not deduplicated")
@@ -357,6 +367,7 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	long := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
 		"printf '%s' \"$$\" > cancel-pid; printf ready; sleep 5; printf late > cancel-late",
 		"Set-Content -NoNewline -Path cancel-pid -Value $PID; [Console]::Out.Write('ready'); Start-Sleep 5; Set-Content -NoNewline -Path cancel-late -Value late")}}
+	pending[cfg.RunID+"-cancel"] = true
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-cancel", long); err != nil {
 		t.Fatal("cannot submit cancellation test")
 	}
@@ -364,14 +375,15 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	if err != nil {
 		t.Fatal("cannot observe cancellation readiness")
 	}
-	defer s.Close()
+	defer closeTestResource(t, s)
 	awaitOutput(t, s, "ready")
-	s.Close()
+	closeTestResource(t, s)
 	cancelled, err := c.CancelOperation(ctx, mid, cfg.RunID+"-cancel")
 	// Windows has no signals: a Job Object termination reports none.
 	if err != nil || cancelled.State != machine.OperationCancelled || cancelled.ExitCode == nil || *cancelled.ExitCode != -1 || (cancelled.Signal == "") != (cfg.ExpectedOS == "windows") {
 		t.Fatal("cancellation did not return an observed process termination")
 	}
+	delete(pending, cfg.RunID+"-cancel")
 	select {
 	case <-ctx.Done():
 		t.Fatal("cancellation verification timed out")
@@ -418,7 +430,7 @@ func acceptancePrepareRestart(t *testing.T, ctx context.Context, cfg remoteAccep
 	if err != nil {
 		t.Fatal("cannot observe restart operation; preserve the original ID")
 	}
-	defer s.Close()
+	defer closeTestResource(t, s)
 	out, stderr, stdoutOffset, stderrOffset := acceptancePrefix(t, s)
 	running, err := c.QueryOperation(ctx, cfg.MachineID, r.ID)
 	if err != nil || running.State != machine.OperationRunning {

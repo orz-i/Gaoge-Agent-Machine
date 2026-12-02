@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path"
@@ -29,6 +30,20 @@ type serviceProcess struct {
 	client *client.Client
 	url    string
 	done   chan error
+}
+
+func closeTestResource(t *testing.T, resource io.Closer) {
+	t.Helper()
+	if err := resource.Close(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrClosed) {
+		t.Errorf("close test resource: %v", err)
+	}
+}
+
+func killTestProcess(t *testing.T, process *os.Process) {
+	t.Helper()
+	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("kill test process: %v", err)
+	}
 }
 
 func startService(t *testing.T, binary, token string, args []string) *serviceProcess {
@@ -96,7 +111,7 @@ func (p *serviceProcess) stop(t *testing.T) {
 			t.Errorf("service exit: %v", err)
 		}
 	case <-time.After(12 * time.Second):
-		_ = cmd.Process.Kill()
+		killTestProcess(t, cmd.Process)
 		<-p.done
 		t.Error("service did not shut down")
 	}
@@ -173,9 +188,10 @@ func readToTerminal(t *testing.T, stream *client.EventStream) (string, string, m
 			t.Fatal(e.Error.Message)
 		}
 		if e.Chunk != nil {
-			if e.Stream == "stdout" {
+			switch e.Stream {
+			case "stdout":
 				out.Write(e.Chunk.Data)
-			} else if e.Stream == "stderr" {
+			case "stderr":
 				errOut.Write(e.Chunk.Data)
 			}
 		}
@@ -228,7 +244,7 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTestResource(t, term)
 	var out strings.Builder
 	for !strings.Contains(out.String(), "ready") {
 		msg, err := term.Next()
@@ -284,7 +300,7 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer live.Close()
+	defer closeTestResource(t, live)
 	var ready strings.Builder
 	for !strings.Contains(ready.String(), "ready") {
 		msg, err := live.Next()
@@ -293,7 +309,7 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 		}
 		ready.Write(msg.Data)
 	}
-	live.Close()
+	closeTestResource(t, live)
 	time.Sleep(1500 * time.Millisecond)
 	if _, err = c.Download(ctx, id, path.Join(dir, "terminal-late"), io.Discard); err == nil {
 		t.Fatal("disconnected PTY continued")
@@ -311,7 +327,7 @@ func shutdownPTY(t *testing.T, ctx context.Context, c *client.Client, id, goos s
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { term.Close() })
+	t.Cleanup(func() { closeTestResource(t, term) })
 	var text strings.Builder
 	for !strings.Contains(text.String(), "ready") {
 		msg, err := term.Next()
@@ -386,10 +402,10 @@ func TestServerProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	offset, first := awaitOutput(t, stream, "first")
-	stream.Close()
+	closeTestResource(t, stream)
 	active := shutdownPTY(t, ctx, c, "local", runtime.GOOS)
 	p.stop(t)
-	active.Close()
+	closeTestResource(t, active)
 	p = startService(t, binary, token, args)
 	c = p.client
 	again, err := c.SubmitOperation(ctx, "local", "reconnect", req)
@@ -401,7 +417,7 @@ func TestServerProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	rest, errOut, receipt := readToTerminal(t, stream)
-	stream.Close()
+	closeTestResource(t, stream)
 	if first+rest != "firstsecond" || errOut != "error" || receipt.ExitCode == nil || *receipt.ExitCode != 7 {
 		t.Fatalf("SSE: %q %q %+v", first+rest, errOut, receipt)
 	}
@@ -420,7 +436,7 @@ func TestServerProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitOutput(t, stream, "ready")
-	stream.Close()
+	closeTestResource(t, stream)
 	r, err = c.CancelOperation(ctx, "local", "cancel")
 	if err != nil || r.State != machine.OperationCancelled {
 		t.Fatalf("cancel: %+v %v", r, err)
@@ -471,7 +487,7 @@ func TestServerProcess(t *testing.T) {
 	}
 	active = shutdownPTY(t, ctx, c, m.ID, "linux")
 	p.stop(t)
-	active.Close()
+	closeTestResource(t, active)
 	p = startService(t, binary, token, args)
 	c = p.client
 	got, err := c.InspectMachine(ctx, m.ID)
