@@ -297,12 +297,15 @@ interface StepResult {
   exitCode: number;
   stdout: Uint8Array;
   stderr: Uint8Array;
+  streamedStdout?: boolean;
+  streamedStderr?: boolean;
 }
 
 async function runSingleCommand(
   cmd: SimpleCommand,
   stdin: Uint8Array,
   state: ExecState,
+  liveOutput?: (stream: OutputStreamName, chunk: Uint8Array) => void,
 ): Promise<StepResult> {
   if (state.signal?.aborted) {
     return { exitCode: 130, stdout: new Uint8Array(0), stderr: enc.encode('interrupted\n') };
@@ -338,7 +341,16 @@ async function runSingleCommand(
     localEnv[k] = v;
   }
 
-  const res = await dispatchArgv(cmd.argv, effectiveStdin, state, localEnv);
+  const hasStdoutRedir = cmd.redirs.some((r) => r.kind === '>' || r.kind === '>>');
+  const streamHook = liveOutput
+    ? (stream: OutputStreamName, chunk: Uint8Array) => {
+        if (stream === 'stderr' || !hasStdoutRedir) {
+          liveOutput(stream, chunk);
+        }
+      }
+    : undefined;
+
+  const res = await dispatchArgv(cmd.argv, effectiveStdin, state, localEnv, streamHook);
 
   // Apply output redirections (`>`, `>>`).
   let finalStdout = res.stdout;
@@ -368,7 +380,13 @@ async function runSingleCommand(
     }
   }
 
-  return { exitCode: res.exitCode, stdout: finalStdout, stderr: res.stderr };
+  return {
+    exitCode: res.exitCode,
+    stdout: finalStdout,
+    stderr: res.stderr,
+    streamedStdout: hasStdoutRedir ? false : res.streamedStdout,
+    streamedStderr: res.streamedStderr,
+  };
 }
 
 async function dispatchArgv(
@@ -376,6 +394,7 @@ async function dispatchArgv(
   stdin: Uint8Array,
   state: ExecState,
   env: Record<string, string>,
+  liveOutput?: (stream: OutputStreamName, chunk: Uint8Array) => void,
 ): Promise<StepResult> {
   const name = argv[0]!;
   const args = argv.slice(1);
@@ -620,8 +639,15 @@ async function dispatchArgv(
           maxMemoryPages: state.maxMemoryPages,
           quickJsMemoryLimitBytes: state.quickJsMemoryLimitBytes,
           signal: state.signal,
+          onOutput: liveOutput,
         });
-        return { exitCode: sub.exitCode, stdout: sub.stdout, stderr: sub.stderr };
+        return {
+          exitCode: sub.exitCode,
+          stdout: sub.stdout,
+          stderr: sub.stderr,
+          streamedStdout: Boolean(liveOutput),
+          streamedStderr: Boolean(liveOutput),
+        };
       }
       case 'quickjs':
       case 'node': {
@@ -632,8 +658,15 @@ async function dispatchArgv(
           stdin,
           vfs: state.vfs,
           memoryLimitBytes: state.quickJsMemoryLimitBytes,
+          onOutput: liveOutput,
         });
-        return { exitCode: qRes.exitCode, stdout: qRes.stdout, stderr: qRes.stderr };
+        return {
+          exitCode: qRes.exitCode,
+          stdout: qRes.stdout,
+          stderr: qRes.stderr,
+          streamedStdout: Boolean(liveOutput),
+          streamedStderr: Boolean(liveOutput),
+        };
       }
       default: {
         const wasmBytes = state.wasiModules[name];
@@ -647,8 +680,15 @@ async function dispatchArgv(
           stdin,
           vfs: state.vfs,
           maxMemoryPages: state.maxMemoryPages,
+          onOutput: liveOutput,
         });
-        return { exitCode: wRes.exitCode, stdout: wRes.stdout, stderr: wRes.stderr };
+        return {
+          exitCode: wRes.exitCode,
+          stdout: wRes.stdout,
+          stderr: wRes.stderr,
+          streamedStdout: Boolean(liveOutput),
+          streamedStderr: Boolean(liveOutput),
+        };
       }
     }
   } catch (err) {
@@ -705,15 +745,29 @@ export async function executePosixShell(
       let stepRes: StepResult = { exitCode: 0, stdout: new Uint8Array(0), stderr: new Uint8Array(0) };
 
       for (let cIdx = 0; cIdx < item.pipeline.commands.length; cIdx++) {
-        stepRes = await runSingleCommand(item.pipeline.commands[cIdx]!, pipeInput, state);
+        const isLast = cIdx === item.pipeline.commands.length - 1;
+        const stageLive = options.onOutput
+          ? (stream: OutputStreamName, chunk: Uint8Array) => {
+              if (stream === 'stderr' || isLast) {
+                options.onOutput?.(stream, chunk);
+              }
+            }
+          : undefined;
+        stepRes = await runSingleCommand(item.pipeline.commands[cIdx]!, pipeInput, state, stageLive);
         if (stepRes.stderr.byteLength > 0) {
-          stderrCol.append(stepRes.stderr, (w) => options.onOutput?.('stderr', w));
+          stderrCol.append(
+            stepRes.stderr,
+            stepRes.streamedStderr ? undefined : (w) => options.onOutput?.('stderr', w),
+          );
         }
         pipeInput = stepRes.stdout;
       }
 
       if (stepRes.stdout.byteLength > 0) {
-        stdoutCol.append(stepRes.stdout, (w) => options.onOutput?.('stdout', w));
+        stdoutCol.append(
+          stepRes.stdout,
+          stepRes.streamedStdout ? undefined : (w) => options.onOutput?.('stdout', w),
+        );
       }
       lastExit = stepRes.exitCode;
     }
@@ -757,12 +811,18 @@ export async function executePosixArgv(
 
   const stdoutCol = new StreamCollector();
   const stderrCol = new StreamCollector();
-  const res = await dispatchArgv(argv, options.stdin ?? new Uint8Array(0), state, state.env);
+  const res = await dispatchArgv(argv, options.stdin ?? new Uint8Array(0), state, state.env, options.onOutput);
   if (res.stdout.byteLength > 0) {
-    stdoutCol.append(res.stdout, (w) => options.onOutput?.('stdout', w));
+    stdoutCol.append(
+      res.stdout,
+      res.streamedStdout ? undefined : (w) => options.onOutput?.('stdout', w),
+    );
   }
   if (res.stderr.byteLength > 0) {
-    stderrCol.append(res.stderr, (w) => options.onOutput?.('stderr', w));
+    stderrCol.append(
+      res.stderr,
+      res.streamedStderr ? undefined : (w) => options.onOutput?.('stderr', w),
+    );
   }
   return {
     exitCode: state.exitRequested ?? res.exitCode,
