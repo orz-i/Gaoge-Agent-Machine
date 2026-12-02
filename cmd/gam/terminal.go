@@ -7,8 +7,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 	"golang.org/x/term"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 func interactiveTerminal(ctx context.Context, m *machine.Local, req machine.Command, stdin io.Reader, stdout io.Writer) error {

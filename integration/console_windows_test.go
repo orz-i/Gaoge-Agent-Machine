@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Machine/client"
 	"golang.org/x/sys/windows"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/client"
 )
 
 var (

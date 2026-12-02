@@ -26,7 +26,7 @@ func tryLockFile(file string) (*os.File, error) {
 }
 
 func flockFile(file string, flags int) (*os.File, error) {
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

@@ -274,9 +274,11 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 	if goos == "windows" {
 		// Record the actual terminal process, so remote acceptance can prove
 		// reclamation as well as the absence of a delayed file write.
-		liveArgs = []string{"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+		liveArgs = []string{
+			"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
 			"$ProgressPreference = 'SilentlyContinue'; Set-Content -NoNewline -Path terminal-pid -Value $PID; " +
-				"[Console]::Out.Write('ready'); Start-Sleep 1; Set-Content -NoNewline -Path terminal-late -Value late"}
+				"[Console]::Out.Write('ready'); Start-Sleep 1; Set-Content -NoNewline -Path terminal-late -Value late",
+		}
 	}
 	live, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: liveArgs}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
@@ -328,7 +330,7 @@ func TestServerProcess(t *testing.T) {
 	}
 	root := privateTempDir(t)
 	ws := filepath.Join(root, "workspace")
-	if err := os.Mkdir(ws, 0700); err != nil {
+	if err := os.Mkdir(ws, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	state := filepath.Join(root, "state")
@@ -336,7 +338,7 @@ func TestServerProcess(t *testing.T) {
 	var random [32]byte
 	rand.Read(random[:])
 	token := hex.EncodeToString(random[:])
-	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
+	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args := []string{"--token-file", tokenFile, "--workspace", ws, "--state-dir", state}

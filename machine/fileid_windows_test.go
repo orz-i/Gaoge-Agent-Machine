@@ -13,7 +13,7 @@ func TestWindowsFileIdentity(t *testing.T) {
 	base := t.TempDir()
 	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")
 	for _, p := range []string{a, b} {
-		if err := os.Mkdir(p, 0700); err != nil {
+		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -39,7 +39,7 @@ func TestWindowsFileIdentity(t *testing.T) {
 	if err = os.Rename(a, filepath.Join(base, "old")); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Mkdir(a, 0700); err != nil {
+	if err = os.Mkdir(a, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if replaced, err := fileIdentity(a, nil); err != nil || replaced == idA {

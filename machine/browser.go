@@ -160,12 +160,14 @@ func (b *Browser) Screenshot(ctx context.Context) ([]byte, error) {
 	err := b.run(ctx, chromedp.CaptureScreenshot(&data))
 	return data, err
 }
+
 func (b *Browser) Click(ctx context.Context, selector string) error {
 	if strings.TrimSpace(selector) == "" || len(selector) > 1024 {
 		return errors.New("invalid browser selector")
 	}
 	return b.run(ctx, chromedp.Click(selector, chromedp.ByQuery))
 }
+
 func (b *Browser) Fill(ctx context.Context, selector, value string) error {
 	if strings.TrimSpace(selector) == "" || len(selector) > 1024 || len(value) > 64<<10 {
 		return errors.New("invalid browser input")

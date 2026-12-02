@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/containerd/errdefs"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
@@ -392,6 +393,7 @@ func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, action string
 	}
 	w.WriteHeader(204)
 }
+
 func (s *Server) startMachine(w http.ResponseWriter, r *http.Request)  { s.lifecycle(w, r, "start") }
 func (s *Server) stopMachine(w http.ResponseWriter, r *http.Request)   { s.lifecycle(w, r, "stop") }
 func (s *Server) removeMachine(w http.ResponseWriter, r *http.Request) { s.lifecycle(w, r, "remove") }

@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 			if err != nil {
 				message = err.Error()
 			}
-			_ = os.WriteFile(done, []byte(message), 0600)
+			_ = os.WriteFile(done, []byte(message), 0o600)
 		}
 		if err != nil {
 			os.Exit(1)
@@ -87,7 +87,7 @@ func delayedWorkerTestHook(workerToken string) func() error {
 		if started == "" || release == "" {
 			return errors.New("incomplete delayed-worker test gate")
 		}
-		if err := os.WriteFile(started, []byte("started"), 0600); err != nil {
+		if err := os.WriteFile(started, []byte("started"), 0o600); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(30 * time.Second)
@@ -301,7 +301,7 @@ func TestWindowsOperationUnknownDoesNotReplay(t *testing.T) {
 	store, cfg := openTestOperations(t)
 	req := OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "echo bad> replayed"}, Dir: "."}}
 	dir := filepath.Join(store.root, "lost")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	record := operationRecord{Request: req, Workspace: store.workspace, WorkspaceID: store.workspaceID, MachineID: store.machineID, Generation: store.generation}
@@ -336,11 +336,11 @@ func TestWindowsIncompletePrivateReservationDoesNotStrandID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(stage, "request.json"), []byte("incomplete"), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(stage, "request.json"), []byte("incomplete"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A leftover, unheld lock file from a failed attempt does not matter.
-	if err = os.WriteFile(workerLockFile(store.root, "retry"), nil, 0600); err != nil {
+	if err = os.WriteFile(workerLockFile(store.root, "retry"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A crash before atomic publication has no public operation identity.
@@ -589,7 +589,7 @@ func TestWindowsLateWorkerCannotAdoptNewReservation(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = oldLock.Close() })
 	oldDir, _ := store.dir(id)
-	if err = os.Mkdir(oldDir, 0700); err != nil {
+	if err = os.Mkdir(oldDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	oldRecord := operationRecord{Request: oldReq, Workspace: store.workspace, WorkspaceID: store.workspaceID, MachineID: store.machineID, Generation: store.generation, WorkerToken: oldToken}
@@ -602,9 +602,9 @@ func TestWindowsLateWorkerCannotAdoptNewReservation(t *testing.T) {
 	started, release, done := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "release"), filepath.Join(t.TempDir(), "done")
 	newRelease := ""
 	t.Cleanup(func() {
-		_ = os.WriteFile(release, []byte("release"), 0600)
+		_ = os.WriteFile(release, []byte("release"), 0o600)
 		if newRelease != "" {
-			_ = os.WriteFile(newRelease, []byte("release"), 0600)
+			_ = os.WriteFile(newRelease, []byte("release"), 0o600)
 		}
 	})
 	oldCmd := exec.Command(os.Args[0], "operation-worker", "--state-dir", store.root, "--id", id)
@@ -648,8 +648,8 @@ func TestWindowsLateWorkerCannotAdoptNewReservation(t *testing.T) {
 		submitted <- submitResult{receipt: r, err: e}
 	}()
 	t.Cleanup(func() {
-		_ = os.WriteFile(release, []byte("release"), 0600)
-		_ = os.WriteFile(newRelease, []byte("release"), 0600)
+		_ = os.WriteFile(release, []byte("release"), 0o600)
+		_ = os.WriteFile(newRelease, []byte("release"), 0o600)
 		select {
 		case <-submitFinished:
 		case <-time.After(10 * time.Second):
@@ -682,7 +682,7 @@ func TestWindowsLateWorkerCannotAdoptNewReservation(t *testing.T) {
 		}
 		t.Fatalf("new reservation did not hold its lock byte: %v", lockErr)
 	}
-	if err = os.WriteFile(release, []byte("release"), 0600); err != nil {
+	if err = os.WriteFile(release, []byte("release"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	waitForTestFile(t, done)
@@ -701,7 +701,7 @@ func TestWindowsLateWorkerCannotAdoptNewReservation(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(store.workspace, "ran")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("late worker executed new request: %v", err)
 	}
-	if err = os.WriteFile(newRelease, []byte("release"), 0600); err != nil {
+	if err = os.WriteFile(newRelease, []byte("release"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	result := <-submitted
@@ -873,7 +873,7 @@ func TestWindowsOperationNestedOuterJobDeniesBreakaway(t *testing.T) {
 	inner = 0
 	windows.CloseHandle(outer)
 	outer = 0
-	if err := os.WriteFile(filepath.Join(cfg.Workspace, "release"), []byte("release"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.Workspace, "release"), []byte("release"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := waitReceipt(t, func() (OperationReceipt, error) { return store.Query(id) }, func(r OperationReceipt) bool {

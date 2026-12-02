@@ -16,7 +16,7 @@ func TestLocalBinding(t *testing.T) {
 	if info.ID == "" || info.Backend != "local" || info.State != Running {
 		t.Fatalf("bad info: %+v", info)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "keep"), []byte("data"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "keep"), []byte("data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Close(); err != nil {

@@ -6,8 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"golang.org/x/sys/windows"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
 func TestServiceTokenFile(t *testing.T) {
@@ -17,7 +18,7 @@ func TestServiceTokenFile(t *testing.T) {
 	}
 	p := filepath.Join(dir, "token")
 	token := strings.Repeat("a", 64)
-	if err := os.WriteFile(p, []byte(token+"\r\n"), 0600); err != nil {
+	if err := os.WriteFile(p, []byte(token+"\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readServiceToken(p)

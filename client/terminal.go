@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
@@ -55,12 +56,15 @@ func (t *Terminal) Send(msg v1.TerminalMessage) error {
 	}
 	return t.conn.WriteJSON(msg)
 }
+
 func (t *Terminal) Input(data []byte) error {
 	return t.Send(v1.TerminalMessage{Type: "input", Data: data})
 }
+
 func (t *Terminal) Resize(rows, cols uint16) error {
 	return t.Send(v1.TerminalMessage{Type: "resize", Rows: rows, Cols: cols})
 }
+
 func (t *Terminal) Next() (v1.TerminalMessage, error) {
 	var msg v1.TerminalMessage
 	err := t.conn.ReadJSON(&msg)
@@ -69,6 +73,7 @@ func (t *Terminal) Next() (v1.TerminalMessage, error) {
 	}
 	return msg, err
 }
+
 func (t *Terminal) Close() error {
 	t.once.Do(func() {
 		if t.stop != nil {

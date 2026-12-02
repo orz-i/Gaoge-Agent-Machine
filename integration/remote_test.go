@@ -30,10 +30,11 @@ type testCA struct {
 
 func certFile(t *testing.T, path, typ string, der []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0600); err != nil {
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func serial(t *testing.T) *big.Int {
 	t.Helper()
 	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -42,6 +43,7 @@ func serial(t *testing.T) *big.Int {
 	}
 	return n
 }
+
 func makeCA(t *testing.T, dir, name string) testCA {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -61,6 +63,7 @@ func makeCA(t *testing.T, dir, name string) testCA {
 	certFile(t, path, "CERTIFICATE", der)
 	return testCA{cert, key, path}
 }
+
 func issue(t *testing.T, dir, name string, ca testCA, server bool) (string, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -157,12 +157,14 @@ func (t *ContainerTerminal) Write(p []byte) (int, error) {
 	}
 	return total, nil
 }
+
 func (t *ContainerTerminal) Resize(size TerminalSize) error {
 	if size.Rows == 0 || size.Cols == 0 {
 		return errors.New("positive terminal size required")
 	}
 	return t.send(guestTerminalFrame{Type: "resize", Size: size})
 }
+
 func (t *ContainerTerminal) Wait(ctx context.Context) (ProcessResult, error) {
 	select {
 	case <-t.done:
@@ -171,6 +173,7 @@ func (t *ContainerTerminal) Wait(ctx context.Context) (ProcessResult, error) {
 		return ProcessResult{}, ctx.Err()
 	}
 }
+
 func (t *ContainerTerminal) Close() error {
 	t.closeOnce.Do(func() {
 		t.cancel()

@@ -19,17 +19,21 @@ func (c *Client) OpenBrowser(ctx context.Context, mid string) (v1.ComputerSessio
 	err := c.json(ctx, "POST", mp(mid)+"/browsers", nil, &r)
 	return r, err
 }
+
 func (c *Client) CloseBrowser(ctx context.Context, mid, id string) error {
 	return c.json(ctx, "DELETE", browserPath(mid, id), nil, nil)
 }
+
 func (c *Client) BrowserPage(ctx context.Context, mid, id string) (v1.BrowserPage, error) {
 	var r v1.BrowserPage
 	err := c.json(ctx, "GET", browserPath(mid, id)+"/page", nil, &r)
 	return r, err
 }
+
 func (c *Client) BrowserAction(ctx context.Context, mid, id string, action v1.BrowserAction) error {
 	return c.json(ctx, "POST", browserPath(mid, id)+"/actions", action, nil)
 }
+
 func (c *Client) BrowserScreenshot(ctx context.Context, mid, id string) ([]byte, error) {
 	return c.screenshot(ctx, browserPath(mid, id)+"/screenshot")
 }
@@ -39,12 +43,15 @@ func (c *Client) OpenDesktop(ctx context.Context, mid string, req v1.DesktopCrea
 	err := c.json(ctx, "POST", mp(mid)+"/desktops", req, &r)
 	return r, err
 }
+
 func (c *Client) CloseDesktop(ctx context.Context, mid, id string) error {
 	return c.json(ctx, "DELETE", desktopPath(mid, id), nil, nil)
 }
+
 func (c *Client) DesktopScreenshot(ctx context.Context, mid, id string) ([]byte, error) {
 	return c.screenshot(ctx, desktopPath(mid, id)+"/screenshot")
 }
+
 func (c *Client) TransferDesktopControl(ctx context.Context, mid, id, mode string) (v1.DesktopControl, error) {
 	var r v1.DesktopControl
 	err := c.json(ctx, "POST", desktopPath(mid, id)+"/control", struct {
@@ -52,6 +59,7 @@ func (c *Client) TransferDesktopControl(ctx context.Context, mid, id, mode strin
 	}{mode}, &r)
 	return r, err
 }
+
 func (c *Client) DesktopAction(ctx context.Context, mid, id string, action v1.DesktopAction) error {
 	return c.json(ctx, "POST", desktopPath(mid, id)+"/actions", action, nil)
 }

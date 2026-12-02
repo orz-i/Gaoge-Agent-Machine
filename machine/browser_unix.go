@@ -10,7 +10,7 @@ import (
 
 // browserExecutable reports whether the regular file at path may be run.
 func browserExecutable(path string, info os.FileInfo) bool {
-	return info.Mode().Perm()&0111 != 0
+	return info.Mode().Perm()&0o111 != 0
 }
 
 // profileBusy reports a profile removal error caused by a late writer.

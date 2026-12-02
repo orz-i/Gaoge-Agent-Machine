@@ -120,7 +120,7 @@ func TestPrivateDirAndFile(t *testing.T) {
 		t.Fatalf("existing directory: %v", err)
 	}
 	file := filepath.Join(dir, "token")
-	if err := os.WriteFile(file, []byte("secret"), 0600); err != nil {
+	if err := os.WriteFile(file, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkFile(file); err != nil {
@@ -151,7 +151,7 @@ func TestPrivateDirAndFile(t *testing.T) {
 	grantUsers(t, other, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
 	wantUsersRejected(t, "directory granting Users", CheckPrivateDir(other))
 	child := filepath.Join(other, "token")
-	if err := os.WriteFile(child, []byte("secret"), 0600); err != nil {
+	if err := os.WriteFile(child, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	wantUsersRejected(t, "file inheriting Users", checkFile(child))
@@ -163,7 +163,7 @@ func TestNullDACLRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "token")
-	if err := os.WriteFile(file, nil, 0600); err != nil {
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A protected NULL DACL grants everyone full access.

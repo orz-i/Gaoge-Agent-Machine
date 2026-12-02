@@ -53,13 +53,13 @@ func TestRemoteDockerNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(serverDir, "operator-ca.pem"), pem, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(serverDir, "operator-ca.pem"), pem, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var raw [32]byte
 	rand.Read(raw[:])
 	token := hex.EncodeToString(raw[:])
-	if err := os.WriteFile(filepath.Join(serverDir, "token"), []byte(token), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(serverDir, "token"), []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

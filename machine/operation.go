@@ -490,7 +490,7 @@ func (s *Operations) Cancel(ctx context.Context, id string) (OperationReceipt, e
 	if err != nil || r.Terminal() || r.State == OperationUnknown {
 		return r, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "cancel"), os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(filepath.Join(dir, "cancel"), os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return r, err
 	}
@@ -669,12 +669,12 @@ func runOperationWorker(root, id string, lock *os.File, beforeAdopt func() error
 		return finish(OperationFailed, err)
 	}
 	defer m.Close()
-	stdout, err := os.OpenFile(filepath.Join(dir, "stdout"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	stdout, err := os.OpenFile(filepath.Join(dir, "stdout"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return finish(OperationFailed, err)
 	}
 	defer stdout.Close()
-	stderr, err := os.OpenFile(filepath.Join(dir, "stderr"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	stderr, err := os.OpenFile(filepath.Join(dir, "stderr"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return finish(OperationFailed, err)
 	}

@@ -235,6 +235,7 @@ func (s *Server) closeComputer(w http.ResponseWriter, r *http.Request, kind stri
 func (s *Server) closeBrowser(w http.ResponseWriter, r *http.Request) {
 	s.closeComputer(w, r, "browser")
 }
+
 func (s *Server) closeDesktop(w http.ResponseWriter, r *http.Request) {
 	s.closeComputer(w, r, "desktop")
 }
@@ -321,6 +322,7 @@ func (s *Server) browserScreenshot(w http.ResponseWriter, r *http.Request) {
 		return sendScreenshot(w, data)
 	})
 }
+
 func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
 	s.withComputer(w, r, "desktop", func(ctx context.Context, c *computerSession) error {
 		data, err := c.desktop.Screenshot(ctx)
@@ -330,6 +332,7 @@ func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
 		return sendScreenshot(w, data)
 	})
 }
+
 func (s *Server) transferDesktop(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Mode string `json:"mode"`
@@ -347,6 +350,7 @@ func (s *Server) transferDesktop(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 }
+
 func (s *Server) desktopAction(w http.ResponseWriter, r *http.Request) {
 	var req v1.DesktopAction
 	if !readJSON(w, r, &req) {

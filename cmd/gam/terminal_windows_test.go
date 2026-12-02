@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 	"golang.org/x/sys/windows"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 const ttyHelperEnv = "GAM_TEST_TTY_ARGS"

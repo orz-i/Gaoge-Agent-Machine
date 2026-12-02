@@ -73,7 +73,7 @@ func (m *Local) MkdirAll(name string) error {
 	if m.info.State != Running {
 		return ErrClosed
 	}
-	return m.root.MkdirAll(name, 0700)
+	return m.root.MkdirAll(name, 0o700)
 }
 
 // streamRoot pins the workspace without holding the lifecycle lock while a
@@ -150,7 +150,7 @@ func (m *Local) Upload(name string, src io.Reader) (int64, error) {
 	var token [16]byte
 	rand.Read(token[:])
 	tmp := filepath.Join(filepath.Dir(name), ".gam-upload-"+hex.EncodeToString(token[:]))
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return 0, err
 	}

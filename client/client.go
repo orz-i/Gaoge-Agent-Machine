@@ -122,22 +122,27 @@ func (c *Client) ListMachines(ctx context.Context) ([]v1.Machine, error) {
 	err := c.json(ctx, "GET", "/machines", nil, &r)
 	return r, err
 }
+
 func (c *Client) CreateMachine(ctx context.Context, req v1.CreateMachine) (v1.Machine, error) {
 	var r v1.Machine
 	err := c.json(ctx, "POST", "/machines", req, &r)
 	return r, err
 }
+
 func (c *Client) InspectMachine(ctx context.Context, id string) (v1.Machine, error) {
 	var r v1.Machine
 	err := c.json(ctx, "GET", mp(id), nil, &r)
 	return r, err
 }
+
 func (c *Client) StartMachine(ctx context.Context, id string) error {
 	return c.json(ctx, "POST", mp(id)+"/start", nil, nil)
 }
+
 func (c *Client) StopMachine(ctx context.Context, id string) error {
 	return c.json(ctx, "POST", mp(id)+"/stop", nil, nil)
 }
+
 func (c *Client) RemoveMachine(ctx context.Context, id string) error {
 	return c.json(ctx, "DELETE", mp(id), nil, nil)
 }
@@ -147,11 +152,13 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]v1.Workspace, error) {
 	err := c.json(ctx, "GET", "/workspaces", nil, &r)
 	return r, err
 }
+
 func (c *Client) CreateWorkspace(ctx context.Context) (v1.Workspace, error) {
 	var r v1.Workspace
 	err := c.json(ctx, "POST", "/workspaces", nil, &r)
 	return r, err
 }
+
 func (c *Client) RemoveWorkspace(ctx context.Context, id string) error {
 	return c.json(ctx, "DELETE", "/workspaces/"+segment(id), nil, nil)
 }
@@ -161,12 +168,15 @@ func (c *Client) List(ctx context.Context, id, path string) ([]machine.Entry, er
 	err := c.json(ctx, "GET", qp(mp(id)+"/files", url.Values{"path": {path}}), nil, &r)
 	return r, err
 }
+
 func (c *Client) MkdirAll(ctx context.Context, id, path string) error {
 	return c.json(ctx, "POST", qp(mp(id)+"/directories", url.Values{"path": {path}}), nil, nil)
 }
+
 func (c *Client) RemoveFile(ctx context.Context, id, path string) error {
 	return c.json(ctx, "DELETE", filePath(id, path), nil, nil)
 }
+
 func (c *Client) Upload(ctx context.Context, id, path string, src io.Reader) (int64, error) {
 	resp, err := c.request(ctx, "PUT", filePath(id, path), "application/octet-stream", src)
 	if err != nil {
@@ -177,6 +187,7 @@ func (c *Client) Upload(ctx context.Context, id, path string, src io.Reader) (in
 	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r)
 	return r.Bytes, err
 }
+
 func (c *Client) Download(ctx context.Context, id, path string, dst io.Writer) (int64, error) {
 	resp, err := c.request(ctx, "GET", filePath(id, path), "", nil)
 	if err != nil {
@@ -189,6 +200,7 @@ func (c *Client) Download(ctx context.Context, id, path string, dst io.Writer) (
 	}
 	return n, err
 }
+
 func (c *Client) receipt(ctx context.Context, method, path string, req any) (machine.OperationReceipt, error) {
 	var r machine.OperationReceipt
 	err := c.json(ctx, method, path, req, &r)
@@ -198,15 +210,19 @@ func (c *Client) receipt(ctx context.Context, method, path string, req any) (mac
 	}
 	return r, err
 }
+
 func (c *Client) SubmitOperation(ctx context.Context, mid, id string, req machine.OperationRequest) (machine.OperationReceipt, error) {
 	return c.receipt(ctx, "PUT", op(mid, id), req)
 }
+
 func (c *Client) QueryOperation(ctx context.Context, mid, id string) (machine.OperationReceipt, error) {
 	return c.receipt(ctx, "GET", op(mid, id), nil)
 }
+
 func (c *Client) CancelOperation(ctx context.Context, mid, id string) (machine.OperationReceipt, error) {
 	return c.receipt(ctx, "POST", op(mid, id)+"/cancel", nil)
 }
+
 func (c *Client) ReadOutput(ctx context.Context, mid, id, stream string, offset int64, limit int) (machine.OutputChunk, error) {
 	var r machine.OutputChunk
 	err := c.json(ctx, "GET", qp(op(mid, id)+"/output", url.Values{"stream": {stream}, "offset": {strconv.FormatInt(offset, 10)}, "limit": {strconv.Itoa(limit)}}), nil, &r)

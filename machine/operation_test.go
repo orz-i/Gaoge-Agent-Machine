@@ -119,7 +119,7 @@ func TestOperationUnknownDoesNotReplay(t *testing.T) {
 	}
 	req := OperationRequest{Command: Command{Args: []string{"/bin/sh", "-c", "printf bad > replayed"}, Dir: "."}}
 	dir := filepath.Join(state, "lost")
-	if err = os.Mkdir(dir, 0700); err != nil {
+	if err = os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	record := operationRecord{Request: req, Workspace: store.workspace, WorkspaceID: store.workspaceID, MachineID: store.machineID, Generation: store.generation}
@@ -158,7 +158,7 @@ func TestIncompletePrivateReservationDoesNotStrandID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(stage, "request.json"), []byte("incomplete"), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(stage, "request.json"), []byte("incomplete"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A crash before atomic publication has no public operation identity.

@@ -1,4 +1,16 @@
-# Shell entrypoints must remain runnable in Linux/WSL and macOS checkouts.
+# Reproducible checkouts, including hosts configured with core.autocrlf=true.
+* text=auto
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
 *.sh text eol=lf
-# Dockerfiles are read by the Linux Docker builder; keep LF in Windows checkouts.
+*.ps1 text eol=lf
+*.psd1 text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.editorconfig text eol=lf
 Dockerfile* text eol=lf

@@ -43,7 +43,7 @@ func TestWorkspaceFileOperations(t *testing.T) {
 func TestWorkspaceFileEscapeAndClose(t *testing.T) {
 	dir, outside := t.TempDir(), t.TempDir()
 	secret := filepath.Join(outside, "file")
-	if err := os.WriteFile(secret, []byte("outside"), 0600); err != nil {
+	if err := os.WriteFile(secret, []byte("outside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {

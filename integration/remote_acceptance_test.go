@@ -430,7 +430,7 @@ func acceptancePrepareRestart(t *testing.T, ctx context.Context, cfg remoteAccep
 	if err != nil {
 		t.Fatal("cannot encode private restart checkpoint")
 	}
-	f, err := os.OpenFile(checkpoint, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := os.OpenFile(checkpoint, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal("cannot reserve private restart checkpoint; preserve operation ID")
 	}
@@ -463,7 +463,7 @@ func acceptanceVerifyRestart(t *testing.T, ctx context.Context, cfg remoteAccept
 	acceptanceIdentity(t, r, again)
 	receipt := acceptanceFinish(t, ctx, cfg, c, "restart", cp)
 	data, err := json.MarshalIndent(receipt, "", "  ")
-	if err != nil || os.WriteFile(checkpoint+".receipt", data, 0600) != nil {
+	if err != nil || os.WriteFile(checkpoint+".receipt", data, 0o600) != nil {
 		t.Fatal("cannot retain private final restart receipt")
 	}
 	acceptanceCleanup(t, ctx, cfg, c, "restart", "count", "release")
@@ -522,7 +522,7 @@ func TestRemoteAcceptanceFixture(t *testing.T) {
 	sc, sk := issue(t, dir, "server", serverCA, true)
 	cc, ck := issue(t, dir, "client", clientCA, false)
 	tokenFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
+	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args = append(args, "--tls-cert", sc, "--tls-key", sk, "--client-ca", clientCA.path)
@@ -543,7 +543,7 @@ func TestRemoteAcceptanceFixture(t *testing.T) {
 	}
 	cfg.BaseURL, cp.Endpoint = p.url, p.url
 	data, err := json.Marshal(cp)
-	if err != nil || os.WriteFile(checkpoint, data, 0600) != nil {
+	if err != nil || os.WriteFile(checkpoint, data, 0o600) != nil {
 		t.Fatal("cannot update local fixture checkpoint")
 	}
 	acceptanceVerifyRestart(t, ctx, cfg, checkpoint)

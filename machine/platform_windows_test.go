@@ -11,7 +11,7 @@ func TestWindowsBrowserExecutable(t *testing.T) {
 	dir := t.TempDir()
 	for name, want := range map[string]bool{"chrome.exe": true, "msedge.EXE": true, "chrome": false, "chrome.cmd": false} {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, nil, 0600); err != nil {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(path)

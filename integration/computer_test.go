@@ -27,11 +27,11 @@ func computerServiceArgs(t *testing.T) ([]string, string) {
 	rand.Read(raw[:])
 	token := hex.EncodeToString(raw[:])
 	file := filepath.Join(root, "token")
-	if err := os.WriteFile(file, []byte(token), 0600); err != nil {
+	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	workspace := filepath.Join(root, "workspace")
-	if err := os.Mkdir(workspace, 0700); err != nil {
+	if err := os.Mkdir(workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return []string{"--token-file", file, "--workspace", workspace, "--state-dir", filepath.Join(root, "state")}, token

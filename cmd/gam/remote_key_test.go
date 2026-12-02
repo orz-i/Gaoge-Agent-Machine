@@ -9,7 +9,7 @@ import (
 
 func TestLoadRemoteTLSRejectsNonPrivateKey(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "server.key")
-	if err := os.WriteFile(key, []byte("not a key"), 0600); err != nil {
+	if err := os.WriteFile(key, []byte("not a key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	makeNonPrivateServerTLSKey(t, key)

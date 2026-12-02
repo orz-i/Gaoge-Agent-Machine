@@ -7,7 +7,7 @@ import "os"
 // MkdirAllPrivate creates path and any missing parents accessible only to
 // the current user (0700). Existing directories are left unchanged.
 func MkdirAllPrivate(path string) error {
-	return os.MkdirAll(path, 0700)
+	return os.MkdirAll(path, 0o700)
 }
 
 // CheckPrivateDir reports ErrNotPrivate unless path is a directory with no
@@ -17,7 +17,7 @@ func CheckPrivateDir(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return ErrNotPrivate
 	}
 	return nil
@@ -30,7 +30,7 @@ func CheckPrivateFile(f *os.File) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return ErrNotPrivate
 	}
 	return nil

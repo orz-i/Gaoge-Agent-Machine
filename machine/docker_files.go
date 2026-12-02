@@ -52,11 +52,13 @@ func (d *Docker) RemoveFile(ctx context.Context, id, name string) error {
 	return d.guestFile(ctx, id, "rm", name, nil, nil)
 }
 
-type byteCounter struct{ n int64 }
-type countingReader struct {
-	io.Reader
-	count *byteCounter
-}
+type (
+	byteCounter    struct{ n int64 }
+	countingReader struct {
+		io.Reader
+		count *byteCounter
+	}
+)
 
 func (r countingReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
