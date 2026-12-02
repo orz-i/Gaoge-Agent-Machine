@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -38,7 +39,7 @@ func TestRemoteDockerNode(t *testing.T) {
 	root := t.TempDir()
 	serverDir, clientDir := filepath.Join(root, "server"), filepath.Join(root, "client")
 	for _, dir := range []string{serverDir, clientDir} {
-		if err := os.Mkdir(dir, 0700); err != nil {
+		if err := platform.MkdirAllPrivate(dir); err != nil {
 			t.Fatal(err)
 		}
 	}

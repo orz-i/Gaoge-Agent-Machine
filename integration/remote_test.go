@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -93,7 +94,10 @@ func TestRemoteService(t *testing.T) {
 		t.Skip("set GAM_SERVER_BINARY to run cross-process mTLS test")
 	}
 	args, token := computerServiceArgs(t)
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "credentials")
+	if err := platform.MkdirAllPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
 	serverCA := makeCA(t, dir, "server-ca")
 	clientCA := makeCA(t, dir, "client-ca")
 	otherCA := makeCA(t, dir, "other-ca")

@@ -4,8 +4,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"os"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
 // loadRemoteTLS enables direct, explicitly enrolled private-node access.
@@ -17,7 +20,15 @@ func loadRemoteTLS(certFile, keyFile, clientCA string) (*tls.Config, error) {
 	if certFile == "" || keyFile == "" || clientCA == "" {
 		return nil, errors.New("TLS requires certificate, key and client CA together")
 	}
-	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	keyPEM, err := platform.ReadPrivateFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("TLS private key file must be private (%s): %w", platform.NotPrivateReason(err, "0600"), err)
+	}
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return nil, err
 	}
