@@ -19,7 +19,7 @@ func browserExecutable(path string, info os.FileInfo) bool {
 // profileBusy reports a profile removal error caused by a late writer or a
 // Chromium child process that still holds a file open.
 func profileBusy(err error) bool {
-	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_DIR_NOT_EMPTY)
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }
 
 // browserProcess holds a kill-on-close Job Object for the browser process.

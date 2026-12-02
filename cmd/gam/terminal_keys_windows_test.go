@@ -34,6 +34,32 @@ func TestWin32InputModeFilter(t *testing.T) {
 	}
 }
 
+func TestWin32InputModeFilterStreaming(t *testing.T) {
+	for _, tt := range []struct{ in, want string }{
+		{"plain text", "plain text"},
+		{"\x1b[?9001h\x1b[?9001l", ""},
+		{"\x1b\x1b[?9001h\x1b[D\x1b[?1004h\x1b[?9001l!", "\x1b\x1b[D\x1b[?1004h!"},
+		{"\x1b[?9001x\x1b[?9001", "\x1b[?9001x\x1b[?9001"},
+	} {
+		for chunk := 1; chunk <= len(tt.in); chunk++ {
+			var buf bytes.Buffer
+			f := &win32InputModeFilter{w: &buf}
+			for off := 0; off < len(tt.in); off += chunk {
+				part := tt.in[off:min(off+chunk, len(tt.in))]
+				if n, err := f.Write([]byte(part)); err != nil || n != len(part) {
+					t.Fatalf("chunk %d: write %d, %v", chunk, n, err)
+				}
+			}
+			if err := f.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if got := buf.String(); got != tt.want {
+				t.Fatalf("input %q, chunk %d: got %q, want %q", tt.in, chunk, got, tt.want)
+			}
+		}
+	}
+}
+
 var vtSequence = regexp.MustCompile("\x1b(\\[[0-9;?]*[ -/]*[@-~]|\\][^\a\x1b]*(\a|\x1b\\\\)|[@-Z\\\\-_])")
 
 // TestWindowsTTYKeys types into `gam tty` through a pseudoconsole the bytes

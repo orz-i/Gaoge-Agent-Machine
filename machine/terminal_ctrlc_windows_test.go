@@ -3,11 +3,90 @@ package machine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestWindowsCreateWithCtrlCRestoresState(t *testing.T) {
+	setIgnored := func(t *testing.T, ignored bool) {
+		t.Helper()
+		flag := uintptr(0)
+		if ignored {
+			flag = 1
+		}
+		if r, _, err := procSetConsoleCtrlHandler.Call(0, flag); r == 0 {
+			t.Fatal(err)
+		}
+	}
+	initial := ignoresCtrlC()
+	t.Cleanup(func() { setIgnored(t, initial) })
+	failure := errors.New("create failed")
+	for _, tt := range []struct {
+		name    string
+		ignored bool
+	}{{"enabled", false}, {"ignored", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			setIgnored(t, tt.ignored)
+			for _, want := range []error{nil, failure} {
+				got := createWithCtrlC(func() error {
+					if ignoresCtrlC() {
+						t.Error("child would inherit ignored Ctrl+C")
+					}
+					return want
+				})
+				if got != want || ignoresCtrlC() != tt.ignored {
+					t.Fatalf("create returned %v, want %v; ignored = %v, want %v", got, want, ignoresCtrlC(), tt.ignored)
+				}
+			}
+			func() {
+				defer func() {
+					if got := recover(); got != failure {
+						t.Errorf("create panic = %v, want %v", got, failure)
+					}
+				}()
+				_ = createWithCtrlC(func() error { panic(failure) })
+			}()
+			if ignoresCtrlC() != tt.ignored {
+				t.Fatal("panic did not restore Ctrl+C state")
+			}
+
+			const workers = 16
+			var active atomic.Int32
+			results := make(chan error, workers)
+			start := make(chan struct{})
+			for range workers {
+				go func() {
+					<-start
+					results <- createWithCtrlC(func() error {
+						n := active.Add(1)
+						defer active.Add(-1)
+						if n != 1 {
+							return errors.New("concurrent Ctrl+C state changes")
+						}
+						time.Sleep(time.Millisecond)
+						if ignoresCtrlC() {
+							return errors.New("child would inherit ignored Ctrl+C")
+						}
+						return failure
+					})
+				}()
+			}
+			close(start)
+			for range workers {
+				if err := <-results; err != failure {
+					t.Error(err)
+				}
+			}
+			if ignoresCtrlC() != tt.ignored {
+				t.Fatal("concurrent creates did not restore Ctrl+C state")
+			}
+		})
+	}
+}
 
 // A terminal program receives the Ctrl+C typed into its pseudoconsole even
 // when GAM itself ignores Ctrl+C, as it does when started with
