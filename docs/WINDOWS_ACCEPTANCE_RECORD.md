@@ -76,10 +76,14 @@ pwsh -NoProfile -File .\scripts\verify-v03.ps1
 
 ## 未执行范围与清理
 
-Windows 10、Windows/arm64 实机、macOS 原生、真实注销再登录及任意不可脱离
-外层 Job 的行为未在本轮执行。arm64 和 macOS 的交叉编译不计作原生运行。
-TLS 私钥 ACL、ReFS 128 位文件身份等此前规划的独立遗留项未在本轮扩展实现；
-GAM-21 的 Windows 应用桌面评估也不属于 GAM-20。
+Windows 10、Windows/arm64 实机、macOS 原生及真实注销再登录仍未执行。
+GAM-20 原始验收未覆盖外层 Job 约束；本轮后续只补测下述两种 Job 配置，不能
+推广为对所有 Job 嵌套/脱离组合的结论。arm64 和 macOS 的交叉编译不计作原生运行。
+本记录冻结于 GAM-20 验收时；当时 TLS 私钥 ACL 与 GAM-21 尚未覆盖。后续 M6
+收口补上 TLS 私钥私有性检查及正反测试，并实测 Windows Operation 迟到 worker
+与同 ID 新预留、普通/nested Job 关闭的观察结果，详见[规划收口记录](PLAN.md)。
+GAM-21 只读评估见[Windows 桌面评估](WINDOWS_DESKTOP_EVALUATION.md)。ReFS 128 位
+文件身份等平台补测仍未完成，不属于本轮 GAM-20 阻塞项。
 
 本轮 PowerShell 入口创建的临时 Guest 标签、容器、卷和临时状态按各自 finally
 清理；既有 `gam-w19:guest` / `gam-w19:desktop` 镜像不属于本轮资源，予以保留。
@@ -89,8 +93,10 @@ GAM-21 的 Windows 应用桌面评估也不属于 GAM-20。
 计划任务在独立临时注册项中执行，原宿主退出后 worker 仍存活，同一任务重启后
 原 Operation 保持 running，AcceptedAt 不变，完成后启动和副作用计数均为 1。
 实际取消返回 cancelled/-1，父子进程均退出，心跳停止，再次取消保持原终态。
-服务和 worker 的 `IsProcessInJob` 均为 1；本轮证明的是该宿主上实际任务停止
-后的存活行为，不推断所有外层 Job 都允许脱离。测试任务、进程、监听和运行时
+服务和 worker 的 `IsProcessInJob` 均为 1；该计划任务宿主上的实际停止不会杀死
+已脱离的 worker，不推断所有外层 Job 都允许脱离。M6 收尾另测当前 Job 不允许
+breakaway 及 inner 允许 / outer 禁止的 nested Job；两者都可接受 Operation，关闭
+Job 后查询为 `unknown`，重复提交不重放。测试任务、进程、监听和运行时
 文件均已清理，独立复查通过。没有重新登录、重启设备或改动其他用户任务。
 
 ## 后续双设备补验

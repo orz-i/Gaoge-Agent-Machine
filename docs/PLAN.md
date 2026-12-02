@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。已验收服务端版本为 v0.3.0-rc.2，M4 源码基线为 v0.3.0-rc.3。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～19 主体实现已合入 main；GAM-20 已按本轮 Windows 单机原生范围验收收口，见 Windows 验收记录。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞本轮收口。GAM-21 评估及 M7 语义计算能力（v0.5，第 10 节）尚未实施。
+状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～20 主体功能及单机验收已完成；GAM-21 评估、TLS 私钥私有性校验和 Operation 边界补测已完成。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞 GAM-20 或 v0.4 收口。v0.4.0 本地发布准备见[发布说明](releases/v0.4.0.md)；正式提交、标签和远端发布状态以最终发布操作为准。M7 语义计算能力（v0.5，第 10 节）尚未实施。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -143,9 +143,11 @@ v0.3.0-rc.3：准备 M4 收口后的候选源码基线；保留现有 Core、Ser
 
 验证（合并后的 main）：Windows 11 amd64 原生 `go build`、`go vet`、`go test ./...` 通过。设置 `GAM_SERVER_BINARY`、`GAM_DOCKER_IMAGE=node:24-bookworm-slim`、`GAM_DOCKER_GUEST_IMAGE`/`GAM_DOCKER_DESKTOP_IMAGE`（由上述 `.ps1` 构建，基础镜像 node:24-bookworm-slim）、`GAM_DOCKER_VOLUME_IMAGE=postgres:16-alpine`、`GAM_BROWSER_EXECUTABLE`（Edge）、`GAM_REMOTE_DOCKER_IMAGE`/`GAM_REMOTE_LINUX_BINARY` 后，`CGO_ENABLED=1`（llvm-mingw）`go test -race ./...` 全部通过，仅 `TestRemoteAcceptance`、`TestRemoteAcceptanceFixture` 和两个 helper 跳过。覆盖范围：`TestServerProcess`（本机文件、ConPTY、持久 Operation 在服务重启后的 SSE 续接、去重、冲突与取消；容器 Machine 生命周期、工作区卷、guest 文件 API、容器 Operation、Guest PTY 及服务重启后恢复）、`TestRemoteService`（mTLS）、`TestBrowserService`、`TestDesktopService`（PNG、click/type/key、控制权转移、旧令牌拒绝、关闭、停止/重启）、`TestServeConsoleClose`（关闭控制台窗口后服务在 90ms 内以 0 退出，浏览器 profile 已回收）、`TestRemoteDockerNode`，以及 machine 包的 Docker/Desktop/Browser 测试（Docker Desktop desktop-linux，Engine 29.9.2）。用户级安装的 Chrome 跑 `TestBrowserService`、`TestServeConsoleClose`、`TestBrowserAcceptance` 通过。在分支上（产品代码与合并后相同），`TestServerProcess` 在不设 Docker 端点（SDK 默认 `npipe:////./pipe/docker_engine`）和设 `GAM_DOCKER_HOST=npipe:////./pipe/dockerDesktopLinuxEngine` 两种情况下都通过。`.ps1` 构建脚本在 PowerShell 5.1 与 7 下运行通过（含 PowerShell 内重定向 stderr 的情况）；构建失败时抛出带退出码的错误，并清理临时目录。计划任务没有在本机注册：`-WhatIf` 在 5.1/7 下输出的命令行引号正确；以非提权用户通过 Task Scheduler COM 的 `TASK_VALIDATE_ONLY` 校验了等价定义（登录触发、Interactive），校验通过且没有留下任务。README 中创建 Token 与运行 `gam serve` 的步骤在临时目录中用 PowerShell 5.1 实际执行通过（`/v1/machines` 返回 local）。`GOOS=darwin`/`linux`（amd64/arm64）与 windows/arm64 `go vet` 通过。WSL2 Rocky Linux `go vet` 与 `go test -race ./...`（gcc 11.5）通过；设置 `GAM_SERVER_BINARY` 与 google-chrome 后 integration `-race` 通过（Desktop 与 RemoteDockerNode 未设镜像，跳过）。尚未验证：计划任务实际注册、登录后启动，`Stop-ScheduledTask` 能否优雅关闭、是否会结束脱离的 Operation worker；真实控制台中的交互式 Ctrl+C（测试使用 `CTRL_BREAK_EVENT` 和关闭窗口）；Windows 作为被测 Server 的远端验收（GAM-20）；windows/arm64 实际运行；macOS 原生复测。本轮创建的容器、卷和镜像（gam-w19r:*）已清理；此前留下的 gam-w19:guest/desktop 镜像，以及 `%TEMP%` 下一个 19:22 创建的 `gam-browser-profile-*` 目录，均非本轮创建，未删除。
 
-2026-12-02（GAM-20 单机原生验收收口）：按用户确认的可用单机范围完成 Windows 11 amd64 v0.1～v0.3 PowerShell 等价验收，`verify-v03.ps1` 包含 v0.2 与 Docker 私有节点验收。配置原生稳定 Server、从本轮源码构建的 Guest/Desktop 镜像和 Edge 后，全包 `-race` 通过；本机 mTLS A～F（含真实 Windows 命令、SSE 双流偏移、取消及 PTY 进程 PID 回收、服务重启恢复）通过。当前用户计划任务实际注册、手动启动、`Stop-ScheduledTask`、原 worker 存活、同任务重启后查询/去重/偏移续读/副作用一次，以及取消整棵进程树，共 25 项检查通过；未注销再登录，只核对登录触发器定义。WSL2 Rocky Linux 的 vet、全包 race 与实际 Linux 服务/mTLS/A～F 通过；darwin/linux amd64/arm64、windows/arm64 的 vet、服务构建和全包测试编译链接通过，交叉产物未执行。修正浏览器强杀后的短暂 Access Denied 清理竞争、含空格 profile 路径的测试回收，以及 PowerShell 验收的原始字节输入、失败传播和环境还原。Windows 作为 Server 的真实双设备 A～F 因没有第二台设备，依本轮范围调整为后续补充，不阻塞本项完成。未创建 v0.4 标签或正式 Release，未扩展 GAM-21。详见 [Windows 验收记录](WINDOWS_ACCEPTANCE_RECORD.md)。
+2026-12-02（GAM-20 单机原生验收收口）：按用户确认的可用单机范围完成 Windows 11 amd64 v0.1～v0.3 PowerShell 等价验收，`verify-v03.ps1` 包含 v0.2 与 Docker 私有节点验收。配置原生稳定 Server、从本轮源码构建的 Guest/Desktop 镜像和 Edge 后，全包 `-race` 通过；本机 mTLS A～F（含真实 Windows 命令、SSE 双流偏移、取消及 PTY 进程 PID 回收、服务重启恢复）通过。当前用户计划任务实际注册、手动启动、`Stop-ScheduledTask`、原 worker 存活、同任务重启后查询/去重/偏移续读/副作用一次，以及取消整棵进程树，共 25 项检查通过；未注销再登录，只核对登录触发器定义。WSL2 Rocky Linux 的 vet、全包 race 与实际 Linux 服务/mTLS/A～F 通过；darwin/linux amd64/arm64、windows/arm64 的 vet、服务构建和全包测试编译链接通过，交叉产物未执行。修正浏览器强杀后的短暂 Access Denied 清理竞争、含空格 profile 路径的测试回收，以及 PowerShell 验收的原始字节输入、失败传播和环境还原。Windows 作为 Server 的真实双设备 A～F 因没有第二台设备，依本轮范围调整为后续补充，不阻塞本项完成。详见 [Windows 验收记录](WINDOWS_ACCEPTANCE_RECORD.md)。
 
-## 9. M6 Windows 原生支持（v0.4 规划）
+2026-12-02（M6 收口与 v0.4.0 本地发布准备）：TLS 服务端与 Client 在解析私钥前使用共享平台私有文件校验（Unix mode、Windows owner/DACL），并有正反测试；Windows 真实跨进程 mTLS 正例和私钥负例通过。Operation 每次预留增加随机 worker token；Windows 30 秒 handoff 超时通过内部时长参数测试，真实迟到子 worker 在同 ID 新 reservation 持有锁时不能执行旧/新请求或改写新 receipt，新 worker 成功且副作用一次。token 去重与无 token 历史记录兼容测试通过。Job 边界实测：普通非 breakaway Job 与 outer 禁止/inner 允许的 nested Job 均可先返回 accepted；关闭 Job 后查询为 unknown，重复提交不重放；不是预先认定的启动缺陷。Windows 11 amd64 `go test ./...`、`go vet ./...`、`CGO_ENABLED=1 go test -race ./...` 通过；Rocky Linux/WSL 的全包 race 与 vet 通过。六个 Darwin/Linux/Windows amd64/arm64 目标均成功构建，Windows 原生版本输出为 0.4.0，SHA256SUMS 已逐项复算。GAM-21 的 Sandbox 新 CLI、Hyper-V 与 UIA 结论见[评估文档](WINDOWS_DESKTOP_EVALUATION.md)。Windows 10、Windows/arm64 实机、macOS 原生、真实登录触发和双设备验证仍为后续补测，不属于本次 GAM-20 阻塞项。发布收口改动按 TLS、Operation、文档和 v0.4 准备分段提交并推送至 `main`；该分支推送包含本地发布准备时已有的 42 个领先提交（统计包括 merge/history，不代表独立功能数）。不创建 `v0.4.0` tag 或正式 Release。制品位于被忽略的 `dist/v0.4.0/`，重现及发布检查见[发布说明](releases/v0.4.0.md)。
+
+## 9. M6 Windows 原生支持（v0.4 已收口范围）
 
 规划日期：2026-11-30。背景：M0～M4 在 macOS 上开发，Windows 起初只作为 WSL2 内的 Linux Client 参与验收（见验收记录），没有原生 Backend。规划时的基线中，`go build ./...` 在 windows/amd64 上失败，Process、PTY、Operation、Desktop 和 CLI 终端带 `darwin || linux` 构建约束，依赖进程组信号、`flock`、`Setsid`、Unix 权限位和 `creack/pty`；这些构建限制已由 GAM-14～19 的实现补齐，当前进度见第 8 节。本里程碑把 Windows 10/11（amd64，arm64 尽力）列为与 macOS/Linux 同级的宿主平台，使用真实 Windows 11 环境开发与验收。
 
@@ -155,7 +157,7 @@ v0.3.0-rc.3：准备 M4 收口后的候选源码基线；保留现有 Core、Ser
 - Local Machine：受信任原生执行，语义与 macOS/Linux 一致（工作区约束文件 API，不约束任意进程）。
 - Container Machine：经 Docker Desktop（Linux 引擎，`npipe` 端点）运行现有 Linux Guest 与 Desktop Guest。
 - Browser：本机 Chrome 或 Edge（Chromium）可执行文件，独立临时 profile。
-- 不包括：Windows 容器、操作 Windows 应用的桌面能力（UIA）。后者需要隔离的 Windows 环境（Windows Sandbox 或 Hyper-V VM），作为 GAM-21 单独评估，不进入本轮交付。
+- 不包括：Windows 容器、操作 Windows 应用的桌面能力（UIA）。GAM-21 已完成 Windows Sandbox / Hyper-V VM 与 UIA 可行性及成本评估；结论见[评估文档](WINDOWS_DESKTOP_EVALUATION.md)，不包含实现交付。
 
 ### 9.2 平台映射
 
@@ -185,7 +187,7 @@ v0.3.0-rc.3：准备 M4 收口后的候选源码基线；保留现有 Core、Ser
 | GAM-18 | PTY | ConPTY 本机终端（输入、输出、resize、退出、关闭回收）；`gam tty` 在 Windows 控制台可用 | 14 |
 | GAM-19 | Server、Docker 与 Computer | Windows 上 `gam serve`；Docker Desktop 容器 Machine、Guest PTY、Desktop Guest；Chrome/Edge Browser；计划任务部署示例 | 15～18 |
 | GAM-20 | v0.4 验收（已完成本轮范围） | Windows 11 原生运行 v0.1～v0.3 等价验收（PowerShell 入口），本机 mTLS A～F 与计划任务启停恢复；依 2026-12-02 本轮范围调整，双设备 A～F 留作后续补充，不作为收口前置；见 [记录](WINDOWS_ACCEPTANCE_RECORD.md) | 14～19 |
-| GAM-21 | Windows 应用桌面（评估） | 评估 Windows Sandbox / Hyper-V VM 作为隔离 Windows Guest 及 UIA 语义层的可行性和成本，只出结论，不实现 | 20 |
+| GAM-21 | Windows 应用桌面（已评估） | 评估 Windows Sandbox / Hyper-V VM 作为隔离 Windows Guest 及 UIA 语义层的可行性和成本；只出结论，不实现；见[评估文档](WINDOWS_DESKTOP_EVALUATION.md) | 20 |
 
 GAM-16 与 GAM-18 可并行。Windows 原生测试必须在 Windows 上实际运行，WSL2 不能代替原生 Windows 验收；同理 Docker Desktop 的 Linux VM 不能代替原生 Linux 验收。
 
