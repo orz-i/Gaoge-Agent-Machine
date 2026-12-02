@@ -1,0 +1,27 @@
+{
+  "name": "@gaoge/agent-machine-browser",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "In-browser local GAM Machine runtime (Phase 0 shared core + Tier 1 WASI P1)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test",
+    "test": "npm run typecheck && npm run test:unit && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "quickjs-emscripten": "^0.31.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
