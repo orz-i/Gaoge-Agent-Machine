@@ -1,7 +1,7 @@
 # 浏览器宿主 WASM Machine 评估
 
 **评估日期：** 2026-12-02
-**状态：** 评估完成；只形成结论、架构边界与分期估算，暂不修改现有 Go Core，也不交付浏览器端实现。
+**状态：** 评估完成，且阶段 0～3 单浏览器基线与 Go `api/v1` 纯协议解耦/JSON Schema 导出已落地（详见 [docs/PLAN.md](PLAN.md#11-browser-machinein-browser-local-wasm2026-12-02-基线)）；Firefox/Safari 跨浏览器实测与完整 Linux 内核镜像压测留作后续补验。
 **目标范围：** 仅 **In-Browser Local Machine**（浏览器页面内直连消费，不引入远端反向隧道或端口监听），覆盖三层级浏览器内计算负载（Tier 1 轻 WASI/脚本、Tier 2 轻 POSIX/Node、Tier 3 完整 Linux VM）。
 **核对方式：** 基于当前仓库源码与本机 Go 1.27.4 工具链执行只读交叉编译探针和标准库源码核查，并结合评估当日（2026-12-02）对 Web 标准（OPFS、Web Locks、COOP/COEP、SharedWorker）及主流浏览器 WASM 沙箱运行时公开文档的实时核对。
 
