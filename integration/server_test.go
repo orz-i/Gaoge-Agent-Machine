@@ -270,8 +270,15 @@ func testPTYAt(t *testing.T, ctx context.Context, c *client.Client, id, dir, goo
 	if !size.MatchString(text) || !strings.Contains(text, "value:hello") {
 		t.Fatalf("PTY output: %q", out.String())
 	}
-	live, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: machineScript(goos, "printf '%s' \"$$\" > terminal-pid; printf ready; sleep 1; printf late > terminal-late",
-		"echo ready& ping -n 2 127.0.0.1 >nul& echo late>terminal-late")}, machine.TerminalSize{Rows: 24, Cols: 80})
+	liveArgs := []string{"/bin/sh", "-c", "printf '%s' \"$$\" > terminal-pid; printf ready; sleep 1; printf late > terminal-late"}
+	if goos == "windows" {
+		// Record the actual terminal process, so remote acceptance can prove
+		// reclamation as well as the absence of a delayed file write.
+		liveArgs = []string{"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+			"$ProgressPreference = 'SilentlyContinue'; Set-Content -NoNewline -Path terminal-pid -Value $PID; " +
+				"[Console]::Out.Write('ready'); Start-Sleep 1; Set-Content -NoNewline -Path terminal-late -Value late"}
+	}
+	live, err := c.OpenTerminal(ctx, id, machine.Command{Dir: dir, Args: liveArgs}, machine.TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}

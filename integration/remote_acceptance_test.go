@@ -380,11 +380,10 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	_, err = c.Download(ctx, mid, path.Join(dir, "cancel-late"), io.Discard)
 	checkStatus(t, err, 404)
 	testPTYAt(t, ctx, c, mid, dir, cfg.ExpectedOS)
-	// The Windows PTY check cannot record its cmd.exe PID; there the check
-	// relies on the disconnected terminal leaving no late file.
 	checkReq := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
 		"! kill -0 \"$(cat cancel-pid)\" 2>/dev/null && ! kill -0 \"$(cat terminal-pid)\" 2>/dev/null && test ! -e cancel-late && test ! -e terminal-late",
-		"if (Get-Process -Id ([int](Get-Content cancel-pid)) -ErrorAction SilentlyContinue) { exit 1 }; "+
+		"foreach ($file in @('cancel-pid', 'terminal-pid')) { "+
+			"if (Get-Process -Id ([int](Get-Content $file)) -ErrorAction SilentlyContinue) { exit 1 } }; "+
 			"if ((Test-Path cancel-late) -or (Test-Path terminal-late)) { exit 1 }; exit 0")}}
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-reaped", checkReq); err != nil {
 		t.Fatal("cannot check test process reclamation")
@@ -399,11 +398,7 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	}
 	acceptanceIdentity(t, cancelled, again)
 	t.Log("C/E PASS: cancellation exit=-1, no delayed side effect, PTY input/resize/exit and process reclamation")
-	owned := []string{"docs", "count", "release", "cancel-pid"}
-	if cfg.ExpectedOS != "windows" {
-		owned = append(owned, "terminal-pid")
-	}
-	acceptanceCleanup(t, ctx, cfg, c, "core", owned...)
+	acceptanceCleanup(t, ctx, cfg, c, "core", "docs", "count", "release", "cancel-pid", "terminal-pid")
 }
 
 func acceptancePrepareRestart(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfig, checkpoint string) {
