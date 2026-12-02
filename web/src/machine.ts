@@ -5,6 +5,9 @@ import type { LinuxVmEngine } from './linux/engine.js';
 import { LinuxImageCache } from './linux/image-cache.js';
 import { BrowserLinuxMachine } from './linux/machine.js';
 import { V86LinuxEngine, type V86EngineConfig } from './linux/v86-engine.js';
+import type { PosixRuntimeAdapter } from './posix/adapter.js';
+import { BuiltInPosixAdapter } from './posix/builtin-adapter.js';
+import { BrowserPosixMachine } from './posix/machine.js';
 import {
   createBrowserStorageProvider,
   isLockHeld,
@@ -515,6 +518,19 @@ export class BrowserWasiMachine {
   }
 }
 
+export interface CreateBrowserPosixConfig {
+  backend: 'browser-posix';
+  workspace: string;
+  /** Optional custom adapter (`WasmerPosixAdapter`, `WebContainerPosixAdapter`, etc.). Defaults to `BuiltInPosixAdapter`. */
+  adapter?: PosixRuntimeAdapter;
+  /** Allowlisted WASI P1 modules available inside POSIX pipelines & interactive shell. */
+  modules?: Record<string, BundleSpec>;
+  maxMemoryPages?: number;
+  quickJsMemoryLimitBytes?: number;
+  useWorker?: boolean;
+  workerFactory?: () => Worker;
+}
+
 export interface CreateBrowserLinuxConfig {
   backend: 'browser-linux';
   workspace: string;
@@ -581,23 +597,54 @@ export class BrowserMachineManager {
     }
   }
 
-  async createMachine(config: CreateBrowserLinuxConfig): Promise<BrowserLinuxMachine>;
-  async createMachine(config: CreateBrowserMachineConfig): Promise<BrowserWasiMachine>;
-  async createMachine(
-    config: CreateBrowserMachineConfig | CreateBrowserLinuxConfig,
-  ): Promise<BrowserWasiMachine | BrowserLinuxMachine> {
-    if (config.backend === 'browser-linux') {
-      return await this.createLinuxMachine(config as CreateBrowserLinuxConfig);
-    }
-
+  async createPosixMachine(config: CreateBrowserPosixConfig): Promise<BrowserPosixMachine> {
     const caps = await this.probeCapabilities();
-
-    if (config.backend === 'browser-posix') {
+    if (!caps.tiers.tier2Posix.available) {
       throw new GamError(
         'unsupported_capability',
         `browser-posix unavailable: ${caps.tiers.tier2Posix.reasons.join('; ')}`,
       );
     }
+
+    const wsHandle = await this.workspaces.openWorkspace(config.workspace, { exclusive: true });
+    const adapter =
+      config.adapter ??
+      new BuiltInPosixAdapter({
+        maxMemoryPages: config.maxMemoryPages,
+        quickJsMemoryLimitBytes: config.quickJsMemoryLimitBytes,
+      });
+
+    try {
+      const initialFiles = await wsHandle.exportSnapshot();
+      await adapter.start(initialFiles);
+      return new BrowserPosixMachine(wsHandle, this.operations, this.bundles, this.storage, adapter, {
+        modules: config.modules,
+        maxMemoryPages: config.maxMemoryPages,
+        quickJsMemoryLimitBytes: config.quickJsMemoryLimitBytes,
+        useWorker: config.useWorker,
+        workerFactory: config.workerFactory,
+      });
+    } catch (err) {
+      await adapter.destroy().catch(() => {});
+      await wsHandle.close().catch(() => {});
+      throw err;
+    }
+  }
+
+  async createMachine(config: CreateBrowserLinuxConfig): Promise<BrowserLinuxMachine>;
+  async createMachine(config: CreateBrowserPosixConfig): Promise<BrowserPosixMachine>;
+  async createMachine(config: CreateBrowserMachineConfig): Promise<BrowserWasiMachine>;
+  async createMachine(
+    config: CreateBrowserMachineConfig | CreateBrowserPosixConfig | CreateBrowserLinuxConfig,
+  ): Promise<BrowserWasiMachine | BrowserPosixMachine | BrowserLinuxMachine> {
+    if (config.backend === 'browser-linux') {
+      return await this.createLinuxMachine(config as CreateBrowserLinuxConfig);
+    }
+    if (config.backend === 'browser-posix') {
+      return await this.createPosixMachine(config as CreateBrowserPosixConfig);
+    }
+
+    const caps = await this.probeCapabilities();
     if (config.backend !== 'browser-wasi') {
       throw new GamError('unsupported_capability', `unknown browser backend: ${String(config.backend)}`);
     }

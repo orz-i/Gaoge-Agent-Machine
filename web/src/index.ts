@@ -22,4 +22,6 @@ export * from './posix/shell.js';
 export * from './posix/builtin-adapter.js';
 export * from './posix/wasmer-adapter.js';
 export * from './posix/webcontainer-adapter.js';
+export * from './posix/terminal.js';
+export * from './posix/machine.js';
 export * from './machine.js';
