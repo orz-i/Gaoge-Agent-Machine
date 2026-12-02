@@ -8,13 +8,16 @@ See [the implementation plan](docs/PLAN.md).
 
 ## Platforms
 
-macOS and Linux hosts are supported. Native Windows 10/11 hosts (amd64; arm64
-is only cross-compiled) are supported in M6: local processes run in Job
+macOS and Linux hosts are supported. Native Windows 10/11 hosts (amd64; Windows
+11 amd64 is the native-verified environment, while Windows 10 and arm64 remain
+follow-up validation) are supported in M6: local processes run in Job
 Objects, local terminals use ConPTY, private state directories and token files
 are checked with ACLs, and durable Operations run in a detached worker.
 `gam serve`, Docker Desktop (Linux engine) Machines, the desktop guest and
 Chrome/Edge browsers run natively; see the Windows quick start below and
-[the plan](docs/PLAN.md#9-m6-windows-原生支持v04-规划). The full v0.1–v0.3
+[the plan](docs/PLAN.md#9-m6-windows-原生支持v04-已收口范围). The v0.4.0 release
+notes and local artifact checklist are in [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md).
+The full v0.1–v0.3
 acceptance with Windows as the Server is GAM-20; see the
 [Windows acceptance record](docs/WINDOWS_ACCEPTANCE_RECORD.md) for verified
 coverage and follow-up checks.
@@ -143,6 +146,10 @@ container PTY. A systemd user-unit example is in `deploy/gam.service`.
 
 The service is single-operator and defaults to loopback-only HTTP. Explicit
 private-node access can use mutual TLS with the existing bearer token.
+
+GAM v0.4.0 closes M6 Windows host support. The Windows desktop isolation
+evaluation (Sandbox / Hyper-V / UIA) is documented separately; this release
+does not add Windows application automation.
 
 ## Windows quick start (PowerShell)
 
