@@ -24,19 +24,32 @@ import (
 // submits one operation and exits at once, like a CLI or a service that
 // stops after accepting; the query mode reads a receipt from a fresh process.
 const (
-	testOpModeEnv    = "GAM_TEST_OPERATION_MODE"
-	testOpStateEnv   = "GAM_TEST_OPERATION_STATE"
-	testOpWSEnv      = "GAM_TEST_OPERATION_WORKSPACE"
-	testOpIDEnv      = "GAM_TEST_OPERATION_ID"
-	testOpRequestEnv = "GAM_TEST_OPERATION_REQUEST"
+	testOpModeEnv           = "GAM_TEST_OPERATION_MODE"
+	testOpStateEnv          = "GAM_TEST_OPERATION_STATE"
+	testOpWSEnv             = "GAM_TEST_OPERATION_WORKSPACE"
+	testOpIDEnv             = "GAM_TEST_OPERATION_ID"
+	testOpRequestEnv        = "GAM_TEST_OPERATION_REQUEST"
+	testWorkerDelayTokenEnv = "GAM_TEST_OPERATION_DELAY_TOKEN"
+	testWorkerStartedEnv    = "GAM_TEST_OPERATION_DELAY_STARTED"
+	testWorkerReleaseEnv    = "GAM_TEST_OPERATION_DELAY_RELEASE"
+	testWorkerDoneEnv       = "GAM_TEST_OPERATION_DELAY_DONE"
 )
 
 func TestMain(m *testing.M) {
 	// Exercise the real detached worker path without building a second CLI.
 	if len(os.Args) == 6 && os.Args[1] == "operation-worker" && os.Args[2] == "--state-dir" && os.Args[4] == "--id" {
+		workerToken := os.Getenv(OperationWorkerTokenEnv)
+		done := os.Getenv(testWorkerDoneEnv)
 		lock, err := InheritedWorkerLock()
 		if err == nil {
-			err = RunOperationWorker(os.Args[3], os.Args[5], lock)
+			err = runOperationWorker(os.Args[3], os.Args[5], lock, delayedWorkerTestHook(workerToken))
+		}
+		if done != "" {
+			message := "ok"
+			if err != nil {
+				message = err.Error()
+			}
+			_ = os.WriteFile(done, []byte(message), 0600)
 		}
 		if err != nil {
 			os.Exit(1)
@@ -55,6 +68,41 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+// delayedWorkerTestHook pauses after validating the reservation token but
+// before lock adoption. This makes the reservation-replacement race
+// deterministic while retaining a real worker process and Windows locks.
+func delayedWorkerTestHook(workerToken string) func() error {
+	return func() error {
+		delayToken := os.Getenv(testWorkerDelayTokenEnv)
+		started, release := os.Getenv(testWorkerStartedEnv), os.Getenv(testWorkerReleaseEnv)
+		_ = os.Unsetenv(testWorkerDelayTokenEnv)
+		_ = os.Unsetenv(testWorkerStartedEnv)
+		_ = os.Unsetenv(testWorkerReleaseEnv)
+		_ = os.Unsetenv(testWorkerDoneEnv)
+		if delayToken != "*" && (delayToken == "" || delayToken != workerToken) {
+			return nil
+		}
+		if started == "" || release == "" {
+			return errors.New("incomplete delayed-worker test gate")
+		}
+		if err := os.WriteFile(started, []byte("started"), 0600); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			if _, err := os.Stat(release); err == nil {
+				return nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return errors.New("delayed-worker test gate timed out")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 }
 
 func runOperationHelper(mode string) error {
@@ -409,7 +457,7 @@ func TestWindowsInterruptedWorkerIsUnknown(t *testing.T) {
 // pipes, and the workload does not see the lock handle variable.
 func TestWindowsOperationSurvivesSubmitterExit(t *testing.T) {
 	store, cfg := openTestOperations(t)
-	script := "Start-Sleep -Milliseconds 3000; Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write('done:' + [string]$env:" + OperationWorkerLockEnv + ")"
+	script := "Start-Sleep -Milliseconds 3000; Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write('done:' + [string]$env:" + OperationWorkerLockEnv + " + [string]$env:" + OperationWorkerTokenEnv + ")"
 	req := OperationRequest{Command: Command{Args: powershell(script)}}
 	job, err := newKillOnCloseJob()
 	if err != nil {
@@ -469,9 +517,9 @@ func errorFromOutput(s string) error {
 	return errors.New(s)
 }
 
-// The handoff, in one process: Submit's byte keeps the reservation live, the
-// worker's byte keeps it live after Submit releases, and a worker whose
-// reservation byte was already released refuses to run.
+// The handoff: Submit's byte keeps the reservation live, the worker's byte
+// keeps it live after Submit releases, and a worker whose reservation byte
+// was already released refuses to run.
 func TestWindowsWorkerLockHandoff(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "op.lock")
 	held, err := lockReservation(file)
@@ -523,6 +571,336 @@ func TestWindowsWorkerLockHandoff(t *testing.T) {
 		t.Fatalf("refused worker kept its lock: %v", err)
 	}
 	f.Close()
+}
+
+// A real child worker delayed past handoff must not adopt a later reservation
+// of the same ID. The lock order is deterministic: release the old worker only
+// after the new reservation holds byte 0, then let the new worker complete.
+func TestWindowsLateWorkerCannotAdoptNewReservation(t *testing.T) {
+	store, _ := openTestOperations(t)
+	id := "late-reuse"
+	oldToken := "old-reservation-token"
+	oldReq := OperationRequest{Command: Command{Args: powershell("Set-Content -Path old-ran -Value bad")}}
+	newReq := OperationRequest{Command: Command{Args: powershell("Add-Content -NoNewline -Path ran -Value $env:GAM_TEST_OPERATION_WORKER_TAG")}}
+	lockPath := workerLockFile(store.root, id)
+	oldLock, err := lockReservation(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = oldLock.Close() })
+	oldDir, _ := store.dir(id)
+	if err = os.Mkdir(oldDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldRecord := operationRecord{Request: oldReq, Workspace: store.workspace, WorkspaceID: store.workspaceID, MachineID: store.machineID, Generation: store.generation, WorkerToken: oldToken}
+	if err = writeJSON(filepath.Join(oldDir, "request.json"), oldRecord); err == nil {
+		err = writeJSON(filepath.Join(oldDir, "receipt.json"), OperationReceipt{ID: id, MachineID: store.machineID, Generation: store.generation, State: OperationAccepted, AcceptedAt: time.Now().UTC()})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release, done := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "release"), filepath.Join(t.TempDir(), "done")
+	newRelease := ""
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, []byte("release"), 0600)
+		if newRelease != "" {
+			_ = os.WriteFile(newRelease, []byte("release"), 0600)
+		}
+	})
+	oldCmd := exec.Command(os.Args[0], "operation-worker", "--state-dir", store.root, "--id", id)
+	oldCmd.Env = setTestEnvironment(os.Environ(), OperationWorkerTokenEnv, oldToken)
+	oldCmd.Env = setTestEnvironment(oldCmd.Env, testWorkerDelayTokenEnv, oldToken)
+	oldCmd.Env = setTestEnvironment(oldCmd.Env, testWorkerStartedEnv, started)
+	oldCmd.Env = setTestEnvironment(oldCmd.Env, testWorkerReleaseEnv, release)
+	oldCmd.Env = setTestEnvironment(oldCmd.Env, testWorkerDoneEnv, done)
+	oldCmd.Env = setTestEnvironment(oldCmd.Env, "GAM_TEST_OPERATION_WORKER_TAG", "old")
+	if err = startOperationWorkerWithTimeout(oldCmd, oldLock, oldDir, id, oldToken, 150*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	oldExited := make(chan error, 1)
+	oldFinished := make(chan struct{})
+	go func() {
+		oldExited <- oldCmd.Wait()
+		close(oldFinished)
+	}()
+	waitForTestFile(t, started)
+	// startOperationWorkerWithTimeout has released byte 0 after the short test
+	// timeout. The old child is still alive behind its gate with the inherited
+	// handle, exactly as a delayed worker would be.
+	if err = os.RemoveAll(oldDir); err != nil {
+		t.Fatal(err)
+	}
+	newStarted, newRelease, newDone := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "release"), filepath.Join(t.TempDir(), "done")
+	t.Setenv(testWorkerDelayTokenEnv, "*")
+	t.Setenv(testWorkerStartedEnv, newStarted)
+	t.Setenv(testWorkerReleaseEnv, newRelease)
+	t.Setenv(testWorkerDoneEnv, newDone)
+	t.Setenv("GAM_TEST_OPERATION_WORKER_TAG", "new")
+	type submitResult struct {
+		receipt OperationReceipt
+		err     error
+	}
+	submitted := make(chan submitResult, 1)
+	submitFinished := make(chan struct{})
+	go func() {
+		defer close(submitFinished)
+		r, e := store.Submit(context.Background(), id, newReq)
+		submitted <- submitResult{receipt: r, err: e}
+	}()
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, []byte("release"), 0600)
+		_ = os.WriteFile(newRelease, []byte("release"), 0600)
+		select {
+		case <-submitFinished:
+		case <-time.After(10 * time.Second):
+		}
+		select {
+		case <-oldFinished:
+		case <-time.After(10 * time.Second):
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(newDone); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	waitForTestFile(t, newStarted)
+	newDir, _ := store.dir(id)
+	newRecord, err := store.record(newDir)
+	if err != nil || newRecord.WorkerToken == oldToken {
+		t.Fatalf("new reservation token was not distinct: token=%q err=%v", newRecord.WorkerToken, err)
+	}
+	// The new Submit has published its reservation and its worker is held at a
+	// process barrier. Wake the old process while byte 0 belongs to the new
+	// Submit; it may acquire byte 1, but must revalidate the token before it can
+	// touch the receipt or execute either reservation's request.
+	if probe, lockErr := tryLockFile(lockPath); !errors.Is(lockErr, errLockHeld) {
+		if probe != nil {
+			_ = probe.Close()
+		}
+		t.Fatalf("new reservation did not hold its lock byte: %v", lockErr)
+	}
+	if err = os.WriteFile(release, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitForTestFile(t, done)
+	if message, err := os.ReadFile(done); err != nil || !strings.Contains(string(message), "reservation token mismatch") {
+		t.Fatalf("late worker result %q: %v", message, err)
+	}
+	if err = <-oldExited; err == nil {
+		t.Fatal("late worker exited successfully after observing a different reservation")
+	}
+	if r, err := store.Query(id); err != nil || r.State != OperationAccepted {
+		t.Fatalf("late worker polluted new receipt: %+v %v", r, err)
+	}
+	if _, err = os.Stat(filepath.Join(store.workspace, "old-ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("late worker executed old request: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(store.workspace, "ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("late worker executed new request: %v", err)
+	}
+	if err = os.WriteFile(newRelease, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := <-submitted
+	if result.err != nil || result.receipt.State != OperationAccepted {
+		t.Fatalf("new submit: %+v %v", result.receipt, result.err)
+	}
+	r := waitReceipt(t, func() (OperationReceipt, error) { return store.Query(id) }, OperationReceipt.Terminal)
+	if r.State != OperationSucceeded || !r.AcceptedAt.Equal(result.receipt.AcceptedAt) {
+		t.Fatalf("new worker receipt: %+v", r)
+	}
+	waitWorkerReleased(t, store, id)
+	if data, err := os.ReadFile(filepath.Join(store.workspace, "ran")); err != nil || string(data) != "new" {
+		t.Fatalf("new worker side effect: %q %v", data, err)
+	}
+	if _, err = os.Stat(filepath.Join(store.workspace, "old-ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old worker side effect: %v", err)
+	}
+}
+
+func setTestEnvironment(env []string, key, value string) []string {
+	prefix := key + "="
+	filtered := env[:0]
+	for _, item := range env {
+		if !strings.HasPrefix(item, prefix) {
+			filtered = append(filtered, item)
+		}
+	}
+	return append(filtered, prefix+value)
+}
+
+func waitForTestFile(t *testing.T, file string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(file); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for test marker %s", file)
+}
+
+func makeOperationJob(t *testing.T, flags uint32) windows.Handle {
+	t.Helper()
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
+		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: flags},
+	}
+	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		windows.CloseHandle(job)
+		t.Fatal(err)
+	}
+	return job
+}
+
+func startSubmitterInJobs(t *testing.T, state, workspace, id string, req *OperationRequest, jobs ...windows.Handle) (*exec.Cmd, *strings.Builder, *strings.Builder) {
+	t.Helper()
+	cmd := operationHelper(t, "submit", state, workspace, id, req)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := uint32(cmd.Process.Pid)
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
+	for _, job := range jobs {
+		if err = windows.AssignProcessToJobObject(job, process); err != nil {
+			windows.CloseHandle(process)
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Skipf("Job Object assignment unavailable: %v", err)
+		}
+	}
+	windows.CloseHandle(process)
+	if err = resumeProcess(pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
+	return cmd, &stdout, &stderr
+}
+
+func TestWindowsOperationInNonBreakawayJobBecomesUnknown(t *testing.T) {
+	store, cfg := openTestOperations(t)
+	id := "no-breakaway"
+	req := OperationRequest{Command: Command{Args: powershell("[Console]::Out.Write('ready'); Start-Sleep -Seconds 30; Add-Content -NoNewline -Path late -Value x")}}
+	job := makeOperationJob(t, windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+	defer func() {
+		if job != 0 {
+			windows.CloseHandle(job)
+		}
+	}()
+	cmd, stdout, stderr := startSubmitterInJobs(t, cfg.StateDir, cfg.Workspace, id, &req, job)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("submit helper: %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	accepted := helperReceipt(t, []byte(stdout.String()), nil)
+	if accepted.State != OperationAccepted {
+		t.Fatalf("submit: %+v", accepted)
+	}
+	waitReceipt(t, func() (OperationReceipt, error) {
+		r, err := store.Query(id)
+		if err != nil || r.State != OperationRunning {
+			return r, err
+		}
+		out, err := store.ReadOutput(id, "stdout", 0, 16)
+		if err == nil && string(out.Data) == "ready" {
+			return r, nil
+		}
+		r.State = OperationAccepted
+		return r, err
+	}, func(r OperationReceipt) bool { return r.State == OperationRunning })
+	windows.CloseHandle(job)
+	job = 0
+	r := waitReceipt(t, func() (OperationReceipt, error) { return store.Query(id) }, func(r OperationReceipt) bool { return r.State == OperationUnknown })
+	t.Logf("current non-breakaway Job: accepted=%s, after job close=%s", accepted.State, r.State)
+	if r.State != OperationUnknown {
+		t.Fatalf("after Job close: %+v", r)
+	}
+	if again, err := store.Submit(context.Background(), id, req); err != nil || again.State != OperationUnknown {
+		t.Fatalf("unknown operation replayed: %+v %v", again, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Workspace, "late")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("killed workload reached late step: %v", err)
+	}
+}
+
+// Nested Job behavior is determined by Windows' effective job limits. The
+// inner job permits breakaway but the outer one does not; observe whether the
+// worker fails to start, remains subject to job-close termination, or escapes
+// under the platform's nested-job rules rather than assuming one outcome.
+func TestWindowsOperationNestedOuterJobDeniesBreakaway(t *testing.T) {
+	store, cfg := openTestOperations(t)
+	outer := makeOperationJob(t, windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+	defer func() {
+		if outer != 0 {
+			windows.CloseHandle(outer)
+		}
+	}()
+	inner := makeOperationJob(t, windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+	defer func() {
+		if inner != 0 {
+			windows.CloseHandle(inner)
+		}
+	}()
+	id := "nested-job"
+	req := OperationRequest{Command: Command{Args: powershell("while (-not (Test-Path release)) { Start-Sleep -Milliseconds 25 }; Add-Content -NoNewline -Path ran -Value x")}}
+	cmd, stdout, stderr := startSubmitterInJobs(t, cfg.StateDir, cfg.Workspace, id, &req, outer, inner)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("submit helper: %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	accepted := helperReceipt(t, []byte(stdout.String()), nil)
+	if accepted.State != OperationAccepted && accepted.State != OperationFailed {
+		t.Fatalf("submit result: %+v", accepted)
+	}
+	// Close both handles only after the helper has returned. Depending on the
+	// effective nested-job limits, Windows may reject worker creation or allow
+	// it to start and then terminate it with the jobs.
+	windows.CloseHandle(inner)
+	inner = 0
+	windows.CloseHandle(outer)
+	outer = 0
+	if err := os.WriteFile(filepath.Join(cfg.Workspace, "release"), []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := waitReceipt(t, func() (OperationReceipt, error) { return store.Query(id) }, func(r OperationReceipt) bool {
+		return r.State == OperationUnknown || r.Terminal()
+	})
+	t.Logf("nested Job outcome after closing both Jobs: %s (submit receipt: %s)", r.State, accepted.State)
+	if r.State != OperationUnknown && r.State != OperationFailed {
+		t.Fatalf("after nested Job close: %+v", r)
+	}
+	before, err := os.ReadFile(filepath.Join(cfg.Workspace, "ran"))
+	if errors.Is(err, os.ErrNotExist) {
+		before, err = nil, nil
+	}
+	if err != nil || (string(before) != "" && string(before) != "x") {
+		t.Fatalf("unexpected nested Job side effect %q: %v", before, err)
+	}
+	if again, err := store.Submit(context.Background(), id, req); err != nil || again.State != r.State {
+		t.Fatalf("nested operation replay: %+v (original %+v) %v", again, r, err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	after, err := os.ReadFile(filepath.Join(cfg.Workspace, "ran"))
+	if errors.Is(err, os.ErrNotExist) {
+		after, err = nil, nil
+	}
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("resubmit changed side effect from %q to %q: %v", before, after, err)
+	}
 }
 
 func TestWindowsInheritedWorkerLock(t *testing.T) {

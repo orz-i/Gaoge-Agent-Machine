@@ -30,7 +30,7 @@ func lockReservation(file string) (*os.File, error) { return lockFile(file) }
 
 // startOperationWorker starts the detached worker in a new session. The held
 // worker lock is inherited as descriptor 3 and keeps the reservation live.
-func startOperationWorker(cmd *exec.Cmd, lock *os.File) error {
+func startOperationWorker(cmd *exec.Cmd, lock *os.File, _, _, _ string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{lock}
 	return cmd.Start()

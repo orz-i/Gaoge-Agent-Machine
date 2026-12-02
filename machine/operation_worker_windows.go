@@ -38,11 +38,13 @@ import (
 // the handle: an inherited handle does not carry the lock and the lock ends
 // when the locking process exits. The handoff therefore uses two lock bytes:
 // Submit holds byte 0 (submitLockByte); the worker, on the inherited handle,
-// takes byte 1 (workerLockByte) and then confirms that byte 0 is still held,
-// which proves the reservation was never unlocked in between. Submit waits
-// for byte 1 to become held (or for the worker to exit) before it releases
-// byte 0. Query locks the whole file, so it sees the reservation as live
-// while either byte is held, and as lost only after both are released.
+// validates the current reservation token before and after taking byte 1
+// (workerLockByte), then confirms that byte 0 is still held. Submit waits for
+// a token-matched receipt transition, worker exit or the handoff timeout before
+// releasing byte 0. A held byte alone is not a handoff acknowledgement: a late
+// worker can share the stable lock file with a newer reservation. Query locks
+// the whole file, so it sees the reservation as live while either byte is
+// held, and as lost only after both are released.
 
 const (
 	submitLockByte = 0
@@ -51,12 +53,12 @@ const (
 	// OperationWorkerLockEnv carries the inherited lock handle value from
 	// Submit to `gam operation-worker`.
 	OperationWorkerLockEnv = "GAM_OPERATION_WORKER_LOCK"
-
-	// workerHandoffTimeout bounds how long Submit waits for the worker to
-	// take its lock byte. A worker that starts later refuses to run, so the
-	// operation is reported unknown and is never executed.
-	workerHandoffTimeout = 30 * time.Second
 )
+
+// workerHandoffTimeout bounds how long Submit waits for the token-matched
+// worker to acknowledge the handoff. A worker that starts later refuses to
+// run, so the operation is reported unknown and is never replayed.
+const workerHandoffTimeout = 30 * time.Second
 
 // operationWorkerSupported reports whether Submit can start a worker here.
 func operationWorkerSupported() error { return nil }
@@ -151,7 +153,11 @@ func unlockByte(h windows.Handle, offset uint32) error {
 // OperationWorkerLockEnv. Once the worker has started, it returns nil: the
 // receipt may no longer be rewritten as failed, and a worker that cannot
 // adopt the lock leaves an unknown outcome.
-func startOperationWorker(cmd *exec.Cmd, lock *os.File) error {
+func startOperationWorker(cmd *exec.Cmd, lock *os.File, dir, id, workerToken string) error {
+	return startOperationWorkerWithTimeout(cmd, lock, dir, id, workerToken, workerHandoffTimeout)
+}
+
+func startOperationWorkerWithTimeout(cmd *exec.Cmd, lock *os.File, dir, id, workerToken string, timeout time.Duration) error {
 	self := windows.CurrentProcess()
 	var inherited windows.Handle
 	if err := windows.DuplicateHandle(self, windows.Handle(lock.Fd()), self, &inherited, 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
@@ -166,7 +172,9 @@ func startOperationWorker(cmd *exec.Cmd, lock *os.File) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	awaitWorkerLock(windows.Handle(lock.Fd()), uint32(cmd.Process.Pid))
+	awaitWorkerLock(uint32(cmd.Process.Pid), func() bool {
+		return operationWorkerReady(dir, id, workerToken)
+	}, timeout)
 	// Release Submit's byte explicitly: the worker shares this file object,
 	// so closing the handle alone is not guaranteed to release it while
 	// Submit's process lives.
@@ -174,35 +182,51 @@ func startOperationWorker(cmd *exec.Cmd, lock *os.File) error {
 	return nil
 }
 
-// awaitWorkerLock waits until the worker holds its lock byte, exits or the
-// handoff times out. Probing the byte briefly takes it when it is free; the
-// worker blocks rather than fails on that, so a probe cannot make it refuse.
-func awaitWorkerLock(lock windows.Handle, pid uint32) {
+// awaitWorkerLock waits until the spawned worker has acknowledged its
+// token-matched reservation, exits or the handoff times out. Checking the
+// receipt (rather than the shared lock byte) prevents a delayed worker for a
+// removed reservation from acknowledging a newer Submit.
+func awaitWorkerLock(pid uint32, ready func() bool, timeout time.Duration) bool {
 	// exec.Cmd holds its own process handle until Wait, so pid is not reused.
 	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 	if err != nil {
-		return
+		return false
 	}
 	defer windows.CloseHandle(process)
-	for deadline := time.Now().Add(workerHandoffTimeout); time.Now().Before(deadline); {
-		err := lockByte(lock, workerLockByte, true)
-		if err != nil {
-			return // held by the worker (ERROR_LOCK_VIOLATION) or unusable
+	deadline := time.Now().Add(timeout)
+	for {
+		if ready() {
+			return true
 		}
-		_ = unlockByte(lock, workerLockByte)
-		if event, _ := windows.WaitForSingleObject(process, 10); event == windows.WAIT_OBJECT_0 {
-			return
+		if event, _ := windows.WaitForSingleObject(process, 0); event == windows.WAIT_OBJECT_0 {
+			return false
 		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		wait := 10 * time.Millisecond
+		if remaining < wait {
+			wait = remaining
+		}
+		ms := uint32(wait / time.Millisecond)
+		if ms == 0 {
+			ms = 1
+		}
+		_, _ = windows.WaitForSingleObject(process, ms)
 	}
 }
 
 // jobBreakawayFlag returns CREATE_BREAKAWAY_FROM_JOB when the caller runs in a
 // job (for example a terminal's or a service host's) that permits breakaway;
-// without that permission CreateProcess with the flag fails. A job with silent
-// breakaway already excludes the worker, and with neither the worker stays
-// in the job: it then ends with the job, which Query reports as unknown.
-// Only the caller's immediate job is inspected; if an outer job forbids
-// breakaway, starting fails and Submit records a failed receipt.
+// without that permission CreateProcess with the flag may fail. A job with
+// silent breakaway already excludes the worker, and with neither flag the
+// worker stays in the job and can be terminated when the job closes. Only the
+// caller's immediate job is inspected; nested-job behavior depends on the
+// effective limits applied by Windows. In the tested nested case (outer job
+// denies, inner permits), CreateProcess succeeds but closing both jobs leaves
+// an unknown operation; the breakaway flag does not imply escape from every
+// outer job.
 func jobBreakawayFlag() uint32 {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	if err := windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {

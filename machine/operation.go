@@ -3,6 +3,8 @@ package machine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -28,6 +30,11 @@ var (
 	errLockHeld           = errors.New("file lock is held by another owner")
 	operationID           = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 )
+
+// OperationWorkerTokenEnv carries a per-reservation nonce to its detached
+// worker. It fences a delayed worker from adopting a later reservation that
+// reuses the same operation ID and lock file.
+const OperationWorkerTokenEnv = "GAM_OPERATION_WORKER_TOKEN"
 
 type OperationState string
 
@@ -92,6 +99,55 @@ type operationRecord struct {
 	WorkspaceID string           `json:"workspace_id"`
 	MachineID   string           `json:"machine_id"`
 	Generation  string           `json:"generation"`
+	WorkerToken string           `json:"worker_token"`
+}
+
+func newOperationWorkerToken() (string, error) {
+	var token [32]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(token[:]), nil
+}
+
+func readWorkerRecord(dir, workerToken string) (operationRecord, error) {
+	var rec operationRecord
+	if err := readJSON(filepath.Join(dir, "request.json"), &rec); err != nil {
+		return rec, err
+	}
+	if rec.WorkerToken != workerToken {
+		return rec, errors.New("operation worker reservation token mismatch")
+	}
+	return rec, nil
+}
+
+// operationWorkerReady reports whether this reservation's worker has
+// validated its token and advanced the durable receipt. A held lock byte by
+// itself is not an acknowledgement: a delayed worker for a removed
+// reservation can still hold that byte while a new reservation is starting.
+func operationWorkerReady(dir, id, workerToken string) bool {
+	rec, err := readWorkerRecord(dir, workerToken)
+	if err != nil {
+		return false
+	}
+	var r OperationReceipt
+	if err = readJSON(filepath.Join(dir, "receipt.json"), &r); err != nil {
+		return false
+	}
+	if r.ID != id || r.MachineID != rec.MachineID || r.Generation != rec.Generation ||
+		(r.State != OperationRunning && !r.Terminal()) {
+		return false
+	}
+	current, err := readWorkerRecord(dir, workerToken)
+	return err == nil && sameOperationRecord(rec, current)
+}
+
+func sameOperationRecord(a, b operationRecord) bool {
+	// The token identifies one published reservation, not the caller's request.
+	a.WorkerToken, b.WorkerToken = "", ""
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
 }
 
 func workspaceIdentity(dir string) (string, error) {
@@ -304,9 +360,7 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 			}
 			return unknownReceipt(id, OperationReceipt{}, e), ErrOperationUnknown
 		}
-		a, _ := json.Marshal(old)
-		b, _ := json.Marshal(record)
-		if !bytes.Equal(a, b) {
+		if !sameOperationRecord(old, record) {
 			return OperationReceipt{}, ErrOperationConflict
 		}
 		return s.Query(id)
@@ -322,6 +376,11 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 	if err = ctx.Err(); err != nil {
 		return OperationReceipt{}, err
 	}
+	workerToken, err := newOperationWorkerToken()
+	if err != nil {
+		return OperationReceipt{}, err
+	}
+	record.WorkerToken = workerToken
 	// Stage the complete reservation privately. A failed pre-dispatch
 	// write cannot publish an incomplete public operation ID.
 	stage, err := os.MkdirTemp(s.root, ".reservation-")
@@ -364,7 +423,8 @@ func (s *Operations) Submit(ctx context.Context, id string, req OperationRequest
 		return OperationReceipt{}, err
 	}
 	cmd := exec.Command(s.worker, "operation-worker", "--state-dir", s.root, "--id", id)
-	if err = startOperationWorker(cmd, workerLock); err != nil {
+	cmd.Env = append(cmd.Environ(), OperationWorkerTokenEnv+"="+workerToken)
+	if err = startOperationWorker(cmd, workerLock, dir, id, workerToken); err != nil {
 		receipt.State = OperationFailed
 		receipt.Error = err.Error()
 		receipt.FinishedAt = time.Now().UTC()
@@ -527,10 +587,21 @@ func (w *limitedOperationWriter) Write(p []byte) (int, error) {
 // terminal receipt has been written. A process crash leaves an unknown
 // outcome, rather than a new execution entitlement.
 func RunOperationWorker(root, id string, lock *os.File) error {
+	return runOperationWorker(root, id, lock, nil)
+}
+
+// runOperationWorker keeps the post-token-check seam private so Windows tests
+// can pause a real worker immediately before lock adoption.
+func runOperationWorker(root, id string, lock *os.File, beforeAdopt func() error) error {
 	if lock == nil {
 		return errors.New("worker lock descriptor required")
 	}
 	defer lock.Close()
+	workerToken, ok := os.LookupEnv(OperationWorkerTokenEnv)
+	_ = os.Unsetenv(OperationWorkerTokenEnv)
+	if !ok || workerToken == "" {
+		return errors.New("operation worker reservation token not provided")
+	}
 	if !validOperationID(id) {
 		return ErrInvalidOperationID
 	}
@@ -546,12 +617,25 @@ func RunOperationWorker(root, id string, lock *os.File) error {
 	if !os.SameFile(got, want) {
 		return errors.New("invalid worker lock")
 	}
+	// Check before taking the shared per-ID worker byte so a worker delayed
+	// past its handoff cannot temporarily impersonate a later reservation.
+	if _, err = readWorkerRecord(dir, workerToken); err != nil {
+		return err
+	}
+	if beforeAdopt != nil {
+		if err = beforeAdopt(); err != nil {
+			return err
+		}
+	}
 	if err = adoptWorkerLock(lock); err != nil {
 		return err
 	}
 	var rec operationRecord
 	var r OperationReceipt
-	if err = readJSON(filepath.Join(dir, "request.json"), &rec); err != nil {
+	// The directory may have been replaced while this worker waited for the
+	// shared lock. Revalidate after acquiring it before touching the receipt or
+	// running any command.
+	if rec, err = readWorkerRecord(dir, workerToken); err != nil {
 		return err
 	}
 	receiptFile := filepath.Join(dir, "receipt.json")
