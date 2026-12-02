@@ -15,7 +15,9 @@ are checked with ACLs, and durable Operations run in a detached worker.
 `gam serve`, Docker Desktop (Linux engine) Machines, the desktop guest and
 Chrome/Edge browsers run natively; see the Windows quick start below and
 [the plan](docs/PLAN.md#9-m6-windows-原生支持v04-规划). The full v0.1–v0.3
-acceptance with Windows as the Server is GAM-20.
+acceptance with Windows as the Server is GAM-20; see the
+[Windows acceptance record](docs/WINDOWS_ACCEPTANCE_RECORD.md) for verified
+coverage and follow-up checks.
 
 ## Development
 
@@ -203,6 +205,22 @@ $env:GAM_DOCKER_DESKTOP_IMAGE = 'gaoge-agent-machine:desktop-dev'
 $env:GAM_BROWSER_EXECUTABLE = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
 go test -count=1 ./machine ./integration
 ```
+
+The native Windows acceptance scripts require PowerShell 7.4 or newer (the
+quick start and image-build scripts above also support Windows PowerShell 5.1):
+
+```powershell
+pwsh -NoProfile -File .\scripts\verify-v01.ps1
+$env:GAM_BROWSER_EXECUTABLE = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+pwsh -NoProfile -File .\scripts\verify-v03.ps1
+```
+
+These use trusted preloaded `node:24-bookworm-slim` and `postgres:16-alpine`
+images by default and build disposable guests from the current source.
+`verify-v03.ps1` includes `verify-v02.ps1` and the Docker remote-node fixture;
+it requires a real browser and desktop guest. Optional follow-up
+[physical two-device acceptance](docs/REMOTE_ACCEPTANCE.md) with Windows as
+the Server is recorded separately from these local checks.
 
 ## Computer capabilities (v0.3)
 
