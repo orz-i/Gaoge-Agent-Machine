@@ -61,13 +61,16 @@ func TestWindowsRemoveBrowserProfileRetriesLockedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	released := make(chan struct{})
+	released := make(chan error, 1)
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		_ = windows.CloseHandle(h)
-		close(released)
+		released <- windows.CloseHandle(h)
 	}()
-	t.Cleanup(func() { <-released })
+	t.Cleanup(func() {
+		if err := <-released; err != nil {
+			t.Error(err)
+		}
+	})
 	if err := removeBrowserProfile(profile); err != nil {
 		t.Fatal(err)
 	}
@@ -83,8 +86,7 @@ func runBrowserHelper(executable string) error {
 	}
 	info := browserHelperInfo{PID: uint32(chromedp.FromContext(b.ctx).Browser.Process().Pid), Profile: b.tmpDir}
 	if err := json.NewEncoder(os.Stdout).Encode(info); err != nil {
-		_ = b.Close()
-		return err
+		return errors.Join(err, b.Close())
 	}
 	select {}
 }
@@ -118,8 +120,12 @@ func TestBrowserEndsWithTerminatedOwner(t *testing.T) {
 	}
 	var info browserHelperInfo
 	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if cmd.ProcessState == nil {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Error(err)
+			}
+			waitBrowserHelper(t, cmd)
+		}
 		if info.Profile != "" {
 			if err := removeBrowserProfile(info.Profile); err != nil {
 				t.Error(err)
@@ -136,14 +142,31 @@ func TestBrowserEndsWithTerminatedOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(browser)
+	defer func() {
+		if err := windows.CloseHandle(browser); err != nil {
+			t.Error(err)
+		}
+	}()
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	_ = cmd.Wait()
+	waitBrowserHelper(t, cmd)
 	event, err := windows.WaitForSingleObject(browser, uint32((10 * time.Second).Milliseconds()))
 	if err != nil || event != windows.WAIT_OBJECT_0 {
-		_ = windows.TerminateProcess(browser, 1)
+		if err := windows.TerminateProcess(browser, 1); err != nil {
+			t.Error(err)
+		}
 		t.Fatalf("browser survived its terminated owner: %d %v", event, err)
+	}
+}
+
+func waitBrowserHelper(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	if err := cmd.Wait(); err != nil {
+		var exitErr *exec.ExitError
+		// TerminateProcess intentionally gives the helper a nonzero exit code.
+		if !errors.As(err, &exitErr) {
+			t.Error(err)
+		}
 	}
 }

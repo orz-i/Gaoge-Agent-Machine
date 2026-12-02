@@ -3,12 +3,35 @@ package machine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+func closeDockerTest(t *testing.T, closer io.Closer) {
+	t.Helper()
+	if err := closer.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+func writeDockerTestJSON(t *testing.T, w io.Writer, value any) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		t.Error(err)
+	}
+}
+
+func writeDockerTestString(t *testing.T, w io.Writer, value string) {
+	t.Helper()
+	if _, err := io.WriteString(w, value); err != nil {
+		t.Error(err)
+	}
+}
 
 // The integration test uses only an explicitly selected, preloaded image.
 // It allocates unique GAM resources and cleans up only those resources.
@@ -23,7 +46,7 @@ func TestDockerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer closeDockerTest(t, d)
 	workspace, err := d.CreateWorkspace(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +60,7 @@ func TestDockerLifecycle(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		defer c.Close()
+		defer closeDockerTest(t, c)
 		if err = c.RemoveWorkspace(cleanup, workspace); err != nil {
 			t.Error(err)
 		}
@@ -54,7 +77,7 @@ func TestDockerLifecycle(t *testing.T) {
 					t.Error(e)
 					return
 				}
-				defer c.Close()
+				defer closeDockerTest(t, c)
 				// The first machine may have been explicitly removed already.
 				if _, e = c.Inspect(cleanup, info.ID); e == nil {
 					if e = c.Stop(cleanup, info.ID); e != nil {

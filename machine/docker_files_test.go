@@ -21,7 +21,7 @@ func TestDockerGuestFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer closeDockerTest(t, d)
 	ws, err := d.CreateWorkspace(ctx)
 	if err != nil {
 		t.Fatal(err)

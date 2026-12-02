@@ -110,13 +110,13 @@ func TestDockerScopeCreationLabels(t *testing.T) {
 						t.Fatalf("workspace creation: %+v", req)
 					}
 					createdWorkspace = true
-					json.NewEncoder(w).Encode(volume.Volume{Name: req.Name, Driver: req.Driver, Labels: req.Labels})
+					writeDockerTestJSON(t, w, volume.Volume{Name: req.Name, Driver: req.Driver, Labels: req.Labels})
 				case "GET /volumes/" + scopeTestWS:
-					json.NewEncoder(w).Encode(v)
+					writeDockerTestJSON(t, w, v)
 				case "GET /info":
-					json.NewEncoder(w).Encode(policyEngineInfo())
+					writeDockerTestJSON(t, w, policyEngineInfo())
 				case "GET /images/test-image/json":
-					io.WriteString(w, `{"Id":"sha256:test-image","Os":"linux","Config":{}}`)
+					writeDockerTestString(t, w, `{"Id":"sha256:test-image","Os":"linux","Config":{}}`)
 				case "POST /containers/create":
 					var req container.Config
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -127,9 +127,9 @@ func TestDockerScopeCreationLabels(t *testing.T) {
 					}
 					createdMachine = true
 					w.WriteHeader(http.StatusCreated)
-					json.NewEncoder(w).Encode(map[string]string{"Id": scopeTestID})
+					writeDockerTestJSON(t, w, map[string]string{"Id": scopeTestID})
 				case "GET /containers/" + scopeTestID + "/json":
-					json.NewEncoder(w).Encode(c)
+					writeDockerTestJSON(t, w, c)
 				default:
 					t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
 				}
@@ -156,6 +156,18 @@ func scopeTestActions() map[string]func(context.Context, *Docker, string) error 
 		"remove":  func(ctx context.Context, d *Docker, id string) error { return d.Remove(ctx, id) },
 		"run": func(ctx context.Context, d *Docker, id string) error {
 			_, err := d.Run(ctx, id, Command{Args: []string{"/bin/true"}}, Streams{})
+			return err
+		},
+		"terminal": func(ctx context.Context, d *Docker, id string) error {
+			_, err := d.StartTerminal(ctx, id, Command{Args: []string{"/bin/true"}}, TerminalSize{Rows: 24, Cols: 80})
+			return err
+		},
+		"desktop support": func(ctx context.Context, d *Docker, id string) error {
+			_, err := d.DesktopSupported(ctx, id)
+			return err
+		},
+		"desktop": func(ctx context.Context, d *Docker, id string) error {
+			_, err := d.StartDesktop(ctx, id, DesktopOptions{})
 			return err
 		},
 		"list files": func(ctx context.Context, d *Docker, id string) error { _, err := d.List(ctx, id, "."); return err },
@@ -219,6 +231,9 @@ func TestDockerScopeMachineOwnership(t *testing.T) {
 		{"extra bind", func(c *container.InspectResponse, _ *volume.Volume) {
 			c.Mounts = append(c.Mounts, container.MountPoint{Type: mount.TypeBind, Destination: "/data"})
 		}},
+		{"unknown SDK mount", func(c *container.InspectResponse, _ *volume.Volume) {
+			c.Mounts = append(c.Mounts, container.MountPoint{Type: mount.Type("future-mount"), Destination: "/data"})
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, v := scopeTestMachine("owned"), scopeTestVolume("owned")
@@ -226,13 +241,13 @@ func TestDockerScopeMachineOwnership(t *testing.T) {
 			d := scopeTestDocker(t, "owned", func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /containers/" + scopeTestID + "/json":
-					json.NewEncoder(w).Encode(c)
+					writeDockerTestJSON(t, w, c)
 				case "GET /volumes/" + scopeTestWS:
-					json.NewEncoder(w).Encode(v)
+					writeDockerTestJSON(t, w, v)
 				case "GET /volumes/gam-workspace-foreign":
 					foreign := scopeTestVolume("other")
 					foreign.Name = "gam-workspace-foreign"
-					json.NewEncoder(w).Encode(foreign)
+					writeDockerTestJSON(t, w, foreign)
 				default:
 					t.Fatalf("unauthorized dispatch: %s %s", r.Method, r.URL)
 				}
@@ -269,7 +284,7 @@ func TestDockerScopeWorkspaceOwnership(t *testing.T) {
 				if r.Method != "GET" || r.URL.Path != "/volumes/"+scopeTestWS {
 					t.Fatalf("unauthorized dispatch: %s %s", r.Method, r.URL)
 				}
-				json.NewEncoder(w).Encode(scopeTestVolume(scope))
+				writeDockerTestJSON(t, w, scopeTestVolume(scope))
 			})
 			if err := d.RemoveWorkspace(context.Background(), scopeTestWS); !errors.Is(err, ErrUnmanagedResource) {
 				t.Fatalf("remove foreign workspace: %v", err)
@@ -294,12 +309,12 @@ func TestDockerScopeOwnedUseAndLegacyCompatibility(t *testing.T) {
 				case "GET /containers/" + id + "/json":
 					c := scopeTestMachine("owned")
 					c.Mounts = append(c.Mounts, container.MountPoint{Type: mount.TypeTmpfs, Destination: "/tmp"})
-					json.NewEncoder(w).Encode(c)
+					writeDockerTestJSON(t, w, c)
 				case "GET /volumes/" + scopeTestWS:
 					if scope == "" {
 						t.Fatal("legacy machine behavior changed: inspected its volume")
 					}
-					json.NewEncoder(w).Encode(scopeTestVolume("owned"))
+					writeDockerTestJSON(t, w, scopeTestVolume("owned"))
 				case "POST /containers/" + scopeTestID + "/start", "POST /containers/" + scopeTestID + "/stop", "DELETE /containers/" + scopeTestID:
 					used++
 					w.WriteHeader(http.StatusNoContent)
@@ -357,7 +372,7 @@ func TestDockerScopeListings(t *testing.T) {
 				t.Fatalf("list filters: %v, want %v", filters, want)
 			}
 			if kind == dockerMachineLabel {
-				json.NewEncoder(w).Encode([]container.Summary{
+				writeDockerTestJSON(t, w, []container.Summary{
 					{ID: scopeTestID, Labels: (&Docker{scope: "owned"}).resourceLabels(kind)},
 					{ID: changedID, Labels: (&Docker{scope: "owned"}).resourceLabels(kind)},
 					{ID: badVolumeID, Labels: (&Docker{scope: "owned"}).resourceLabels(kind)},
@@ -371,27 +386,27 @@ func TestDockerScopeListings(t *testing.T) {
 				changed.Name, driver.Name, external.Name = "gam-workspace-changed", "gam-workspace-driver", "gam-workspace-external"
 				legacy := scopeTestVolume("")
 				legacy.Name = "gam-workspace-legacy"
-				json.NewEncoder(w).Encode(volume.ListResponse{Volumes: []volume.Volume{own, changed, driver, external, legacy, {Name: "external"}}})
+				writeDockerTestJSON(t, w, volume.ListResponse{Volumes: []volume.Volume{own, changed, driver, external, legacy, {Name: "external"}}})
 			}
 		case "/containers/" + scopeTestID + "/json":
-			json.NewEncoder(w).Encode(scopeTestMachine("owned"))
+			writeDockerTestJSON(t, w, scopeTestMachine("owned"))
 		case "/containers/" + changedID + "/json":
 			c := scopeTestMachine("other")
 			c.ID = changedID
-			json.NewEncoder(w).Encode(c)
+			writeDockerTestJSON(t, w, c)
 		case "/containers/" + badVolumeID + "/json":
 			c := scopeTestMachine("owned")
 			c.ID, c.Mounts[0].Name = badVolumeID, "gam-workspace-changed"
-			json.NewEncoder(w).Encode(c)
+			writeDockerTestJSON(t, w, c)
 		case "/volumes/" + scopeTestWS:
-			json.NewEncoder(w).Encode(scopeTestVolume("owned"))
+			writeDockerTestJSON(t, w, scopeTestVolume("owned"))
 		case "/volumes/gam-workspace-changed", "/volumes/gam-workspace-driver":
 			v := scopeTestVolume("other")
 			v.Name = strings.TrimPrefix(r.URL.Path, "/volumes/")
 			if v.Name == "gam-workspace-driver" {
 				v.Labels[dockerScopeLabel], v.Driver = "owned", "external"
 			}
-			json.NewEncoder(w).Encode(v)
+			writeDockerTestJSON(t, w, v)
 		default:
 			t.Fatalf("inspected outside filtered candidates: %s", r.URL)
 		}
@@ -417,11 +432,11 @@ func TestDockerScopeListingErrors(t *testing.T) {
 			t.Run(strings.Join([]string{map[bool]string{false: "volumes", true: "machines"}[machines], map[bool]string{false: "list", true: "inspect"}[inspectError]}, "/"), func(t *testing.T) {
 				d := scopeTestDocker(t, "owned", func(w http.ResponseWriter, r *http.Request) {
 					if inspectError && r.URL.Path == "/containers/json" {
-						json.NewEncoder(w).Encode([]container.Summary{{ID: scopeTestID, Labels: (&Docker{scope: "owned"}).resourceLabels(dockerMachineLabel)}})
+						writeDockerTestJSON(t, w, []container.Summary{{ID: scopeTestID, Labels: (&Docker{scope: "owned"}).resourceLabels(dockerMachineLabel)}})
 						return
 					}
 					if inspectError && r.URL.Path == "/volumes" {
-						json.NewEncoder(w).Encode(volume.ListResponse{Volumes: []volume.Volume{scopeTestVolume("owned")}})
+						writeDockerTestJSON(t, w, volume.ListResponse{Volumes: []volume.Volume{scopeTestVolume("owned")}})
 						return
 					}
 					http.Error(w, `{"message":"unavailable"}`, http.StatusInternalServerError)

@@ -164,34 +164,40 @@ func (d *Docker) StartDesktop(ctx context.Context, id string, opts DesktopOption
 		lines: make(chan desktopLine, 16), stopRead: make(chan struct{}),
 	}
 	go s.readOutput()
+	if err := s.waitReady(startupCtx); err != nil {
+		return nil, errors.Join(err, s.abort())
+	}
+	if !stopStartup() || startupCtx.Err() != nil {
+		err := startupCtx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return nil, errors.Join(err, s.abort())
+	}
+	go s.closeOnCancel()
+	return s, nil
+}
 
+func (s *Desktop) waitReady(ctx context.Context) error {
 	for {
-		msg, readErr := s.readMessage(startupCtx)
+		msg, readErr := s.readMessage(ctx)
 		if readErr != nil {
-			_ = s.abort()
-			return nil, fmt.Errorf("start desktop worker: %w", readErr)
+			return fmt.Errorf("start desktop worker: %w", readErr)
 		}
 		switch msg.Type {
 		case "ready":
-			if !stopStartup() || startupCtx.Err() != nil {
-				_ = s.abort()
-				if err := startupCtx.Err(); err != nil {
-					return nil, err
-				}
-				return nil, context.Canceled
-			}
-			go func() {
-				select {
-				case <-ctx.Done():
-					_ = s.Close()
-				case <-term.done:
-				}
-			}()
-			return s, nil
+			return nil
 		case "fatal":
-			_ = s.abort()
-			return nil, fmt.Errorf("start desktop worker: %s", nonempty(msg.Error, "guest worker failed"))
+			return fmt.Errorf("start desktop worker: %s", nonempty(msg.Error, "guest worker failed"))
 		}
+	}
+}
+
+func (s *Desktop) closeOnCancel() {
+	select {
+	case <-s.lifetime.Done():
+		s.Close() //nolint:errcheck // Close caches graceful shutdown and transport errors for the owner's next Close call.
+	case <-s.term.done:
 	}
 }
 
@@ -326,17 +332,11 @@ func (s *Desktop) command(ctx context.Context, request desktopRequest) error {
 	}
 	encoded = append(encoded, '\n')
 	if _, err := s.term.Write(encoded); err != nil {
-		_ = s.abortLocked()
-		return fmt.Errorf("send desktop control: %w", err)
+		return s.failRequestLocked(fmt.Errorf("send desktop control: %w", err))
 	}
 	msg, err := s.waitResult(ctx, request.ID)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			_ = s.abortLocked()
-			return errors.Join(ErrOutcomeUnknown, err)
-		}
-		_ = s.abortLocked()
-		return err
+		return s.failRequestLocked(err)
 	}
 	if !msg.OK {
 		return errors.New(nonempty(msg.Error, "desktop command failed"))
@@ -345,22 +345,34 @@ func (s *Desktop) command(ctx context.Context, request desktopRequest) error {
 }
 
 func (s *Desktop) waitResult(ctx context.Context, id uint64) (desktopMessage, error) {
-	for {
-		msg, err := s.readMessage(ctx)
-		if err != nil {
-			return desktopMessage{}, err
-		}
-		if msg.Type == "fatal" {
-			return desktopMessage{}, errors.New(nonempty(msg.Error, "desktop worker failed"))
-		}
-		if msg.ID != id {
-			return desktopMessage{}, errors.New("desktop protocol request ID mismatch")
-		}
-		if msg.Type != "result" {
-			return desktopMessage{}, errors.New("unexpected desktop protocol response")
-		}
-		return msg, nil
+	msg, err := s.readResponse(ctx, id)
+	if err != nil {
+		return desktopMessage{}, err
 	}
+	if msg.Type != "result" {
+		return desktopMessage{}, errors.New("unexpected desktop protocol response")
+	}
+	return msg, nil
+}
+
+func (s *Desktop) readResponse(ctx context.Context, id uint64) (desktopMessage, error) {
+	msg, err := s.readMessage(ctx)
+	if err != nil {
+		return desktopMessage{}, err
+	}
+	if msg.Type == "fatal" {
+		return desktopMessage{}, errors.New(nonempty(msg.Error, "desktop worker failed"))
+	}
+	if msg.ID != id {
+		return desktopMessage{}, errors.New("desktop protocol request ID mismatch")
+	}
+	return msg, nil
+}
+
+// A dispatched request is never replayed after a transport or protocol failure.
+// Closing the PTY does not prove whether the guest applied the requested input.
+func (s *Desktop) failRequestLocked(err error) error {
+	return errors.Join(ErrOutcomeUnknown, err, s.abortLocked())
 }
 
 // Screenshot captures the complete private display and returns PNG bytes.
@@ -375,37 +387,23 @@ func (s *Desktop) Screenshot(ctx context.Context) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	id := s.nextID + 1
-	if id == 0 {
-		return nil, errors.New("desktop request ID exhausted")
-	}
-	s.nextID = id
-	request, err := json.Marshal(desktopRequest{ID: id, Op: "screenshot"})
+	id, err := s.writeRequestLocked(ctx, "screenshot")
 	if err != nil {
+		if errors.Is(err, ErrOutcomeUnknown) {
+			return nil, s.failRequestLocked(err)
+		}
 		return nil, err
 	}
-	if _, err := s.term.Write(append(request, '\n')); err != nil {
-		_ = s.abortLocked()
-		return nil, fmt.Errorf("send desktop control: %w", err)
-	}
-	var image bytes.Buffer
+	return s.readScreenshotLocked(ctx, id)
+}
+
+func (s *Desktop) readScreenshotLocked(ctx context.Context, id uint64) ([]byte, error) {
+	var image []byte
 	chunk := 0
 	for {
-		msg, readErr := s.readMessage(ctx)
+		msg, readErr := s.readResponse(ctx, id)
 		if readErr != nil {
-			_ = s.abortLocked()
-			if errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) {
-				return nil, errors.Join(ErrOutcomeUnknown, readErr)
-			}
-			return nil, readErr
-		}
-		if msg.Type == "fatal" {
-			_ = s.abortLocked()
-			return nil, errors.New(nonempty(msg.Error, "desktop worker failed"))
-		}
-		if msg.ID != id {
-			_ = s.abortLocked()
-			return nil, errors.New("desktop protocol request ID mismatch")
+			return nil, s.failRequestLocked(readErr)
 		}
 		switch msg.Type {
 		case "result":
@@ -413,27 +411,32 @@ func (s *Desktop) Screenshot(ctx context.Context) ([]byte, error) {
 				return nil, errors.New(nonempty(msg.Error, "desktop screenshot failed"))
 			}
 		case "chunk":
-			if msg.Chunk != chunk {
-				_ = s.abortLocked()
-				return nil, errors.New("desktop screenshot chunks are out of order")
+			var err error
+			image, err = appendDesktopChunk(image, chunk, msg)
+			if err != nil {
+				return nil, s.failRequestLocked(err)
 			}
-			data, decodeErr := base64.StdEncoding.DecodeString(msg.Data)
-			if decodeErr != nil || image.Len()+len(data) > desktopMaxPNGBytes {
-				_ = s.abortLocked()
-				return nil, errors.New("invalid or oversized desktop screenshot")
-			}
-			_, _ = image.Write(data)
 			chunk++
 		case "done":
-			if image.Len() == 0 || !bytes.HasPrefix(image.Bytes(), []byte("\x89PNG\r\n\x1a\n")) {
+			if !bytes.HasPrefix(image, []byte("\x89PNG\r\n\x1a\n")) {
 				return nil, errors.New("desktop screenshot is not a PNG")
 			}
-			return image.Bytes(), nil
+			return image, nil
 		default:
-			_ = s.abortLocked()
-			return nil, errors.New("unexpected desktop screenshot response")
+			return nil, s.failRequestLocked(errors.New("unexpected desktop screenshot response"))
 		}
 	}
+}
+
+func appendDesktopChunk(image []byte, chunk int, msg desktopMessage) ([]byte, error) {
+	if msg.Chunk != chunk {
+		return nil, errors.New("desktop screenshot chunks are out of order")
+	}
+	data, err := base64.StdEncoding.DecodeString(msg.Data)
+	if err != nil || len(image)+len(data) > desktopMaxPNGBytes {
+		return nil, errors.New("invalid or oversized desktop screenshot")
+	}
+	return append(image, data...), nil
 }
 
 func (s *Desktop) writeRequestLocked(ctx context.Context, op string) (uint64, error) {
@@ -453,7 +456,7 @@ func (s *Desktop) writeRequestLocked(ctx context.Context, op string) (uint64, er
 		return 0, err
 	}
 	if _, err = s.term.Write(append(request, '\n')); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: send desktop control: %w", ErrOutcomeUnknown, err)
 	}
 	return id, nil
 }

@@ -60,20 +60,31 @@ func normalizeContainerConfig(cfg ContainerConfig) (ContainerConfig, error) {
 	if cfg.NetworkMode == "" {
 		cfg.NetworkMode = "none"
 	}
+	if err := validateContainerLimits(cfg); err != nil {
+		return ContainerConfig{}, err
+	}
+	return normalizeContainerScratch(cfg)
+}
+
+func validateContainerLimits(cfg ContainerConfig) error {
 	// Engine converts NanoCPUs using a 100,000 us period. Avoid conversion
 	// overflow as well as quotas below the kernel's 1,000 us minimum.
 	if cfg.NanoCPUs < 10_000_000 || cfg.NanoCPUs > math.MaxInt64/100_000 {
-		return ContainerConfig{}, errors.New("NanoCPUs must be at least 10000000 and fit the Engine CPU quota conversion")
+		return errors.New("NanoCPUs must be at least 10000000 and fit the Engine CPU quota conversion")
 	}
 	if cfg.Memory < 6<<20 {
-		return ContainerConfig{}, errors.New("Memory must be at least 6 MiB")
+		return errors.New("Memory must be at least 6 MiB") //nolint:staticcheck // ST1005: Memory names the exported ContainerConfig field; retain the existing SDK validation message.
 	}
 	if cfg.PidsLimit < 1 {
-		return ContainerConfig{}, errors.New("PidsLimit must be positive")
+		return errors.New("PidsLimit must be positive")
 	}
 	if cfg.NetworkMode != "none" && cfg.NetworkMode != "bridge" {
-		return ContainerConfig{}, errors.New("NetworkMode must be none or bridge")
+		return errors.New("NetworkMode must be none or bridge")
 	}
+	return nil
+}
+
+func normalizeContainerScratch(cfg ContainerConfig) (ContainerConfig, error) {
 	if cfg.TmpfsSize == 0 {
 		cfg.TmpfsSize = min(defaultTmpfsSize, cfg.Memory/4)
 	}

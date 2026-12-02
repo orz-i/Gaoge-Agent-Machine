@@ -20,7 +20,7 @@ func TestDockerOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { d.Close() }()
+	defer func() { closeDockerTest(t, d) }()
 	ws, err := d.CreateWorkspace(ctx)
 	if err != nil {
 		t.Fatal(err)

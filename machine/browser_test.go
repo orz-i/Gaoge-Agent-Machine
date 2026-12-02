@@ -21,13 +21,15 @@ func TestBrowserAcceptance(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<!doctype html>
+		if _, err := w.Write([]byte(`<!doctype html>
 <html><head><title>Fixture</title></head><body>
 <h1>Browser fixture</h1>
 <label>Name <input id="name" value=""></label>
 <button id="apply" type="button" onclick="document.title='Applied'; document.getElementById('output').textContent='Hello, '+document.getElementById('name').value">Apply</button>
 <p id="output">Waiting</p>
-</body></html>`))
+</body></html>`)); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer server.Close()
 
@@ -37,7 +39,11 @@ func TestBrowserAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Close()
+	defer func() {
+		if err := b.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	profile := b.tmpDir
 	if _, err := os.Stat(profile); err != nil {
 		t.Fatalf("browser profile was not created: %v", err)

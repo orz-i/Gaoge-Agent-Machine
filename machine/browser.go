@@ -84,13 +84,12 @@ func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = b.Close()
+			b.Close() //nolint:errcheck // Close caches shutdown and profile cleanup errors for the owner's next Close call.
 		case <-b.done:
 		}
 	}()
 	if err = ctx.Err(); err != nil {
-		_ = b.Close()
-		return nil, err
+		return nil, errors.Join(err, b.Close())
 	}
 	return b, nil
 }
@@ -199,12 +198,13 @@ func (b *Browser) Close() error {
 		// Keep the gate while attempting a bounded graceful close. An active
 		// operation must still be interrupted rather than delaying shutdown.
 		idle := false
+		var gracefulErr error
 		select {
 		case <-b.gate:
 			idle = true
 			if b.ctx.Err() == nil {
 				ctx, cancel := context.WithTimeout(b.ctx, 2*time.Second)
-				_ = chromedp.Cancel(ctx)
+				gracefulErr = chromedp.Cancel(ctx)
 				cancel()
 			}
 		default:
@@ -215,8 +215,7 @@ func (b *Browser) Close() error {
 		if !idle {
 			<-b.gate
 		}
-		b.process.close()
-		b.closeErr = removeBrowserProfile(b.tmpDir)
+		b.closeErr = errors.Join(gracefulErr, b.process.close(), removeBrowserProfile(b.tmpDir))
 		close(b.done)
 	})
 	<-b.done

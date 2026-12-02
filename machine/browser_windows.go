@@ -40,19 +40,18 @@ func bindBrowserProcess(p *os.Process) (browserProcess, error) {
 	// chromedp holds its own process handle until Wait, so the PID is live.
 	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(p.Pid))
 	if err == nil {
-		err = windows.AssignProcessToJobObject(job, h)
-		windows.CloseHandle(h)
+		err = errors.Join(windows.AssignProcessToJobObject(job, h), windows.CloseHandle(h))
 	}
 	if err != nil {
-		windows.CloseHandle(job)
-		return browserProcess{}, fmt.Errorf("assign browser to job object: %w", err)
+		return browserProcess{}, errors.Join(fmt.Errorf("assign browser to job object: %w", err), windows.CloseHandle(job))
 	}
 	return browserProcess{job: job}, nil
 }
 
 // close ends anything still in the job after the browser was asked to exit.
-func (b browserProcess) close() {
+func (b browserProcess) close() error {
 	if b.job != 0 {
-		windows.CloseHandle(b.job)
+		return windows.CloseHandle(b.job)
 	}
+	return nil
 }

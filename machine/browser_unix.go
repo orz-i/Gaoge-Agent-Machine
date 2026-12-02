@@ -24,4 +24,4 @@ type browserProcess struct{}
 
 func bindBrowserProcess(*os.Process) (browserProcess, error) { return browserProcess{}, nil }
 
-func (browserProcess) close() {}
+func (browserProcess) close() error { return nil }

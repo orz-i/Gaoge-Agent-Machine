@@ -3,6 +3,7 @@ package machine
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"image"
@@ -14,6 +15,118 @@ import (
 
 	"github.com/moby/moby/client"
 )
+
+func desktopProtocolSession(t *testing.T, cleanupErr error, messages ...desktopMessage) *Desktop {
+	t.Helper()
+	lines := make(chan desktopLine, len(messages))
+	for _, message := range messages {
+		data, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines <- desktopLine{text: string(data)}
+	}
+	close(lines)
+	// A completed transport may still have buffered desktop responses. Its
+	// cached close error must survive a later protocol failure and abort.
+	term := &ContainerTerminal{closeErr: cleanupErr}
+	term.closeOnce.Do(func() {})
+	return &Desktop{
+		term: term, lifetime: context.Background(), cancelTransport: func() {},
+		width: 640, height: 480, lines: lines, stopRead: make(chan struct{}),
+	}
+}
+
+func TestDesktopScreenshotProtocol(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\nscreen")
+	chunk := desktopMessage{Type: "chunk", ID: 1, Data: base64.StdEncoding.EncodeToString(png)}
+	cleanupErr := errors.New("transport cleanup failed")
+	for _, tt := range []struct {
+		name     string
+		messages []desktopMessage
+		wantErr  string
+		aborted  bool
+	}{
+		{"PNG", []desktopMessage{chunk, {Type: "done", ID: 1}}, "", false},
+		{"guest rejection", []desktopMessage{{Type: "result", ID: 1, Error: "capture failed"}}, "capture failed", false},
+		{"wrong ID", []desktopMessage{{Type: "done", ID: 2}}, "request ID mismatch", true},
+		{"fatal", []desktopMessage{{Type: "fatal", Error: "worker failed"}}, "worker failed", true},
+		{"out of order", []desktopMessage{{Type: "chunk", ID: 1, Chunk: 1}}, "out of order", true},
+		{"invalid base64", []desktopMessage{{Type: "chunk", ID: 1, Data: "!"}}, "invalid or oversized", true},
+		{"empty image", []desktopMessage{{Type: "done", ID: 1}}, "not a PNG", false},
+		{"unexpected response", []desktopMessage{{Type: "ready", ID: 1}}, "unexpected", true},
+		{"lost response", nil, "EOF", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := desktopProtocolSession(t, cleanupErr, tt.messages...)
+			image, err := s.readScreenshotLocked(context.Background(), 1)
+			if tt.wantErr == "" {
+				if err != nil || !bytes.Equal(image, png) {
+					t.Fatalf("screenshot: %q %v", image, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) || image != nil {
+				t.Fatalf("screenshot error: %q %v", image, err)
+			}
+			if s.closed != tt.aborted || errors.Is(err, cleanupErr) != tt.aborted || errors.Is(err, ErrOutcomeUnknown) != tt.aborted {
+				t.Fatalf("protocol cleanup/outcome: closed=%t err=%v", s.closed, err)
+			}
+		})
+	}
+	if _, err := appendDesktopChunk(make([]byte, desktopMaxPNGBytes), 0, desktopMessage{Data: "YQ=="}); err == nil {
+		t.Fatal("accepted an oversized screenshot")
+	}
+}
+
+func TestDesktopCancellationBeforeAndAfterDispatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cleanupErr := errors.New("transport cleanup failed")
+	s := desktopProtocolSession(t, cleanupErr)
+	if _, err := s.Screenshot(ctx); !errors.Is(err, context.Canceled) || errors.Is(err, ErrOutcomeUnknown) || s.closed {
+		t.Fatalf("undispatched screenshot changed the session: %v", err)
+	}
+	if err := s.Click(ctx, 0, 0); !errors.Is(err, context.Canceled) || errors.Is(err, ErrOutcomeUnknown) || s.closed {
+		t.Fatalf("undispatched click changed the session: %v", err)
+	}
+	// Once a request has been sent, cancellation cannot establish whether it
+	// ran. Abort the transport, retain cleanup errors, and never retry it.
+	// Keep the response pending: a closed channel would race cancellation
+	// with EOF, and either result is valid when both are ready.
+	pending := make(chan desktopLine)
+	s.lines = pending
+	defer close(pending)
+	if _, err := s.readScreenshotLocked(ctx, 1); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, cleanupErr) || !s.closed {
+		t.Fatalf("dispatched screenshot cancellation: closed=%t err=%v", s.closed, err)
+	}
+}
+
+func TestDesktopWaitResultValidatesOneResponse(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		message desktopMessage
+		wantErr string
+	}{
+		{"result", desktopMessage{Type: "result", ID: 1, OK: true}, ""},
+		{"fatal", desktopMessage{Type: "fatal", Error: "worker failed"}, "worker failed"},
+		{"wrong ID", desktopMessage{Type: "result", ID: 2, OK: true}, "request ID mismatch"},
+		{"unexpected type", desktopMessage{Type: "chunk", ID: 1}, "unexpected desktop protocol response"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := desktopProtocolSession(t, nil, tt.message, desktopMessage{Type: "result", ID: 1, OK: true})
+			msg, err := s.waitResult(context.Background(), 1)
+			if tt.wantErr == "" {
+				if err != nil || !msg.OK {
+					t.Fatalf("result: %+v %v", msg, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("accepted an invalid response: %+v %v", msg, err)
+			}
+			if len(s.lines) != 1 {
+				t.Fatal("consumed a second response after the first was invalid")
+			}
+		})
+	}
+}
 
 func TestDesktopValidation(t *testing.T) {
 	if got, err := normalizeDesktopOptions(DesktopOptions{}); err != nil || got != (DesktopOptions{Width: desktopDefaultWidth, Height: desktopDefaultHeight}) {
@@ -64,7 +177,7 @@ func TestDockerDesktopFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer closeDockerTest(t, d)
 	workspace, err := d.CreateWorkspace(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +213,7 @@ func TestDockerDesktopFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer desktop.Close()
+	defer closeDockerTest(t, desktop)
 	before, err := desktop.Screenshot(ctx)
 	if err != nil {
 		t.Fatal(err)

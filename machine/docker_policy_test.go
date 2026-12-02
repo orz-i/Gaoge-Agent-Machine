@@ -217,13 +217,13 @@ func TestDockerCreatePolicy(t *testing.T) {
 					if tt.badVolume {
 						label = "other"
 					}
-					json.NewEncoder(w).Encode(map[string]any{"Name": cfg.Workspace, "Driver": "local", "Labels": map[string]string{dockerOwnerLabel: label}})
+					writeDockerTestJSON(t, w, map[string]any{"Name": cfg.Workspace, "Driver": "local", "Labels": map[string]string{dockerOwnerLabel: label}})
 				case r.Method == "GET" && path == "/info":
 					i := policyEngineInfo()
 					if tt.badEngine {
 						i.PidsLimit = false
 					}
-					json.NewEncoder(w).Encode(i)
+					writeDockerTestJSON(t, w, i)
 				case r.Method == "GET" && path == "/images/test:latest/json":
 					image := tt.image
 					if image == "missing" {
@@ -233,7 +233,7 @@ func TestDockerCreatePolicy(t *testing.T) {
 					if image == "" {
 						image = `{"Id":"` + imageID + `","Os":"linux","Config":{}}`
 					}
-					w.Write([]byte(image))
+					writeDockerTestString(t, w, image)
 				case r.Method == "POST" && path == "/containers/create":
 					var body createRequest
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -244,13 +244,13 @@ func TestDockerCreatePolicy(t *testing.T) {
 					body.Name = r.URL.Query().Get("name")
 					requests <- body
 					w.WriteHeader(http.StatusCreated)
-					w.Write([]byte(`{"Id":"policy-machine"}`))
+					writeDockerTestString(t, w, `{"Id":"policy-machine"}`)
 				case r.Method == "GET" && path == "/containers/policy-machine/json":
 					if tt.inspectErr {
 						http.Error(w, `{"message":"inspect failed"}`, http.StatusInternalServerError)
 						return
 					}
-					json.NewEncoder(w).Encode(map[string]any{
+					writeDockerTestJSON(t, w, map[string]any{
 						"Id": "policy-machine", "Config": map[string]any{"Image": imageID, "Labels": map[string]string{dockerOwnerLabel: dockerMachineLabel}},
 						"State": map[string]string{"Status": "created"}, "Mounts": []map[string]string{{"Type": "volume", "Name": cfg.Workspace, "Destination": dockerWorkspacePath}},
 					})
@@ -264,7 +264,7 @@ func TestDockerCreatePolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer c.Close()
+			defer closeDockerTest(t, c)
 			d := &Docker{client: c}
 			info, err := d.Create(context.Background(), cfg)
 			created := len(requests)

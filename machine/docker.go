@@ -34,7 +34,8 @@ type Docker struct {
 // OpenDocker uses the standard Docker environment and an optional explicit host.
 // Docker daemon access is privileged; callers must control this configuration.
 func OpenDocker(host string) (*Docker, error) {
-	opts := []client.Opt{client.FromEnv, client.WithAPIVersionNegotiation()}
+	// Moby negotiates the API version by default; FromEnv retains explicit pins.
+	opts := []client.Opt{client.FromEnv}
 	if host != "" {
 		opts = append(opts, client.WithHost(host))
 	}

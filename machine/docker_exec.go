@@ -29,27 +29,9 @@ var ErrOutcomeUnknown = errors.New("container process outcome unknown")
 // strand a background input copier. Operation reconciliation and per-process
 // cancellation belong to GAM-07, not to the transport connection.
 func (d *Docker) Run(ctx context.Context, id string, req Command, streams Streams) (ContainerResult, error) {
-	if len(req.Args) == 0 || req.Args[0] == "" {
-		return ContainerResult{}, errors.New("command argv is required")
-	}
-	dir := req.Dir
-	if dir == "" {
-		dir = "."
-	}
-	clean := path.Clean(dir)
-	if path.IsAbs(dir) || clean == ".." || strings.HasPrefix(clean, "../") {
-		return ContainerResult{}, ErrInvalidPath
-	}
-	var input []byte
-	if streams.Stdin != nil {
-		var err error
-		input, err = io.ReadAll(io.LimitReader(streams.Stdin, MaxUploadBytes+1))
-		if err != nil {
-			return ContainerResult{}, err
-		}
-		if int64(len(input)) > MaxUploadBytes {
-			return ContainerResult{}, ErrUploadLimit
-		}
+	workdir, input, err := prepareContainerExec(req, streams.Stdin)
+	if err != nil {
+		return ContainerResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return ContainerResult{}, err
@@ -62,17 +44,47 @@ func (d *Docker) Run(ctx context.Context, id string, req Command, streams Stream
 		return ContainerResult{}, errors.New("machine is not running")
 	}
 	r, err := d.client.ExecCreate(ctx, c.ID, client.ExecCreateOptions{
-		Cmd: req.Args, WorkingDir: path.Join(dockerWorkspacePath, clean),
+		Cmd: req.Args, WorkingDir: workdir,
 		AttachStdin: streams.Stdin != nil, AttachStdout: true, AttachStderr: true,
 	})
 	if err != nil {
 		return ContainerResult{}, fmt.Errorf("create container exec: %w", err)
 	}
-	result := ContainerResult{ID: r.ID}
-	unknown := func(err error) (ContainerResult, error) {
-		return result, fmt.Errorf("%w: exec %s: %w", ErrOutcomeUnknown, r.ID, err)
+	return d.runContainerExec(ctx, c.ID, r.ID, input, streams)
+}
+
+func prepareContainerExec(req Command, stdin io.Reader) (string, []byte, error) {
+	if len(req.Args) == 0 || req.Args[0] == "" {
+		return "", nil, errors.New("command argv is required")
 	}
-	attach, err := d.client.ExecAttach(ctx, r.ID, client.ExecAttachOptions{})
+	dir := req.Dir
+	if dir == "" {
+		dir = "."
+	}
+	clean := path.Clean(dir)
+	if path.IsAbs(dir) || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", nil, ErrInvalidPath
+	}
+	var input []byte
+	if stdin != nil {
+		var err error
+		input, err = io.ReadAll(io.LimitReader(stdin, MaxUploadBytes+1))
+		if err != nil {
+			return "", nil, err
+		}
+		if int64(len(input)) > MaxUploadBytes {
+			return "", nil, ErrUploadLimit
+		}
+	}
+	return path.Join(dockerWorkspacePath, clean), input, nil
+}
+
+func (d *Docker) runContainerExec(ctx context.Context, machineID, execID string, input []byte, streams Streams) (result ContainerResult, err error) {
+	result = ContainerResult{ID: execID}
+	unknown := func(err error) (ContainerResult, error) {
+		return result, fmt.Errorf("%w: exec %s: %w", ErrOutcomeUnknown, execID, err)
+	}
+	attach, err := d.client.ExecAttach(ctx, execID, client.ExecAttachOptions{})
 	if err != nil {
 		return unknown(err)
 	}
@@ -91,7 +103,9 @@ func (d *Docker) Run(ctx context.Context, id string, req Command, streams Stream
 		defer func() {
 			if inputDone != nil {
 				attach.Close()
-				<-inputDone
+				if inputErr := <-inputDone; inputErr != nil {
+					err = errors.Join(err, fmt.Errorf("send stdin to exec %s: %w", execID, inputErr))
+				}
 			}
 		}()
 	}
@@ -108,38 +122,45 @@ func (d *Docker) Run(ctx context.Context, id string, req Command, streams Stream
 	if err := ctx.Err(); err != nil {
 		return unknown(err)
 	}
+	code, err := d.waitContainerExec(ctx, machineID, execID)
+	if err != nil {
+		return unknown(err)
+	}
+	result.ExitCode = &code
+	if inputDone != nil {
+		// EOF and an observed exit are not evidence that all stdin
+		// was delivered. Preserve the exit fact and the input error.
+		attach.Close()
+		err := <-inputDone
+		inputDone = nil
+		if err != nil {
+			return result, fmt.Errorf("send stdin to exec %s: %w", execID, err)
+		}
+	}
+	return result, nil
+}
+
+func (d *Docker) waitContainerExec(ctx context.Context, machineID, execID string) (int, error) {
 	// The output connection can close just before Docker commits the exit
 	// status. Consult the daemon, never infer success from EOF.
 	deadline := time.NewTimer(3 * time.Second)
 	defer deadline.Stop()
 	for {
-		obs, err := d.client.ExecInspect(ctx, r.ID, client.ExecInspectOptions{})
+		obs, err := d.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
 		if err != nil {
-			return unknown(err)
+			return 0, err
 		}
-		if obs.ContainerID != c.ID {
-			return unknown(errors.New("exec belongs to another machine"))
+		if obs.ContainerID != machineID {
+			return 0, errors.New("exec belongs to another machine")
 		}
 		if !obs.Running {
-			code := obs.ExitCode
-			result.ExitCode = &code
-			if inputDone != nil {
-				// EOF and an observed exit are not evidence that all stdin
-				// was delivered. Preserve the exit fact and the input error.
-				attach.Close()
-				err := <-inputDone
-				inputDone = nil
-				if err != nil {
-					return result, fmt.Errorf("send stdin to exec %s: %w", r.ID, err)
-				}
-			}
-			return result, nil
+			return obs.ExitCode, nil
 		}
 		select {
 		case <-ctx.Done():
-			return unknown(ctx.Err())
+			return 0, ctx.Err()
 		case <-deadline.C:
-			return unknown(errors.New("Docker has not reported process exit"))
+			return 0, errors.New("Docker has not reported process exit")
 		case <-time.After(25 * time.Millisecond):
 		}
 	}

@@ -56,78 +56,98 @@ func (d *Docker) StartTerminal(ctx context.Context, id string, req Command, size
 	}
 	attach, err := d.client.ExecAttach(ctx, created.ID, client.ExecAttachOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("%w: guest terminal attach: %v", ErrOutcomeUnknown, err)
+		return nil, fmt.Errorf("%w: guest terminal attach: %w", ErrOutcomeUnknown, err)
 	}
+	t := newContainerTerminal(ctx, attach)
+	if err = t.send(guestTerminalFrame{Type: "start", Command: &req, Size: size}); err != nil {
+		return nil, errors.Join(fmt.Errorf("%w: send guest terminal start: %w", ErrOutcomeUnknown, err), t.Close())
+	}
+	go t.keepAlive()
+	return t, nil
+}
+
+func newContainerTerminal(ctx context.Context, attach client.ExecAttachResult) *ContainerTerminal {
 	child, cancel := context.WithCancel(ctx)
 	frameReader, frameWriter := io.Pipe()
 	outReader, outWriter := io.Pipe()
 	t := &ContainerTerminal{attach: attach, ctx: child, cancel: cancel, encoder: json.NewEncoder(attach.Conn), output: outReader, frames: frameReader, done: make(chan struct{})}
 	go func() {
 		_, err := stdcopy.StdCopy(frameWriter, io.Discard, attach.Reader)
-		_ = frameWriter.CloseWithError(err)
+		// CloseWithError always returns nil and delivers the copy error to the reader.
+		frameWriter.CloseWithError(err)
 	}()
 	go t.receive(outWriter)
-	if err = t.send(guestTerminalFrame{Type: "start", Command: &req, Size: size}); err != nil {
-		_ = t.Close()
-		return nil, err
-	}
-	go func() {
-		tick := time.NewTicker(3 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-child.Done():
-				_ = t.Close()
+	return t
+}
+
+func (t *ContainerTerminal) keepAlive() {
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.ctx.Done():
+			t.Close() //nolint:errcheck // Close caches cleanup and physical outcome errors for the owner's next Close call.
+			return
+		case <-t.done:
+			return
+		case <-tick.C:
+			if t.send(guestTerminalFrame{Type: "heartbeat"}) != nil {
+				t.Close() //nolint:errcheck // Close records whether a guest exit was observed; transport failure alone cannot prove cancellation.
 				return
-			case <-t.done:
-				return
-			case <-tick.C:
-				if t.send(guestTerminalFrame{Type: "heartbeat"}) != nil {
-					_ = t.Close()
-					return
-				}
 			}
 		}
-	}()
-	return t, nil
+	}
 }
 
 func (t *ContainerTerminal) receive(output *io.PipeWriter) {
 	defer close(t.done)
-	defer t.frames.Close()
-	defer func() { _ = output.CloseWithError(t.waitErr) }()
+	defer func() {
+		t.waitErr = errors.Join(t.waitErr, t.frames.Close())
+		// CloseWithError always returns nil and publishes the final receive error.
+		output.CloseWithError(t.waitErr)
+	}()
 	scan := bufio.NewScanner(t.frames)
 	scan.Buffer(make([]byte, 4096), 128<<10)
+	outputOpen := true
 	for scan.Scan() {
 		var f guestTerminalFrame
 		if err := json.Unmarshal(scan.Bytes(), &f); err != nil {
-			t.waitErr = fmt.Errorf("%w: invalid guest frame", ErrOutcomeUnknown)
+			t.waitErr = errors.Join(t.waitErr, fmt.Errorf("%w: invalid guest frame: %w", ErrOutcomeUnknown, err))
 			return
 		}
 		switch f.Type {
 		case "output":
 			// A caller may close its output stream while we drain the final
 			// exit frame. Do not treat that as a physical process result.
-			_, _ = output.Write(f.Data)
+			if outputOpen {
+				if _, err := output.Write(f.Data); err != nil {
+					// Close deliberately releases a blocked reader so the exit
+					// frame can still be drained. Other output failures survive.
+					if !errors.Is(err, io.ErrClosedPipe) {
+						t.waitErr = errors.Join(t.waitErr, fmt.Errorf("receive terminal output: %w", err))
+					}
+					outputOpen = false
+				}
+			}
 		case "exit":
 			if f.Result == nil {
-				t.waitErr = ErrOutcomeUnknown
+				t.waitErr = errors.Join(t.waitErr, ErrOutcomeUnknown)
 				return
 			}
 			t.result = *f.Result
 			if f.Error != "" {
-				t.waitErr = errors.New(f.Error)
+				t.waitErr = errors.Join(t.waitErr, errors.New(f.Error))
 			}
 			return
 		case "error":
-			t.waitErr = errors.New(f.Error)
+			t.waitErr = errors.Join(t.waitErr, errors.New(f.Error))
 			return
 		default:
-			t.waitErr = ErrOutcomeUnknown
+			t.waitErr = errors.Join(t.waitErr, ErrOutcomeUnknown)
 			return
 		}
 	}
-	t.waitErr = errors.Join(ErrOutcomeUnknown, scan.Err())
+	t.waitErr = errors.Join(t.waitErr, ErrOutcomeUnknown, scan.Err())
 }
 
 func (t *ContainerTerminal) send(f guestTerminalFrame) error {
@@ -177,22 +197,22 @@ func (t *ContainerTerminal) Wait(ctx context.Context) (ProcessResult, error) {
 func (t *ContainerTerminal) Close() error {
 	t.closeOnce.Do(func() {
 		t.cancel()
-		_ = t.output.Close()
+		outputErr := t.output.Close()
 		select {
 		case <-t.done:
-			t.closeErr = t.waitErr
 		default:
 			sendErr := t.send(guestTerminalFrame{Type: "close"})
 			select {
 			case <-t.done:
-				t.closeErr = t.waitErr
+				// The observed exit resolves a concurrent close-send failure.
 			case <-time.After(4 * time.Second):
 				t.closeErr = errors.Join(ErrOutcomeUnknown, sendErr)
 			}
 		}
 		t.attach.Close()
-		_ = t.frames.Close()
+		framesErr := t.frames.Close()
 		<-t.done
+		t.closeErr = errors.Join(t.closeErr, outputErr, framesErr, t.waitErr)
 	})
 	return t.closeErr
 }
