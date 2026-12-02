@@ -2,6 +2,7 @@ package machine
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,5 +19,40 @@ func browserExecutable(path string, info os.FileInfo) bool {
 // profileBusy reports a profile removal error caused by a late writer or a
 // Chromium child process that still holds a file open.
 func profileBusy(err error) bool {
-	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_DIR_NOT_EMPTY)
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+// browserProcess holds a kill-on-close Job Object for the browser process.
+// Windows has no parent-death signal: without the job, a gam serve ended by
+// TerminateProcess (Task Manager, Stop-ScheduledTask) would leave the
+// headless browser running. The process is assigned after chromedp starts
+// it; helper processes started earlier exit when the browser process does.
+type browserProcess struct{ job windows.Handle }
+
+func bindBrowserProcess(p *os.Process) (browserProcess, error) {
+	if p == nil {
+		return browserProcess{}, errors.New("browser process unavailable")
+	}
+	job, err := newKillOnCloseJob()
+	if err != nil {
+		return browserProcess{}, err
+	}
+	// chromedp holds its own process handle until Wait, so the PID is live.
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(p.Pid))
+	if err == nil {
+		err = windows.AssignProcessToJobObject(job, h)
+		windows.CloseHandle(h)
+	}
+	if err != nil {
+		windows.CloseHandle(job)
+		return browserProcess{}, fmt.Errorf("assign browser to job object: %w", err)
+	}
+	return browserProcess{job: job}, nil
+}
+
+// close ends anything still in the job after the browser was asked to exit.
+func (b browserProcess) close() {
+	if b.job != 0 {
+		windows.CloseHandle(b.job)
+	}
 }

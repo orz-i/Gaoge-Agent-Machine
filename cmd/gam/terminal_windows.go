@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -53,26 +54,98 @@ func terminalWindowSize(fd int) (width, height int, err error) {
 }
 
 // prepareTerminalOutput enables VT processing on a console stdout so the
-// pseudoconsole's escape sequences are rendered. Redirected output is left
-// alone. The returned function restores the original mode.
-func prepareTerminalOutput(stdout io.Writer) (restore func(), err error) {
+// pseudoconsole's escape sequences are rendered, and returns the writer for
+// pseudoconsole output. Redirected output is left alone. The returned
+// function flushes the writer and restores the original mode.
+func prepareTerminalOutput(stdout io.Writer) (out io.Writer, restore func(), err error) {
 	f, ok := stdout.(*os.File)
 	if !ok {
-		return func() {}, nil
+		return stdout, func() {}, nil
 	}
 	h := windows.Handle(f.Fd())
 	var mode uint32
 	if windows.GetConsoleMode(h, &mode) != nil {
-		return func() {}, nil
+		return stdout, func() {}, nil
 	}
 	vt := mode | windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING
 	// The pseudoconsole emits explicit CR LF; older consoles reject this flag.
 	if windows.SetConsoleMode(h, vt|windows.DISABLE_NEWLINE_AUTO_RETURN) != nil {
 		if err := windows.SetConsoleMode(h, vt); err != nil {
-			return nil, fmt.Errorf("enable virtual terminal output: %w", err)
+			return nil, nil, fmt.Errorf("enable virtual terminal output: %w", err)
 		}
 	}
-	return func() { _ = windows.SetConsoleMode(h, mode) }, nil
+	w := &win32InputModeFilter{w: stdout}
+	return w, func() {
+		_ = w.Flush()
+		_ = windows.SetConsoleMode(h, mode)
+	}, nil
+}
+
+// win32InputModeSequences are the requests by which a pseudoconsole asks its
+// terminal to report keys as win32-input-mode records.
+var win32InputModeSequences = [][]byte{[]byte("\x1b[?9001h"), []byte("\x1b[?9001l")}
+
+// win32InputModeFilter removes win32-input-mode requests from the inner
+// pseudoconsole's output. Passed through, the request also switches the
+// console gam tty reads from, which then encodes every key as a record and
+// stops interpreting VT input from a terminal that does not speak the mode
+// (an SSH session, or any plain VT terminal): arrow keys reach the program as
+// literal ESC [ D. Without it, gam tty reads plain VT sequences, which the
+// inner pseudoconsole parses into the same keys.
+type win32InputModeFilter struct {
+	w       io.Writer
+	pending []byte // a possible request split across writes
+}
+
+func (f *win32InputModeFilter) Write(p []byte) (int, error) {
+	data := p
+	if len(f.pending) > 0 {
+		data = append(f.pending, p...)
+		f.pending = nil
+	}
+	var out []byte
+	for i := 0; i < len(data); {
+		j := bytes.IndexByte(data[i:], 0x1b)
+		if j < 0 {
+			out = append(out, data[i:]...)
+			break
+		}
+		out, i = append(out, data[i:i+j]...), i+j
+		removed, partial := false, false
+		for _, seq := range win32InputModeSequences {
+			if bytes.HasPrefix(data[i:], seq) {
+				i, removed = i+len(seq), true
+				break
+			}
+			if len(data)-i < len(seq) && bytes.HasPrefix(seq, data[i:]) {
+				partial = true
+			}
+		}
+		if removed {
+			continue
+		}
+		if partial {
+			f.pending = append([]byte(nil), data[i:]...)
+			break
+		}
+		out, i = append(out, data[i]), i+1
+	}
+	if len(out) > 0 {
+		if _, err := f.w.Write(out); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+// Flush writes a held-back prefix that the stream ended with.
+func (f *win32InputModeFilter) Flush() error {
+	if len(f.pending) == 0 {
+		return nil
+	}
+	_, err := f.w.Write(f.pending)
+	f.pending = nil
+	return err
 }
 
 // notifyTerminalResize polls the console window size and calls resize when

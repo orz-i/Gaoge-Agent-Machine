@@ -141,7 +141,9 @@ func startConptyProcess(console windows.Handle, argv0, cmdline, env, dir *uint16
 	si.Flags = windows.STARTF_USESTDHANDLES
 	var pi windows.ProcessInformation
 	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
-	if err := windows.CreateProcess(argv0, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi); err != nil {
+	if err := createWithCtrlC(func() error {
+		return windows.CreateProcess(argv0, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi)
+	}); err != nil {
 		job.close()
 		return nil, 0, err
 	}
@@ -158,6 +160,41 @@ func startConptyProcess(console windows.Handle, argv0, cmdline, env, dir *uint16
 		return nil, 0, fmt.Errorf("resume process: %w", err)
 	}
 	return job, pi.Process, nil
+}
+
+var (
+	procSetConsoleCtrlHandler = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetConsoleCtrlHandler")
+	// ctrlCState serializes changes to this process's inheritable Ctrl+C
+	// state.
+	ctrlCState sync.Mutex
+)
+
+// consoleIgnoreCtrlC is the RTL_USER_PROCESS_PARAMETERS.ConsoleFlags bit
+// that SetConsoleCtrlHandler(NULL, TRUE) sets.
+const consoleIgnoreCtrlC = 1
+
+// ignoresCtrlC reports whether this process ignores Ctrl+C, a state child
+// processes inherit.
+func ignoresCtrlC() bool {
+	return windows.RtlGetCurrentPeb().ProcessParameters.ConsoleFlags&consoleIgnoreCtrlC != 0
+}
+
+// createWithCtrlC runs create, a CreateProcess call, so that the new
+// process handles Ctrl+C. A process started with CREATE_NEW_PROCESS_GROUP,
+// or by a parent that ignores Ctrl+C, passes the ignore flag on to every
+// child, and a terminal program would then never see the Ctrl+C typed into
+// its pseudoconsole. The flag is cleared only around the call and restored.
+func createWithCtrlC(create func() error) error {
+	ctrlCState.Lock()
+	defer ctrlCState.Unlock()
+	if !ignoresCtrlC() {
+		return create()
+	}
+	// Best effort: without the change the child still starts, as before.
+	if r, _, _ := procSetConsoleCtrlHandler.Call(0, 0); r != 0 {
+		defer procSetConsoleCtrlHandler.Call(0, 1)
+	}
+	return create()
 }
 
 // conptyApplicationName resolves path as exec.Cmd.Start and os.StartProcess

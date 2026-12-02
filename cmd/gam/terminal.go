@@ -48,7 +48,7 @@ func interactiveTerminal(ctx context.Context, m *machine.Local, req machine.Comm
 		return err
 	}
 	defer term.Restore(fd, raw)
-	restoreOutput, err := prepareTerminalOutput(stdout)
+	output, restoreOutput, err := prepareTerminalOutput(stdout)
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func interactiveTerminal(ctx context.Context, m *machine.Local, req machine.Comm
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = t.Close() })
 	defer stop()
-	_, copyErr := io.Copy(stdout, t)
+	_, copyErr := io.Copy(output, t)
 	if copyErr != nil && ctx.Err() == nil {
 		return copyErr
 	}

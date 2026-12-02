@@ -28,6 +28,7 @@ type Browser struct {
 	cancel      context.CancelFunc
 	allocCancel context.CancelFunc
 	tmpDir      string
+	process     browserProcess
 	gate        chan struct{}
 	done        chan struct{}
 	shutdown    sync.Once
@@ -72,7 +73,13 @@ func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
 		allocCancel()
 		return nil, errors.Join(fmt.Errorf("start browser: %w", err), removeBrowserProfile(profile))
 	}
-	b := &Browser{ctx: browser, cancel: browserCancel, allocCancel: allocCancel, tmpDir: profile, gate: make(chan struct{}, 1), done: make(chan struct{})}
+	process, err := bindBrowserProcess(chromedp.FromContext(browser).Browser.Process())
+	if err != nil {
+		browserCancel()
+		allocCancel()
+		return nil, errors.Join(fmt.Errorf("start browser: %w", err), removeBrowserProfile(profile))
+	}
+	b := &Browser{ctx: browser, cancel: browserCancel, allocCancel: allocCancel, tmpDir: profile, process: process, gate: make(chan struct{}, 1), done: make(chan struct{})}
 	b.gate <- struct{}{}
 	go func() {
 		select {
@@ -206,6 +213,7 @@ func (b *Browser) Close() error {
 		if !idle {
 			<-b.gate
 		}
+		b.process.close()
 		b.closeErr = removeBrowserProfile(b.tmpDir)
 		close(b.done)
 	})

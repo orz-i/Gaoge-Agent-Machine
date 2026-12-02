@@ -1,4 +1,4 @@
-# GAM-12 双物理设备验收
+# GAM-12 / GAM-20 双物理设备验收
 
 本入口消费现有 Go Client、HTTP v1、SSE 和 WebSocket；不创建节点、不远程
 重启服务，也不增加执行协议。测试默认跳过，必须显式配置第二台设备。
@@ -13,7 +13,8 @@ Machine；配置中必须选择其完整 Machine ID 和实际 Linux 架构。
 两侧操作者应确认是两台物理设备，并在受保护的本地记录中保留网络归属、
 构建 Commit、系统/架构及服务重启证据。不同操作系统或非回环地址本身不能
 证明物理设备不同。测试输出中的 `remote=...` 来自远端 `uname -s` / `uname -m`
-的严格比对，不读取设备名称。
+的严格比对；Windows 使用 PowerShell 输出 `Windows` 与实际
+`PROCESSOR_ARCHITECTURE`。不读取设备名称。
 
 仅访问操作者提供的字面私有 IP 和端口；不发现设备、不开放公网端口，
 不修改防火墙、WSL 网络模式或 TLS 校验。WSL2 mirrored 模式可作为拓扑 B
@@ -21,6 +22,21 @@ Machine；配置中必须选择其完整 Machine ID 和实际 Linux 架构。
 
 本轮不需要 Browser、Desktop 或 Docker，Local Machine 足以验证远程链路。
 所有测试命令以服务用户身份在专用工作区运行，不提供进程沙箱。
+
+GAM-20 的后续双设备补验使用同一 A～F 契约，方向为另一台物理设备上的 Client
+→ 原生 Windows Server。2026-12-02 用户确认本轮没有第二台设备，此补验不阻塞
+本轮单机原生验收收口。旧的 Windows / WSL2 → macOS 结果只属于 GAM-12；同一台
+Windows 机器中的 WSL2、Docker Desktop 或回环服务均不能充当第二台设备。
+`expected_os` 设为 `windows`，`expected_arch` 使用被测 Windows 的实际架构。
+Windows 命令由验收入口选择 PowerShell，取消回执为 `cancelled/-1`，`Signal`
+为空；取消任务和断开 PTY 的进程 PID 都会核查，不能只依据文件未写入判定回收。
+
+Windows Server 的 Token、状态和证书应放在仓库外的受保护目录：DACL 只允许
+当前用户、SYSTEM、Administrators。创建方法见 README 的 Windows quick start；
+不要把 Unix 的 `chmod` 权限位当作 Windows ACL。服务使用同一套 `gam serve`
+TLS、Token、工作区与状态参数，监听经操作者批准的私有地址，保持 mTLS 校验。
+收到 F PREPARED 后仅停止并重新启动该专用服务，保留独立 Operation worker、
+状态目录、Machine 和 endpoint；不要关闭整个设备或终止所有 `gam.exe`。
 
 ## 凭据准备与交接
 

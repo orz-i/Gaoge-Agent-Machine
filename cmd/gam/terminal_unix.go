@@ -19,7 +19,9 @@ func terminalWindowSize(fd int) (width, height int, err error) { return term.Get
 
 // prepareTerminalOutput has nothing to enable: a Unix terminal interprets
 // escape sequences already.
-func prepareTerminalOutput(io.Writer) (restore func(), err error) { return func() {}, nil }
+func prepareTerminalOutput(stdout io.Writer) (out io.Writer, restore func(), err error) {
+	return stdout, func() {}, nil
+}
 
 // notifyTerminalResize calls resize on every SIGWINCH until stop is called.
 func notifyTerminalResize(resize func()) (stop func()) {
