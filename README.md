@@ -24,7 +24,7 @@ coverage and follow-up checks.
 
 ## Development
 
-Go 1.25 or newer. Keep local credentials, token files, TLS private keys,
+Go 1.26 or newer; release builds and quality checks use Go 1.27.4. Keep local credentials, token files, TLS private keys,
 workspace data, and operation state outside the repository. The examples use
 operator-selected paths and generate test credentials at runtime.
 
@@ -33,6 +33,21 @@ go test ./...
 go build ./cmd/gam
 go run ./cmd/gam version
 ```
+
+Install the pinned quality tools with PowerShell 7.4 or newer on Windows,
+Linux or macOS, then use the same entrypoint as CI:
+
+```sh
+pwsh -NoProfile -File scripts/install-quality-tools.ps1
+go run ./tools/quality check
+go run ./tools/quality fmt
+```
+
+Individual checks are `lint`, `scripts`, `test`, `build`, `dup`, and `security`.
+`test` requires a working race detector and writes a skip list and product
+coverage; `build` verifies all six OS/architecture targets. Reports and local
+tools live in `.cache/quality/`. See [the quality guide](docs/QUALITY.md) for
+coverage comparisons, CI requirements, and capability acceptance.
 
 ## Local Machine
 

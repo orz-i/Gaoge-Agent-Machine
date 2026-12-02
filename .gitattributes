@@ -12,5 +12,6 @@ go.sum text eol=lf
 *.md text eol=lf
 .gitattributes text eol=lf
 .gitignore text eol=lf
+.git-blame-ignore-revs text eol=lf
 .editorconfig text eol=lf
 Dockerfile* text eol=lf
