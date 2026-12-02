@@ -15,14 +15,14 @@ func TestTerminalInteractive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	term, err := m.StartTerminal(ctx, Command{Args: []string{"/bin/sh", "-c", "stty size; read x; printf 'received:%s' \"$x\""}}, TerminalSize{Rows: 31, Cols: 91})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	if _, err = term.Write([]byte("hello\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -51,12 +51,12 @@ func TestMachineClosesTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	term, err := m.StartTerminal(context.Background(), Command{Args: []string{"/bin/sh", "-c", "sleep 30"}}, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	if err = m.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -76,12 +76,12 @@ func TestMachineReclaimsExitedTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	term, err := m.StartTerminal(context.Background(), Command{Args: []string{"/bin/sh", "-c", "true"}}, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result, err := term.Wait(ctx)

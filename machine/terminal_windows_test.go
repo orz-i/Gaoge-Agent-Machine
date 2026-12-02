@@ -3,6 +3,7 @@ package machine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -38,7 +39,7 @@ func readTerminal(t *Terminal) *terminalOutput {
 			o.buf.Write(b[:n])
 			o.mu.Unlock()
 			if err != nil {
-				if err != io.EOF {
+				if !errors.Is(err, io.EOF) {
 					o.err = err
 				}
 				return
@@ -77,7 +78,7 @@ func TestWindowsTerminalInteractive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	script := `function size { 'size:{0}x{1}' -f [Console]::WindowHeight, [Console]::WindowWidth }
@@ -86,7 +87,7 @@ size; $x = [Console]::ReadLine(); size; 'received:' + $x; exit 7`
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	out := readTerminal(term)
 	out.waitFor(t, regexp.MustCompile(`size:31x91`))
 	if err = term.Resize(TerminalSize{Rows: 40, Cols: 100}); err != nil {
@@ -127,14 +128,14 @@ func TestWindowsTerminalCmdEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	term, err := m.StartTerminal(ctx, Command{Args: []string{"cmd.exe", "/d", "/q", "/k"}}, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	out := readTerminal(term)
 	if _, err = term.Write([]byte("echo marker-%OS%\rexit 3\r")); err != nil {
 		t.Fatal(err)
@@ -152,13 +153,13 @@ func TestWindowsTerminalCloseKillsTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	script := `$p = Start-Process ping.exe -ArgumentList '-n','120','127.0.0.1' -NoNewWindow -PassThru; 'child:' + $p.Id; Start-Sleep 120`
 	term, err := m.StartTerminal(context.Background(), ptyPowershell(script), TerminalSize{Rows: 24, Cols: 200})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	out := readTerminal(term)
 	match := out.waitFor(t, regexp.MustCompile(`child:(\d+)`))
 	pid, err := strconv.ParseUint(match[1], 10, 32)
@@ -169,7 +170,7 @@ func TestWindowsTerminalCloseKillsTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open child %d: %v", pid, err)
 	}
-	defer windows.CloseHandle(child)
+	defer closeTerminalTestHandle(t, child)
 	if err = term.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -197,13 +198,14 @@ func TestWindowsTerminalContextCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	term, err := m.StartTerminal(ctx, Command{Args: []string{"ping.exe", "-n", "120", "127.0.0.1"}}, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	out := readTerminal(term)
 	out.waitFor(t, regexp.MustCompile(`127\.0\.0\.1`))
 	cancel()
@@ -226,12 +228,12 @@ func TestWindowsMachineClosesTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	term, err := m.StartTerminal(context.Background(), Command{Args: []string{"ping.exe", "-n", "120", "127.0.0.1"}}, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	if err = m.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -251,12 +253,12 @@ func TestWindowsMachineReclaimsExitedTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	term, err := m.StartTerminal(context.Background(), Command{Args: []string{"cmd.exe", "/d", "/c", "exit 0"}}, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	result, err := term.Wait(ctx)
@@ -277,7 +279,7 @@ func TestWindowsTerminalNoGoroutineLeak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	before := runtime.NumGoroutine()
 	for _, args := range [][]string{
 		{"cmd.exe", "/d", "/c", "echo done"},
@@ -306,24 +308,24 @@ func TestWindowsTerminalStartErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	ctx := context.Background()
 	cmd := Command{Args: []string{"cmd.exe", "/d", "/c", "exit 0"}}
 	for _, size := range []TerminalSize{{Rows: 0, Cols: 80}, {Rows: 24, Cols: 0}, {Rows: 40000, Cols: 80}} {
 		if term, err := m.StartTerminal(ctx, cmd, size); err == nil {
-			term.Close()
+			closeTerminalTestResource(t, term)
 			t.Errorf("accepted terminal size %+v", size)
 		}
 	}
 	if term, err := m.StartTerminal(ctx, Command{Args: []string{"gam-no-such-program.exe"}}, TerminalSize{Rows: 24, Cols: 80}); err == nil {
-		term.Close()
+		closeTerminalTestResource(t, term)
 		t.Fatal("started a missing program")
 	}
 	term, err := m.StartTerminal(ctx, cmd, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	if err = term.Resize(TerminalSize{Rows: 0, Cols: 80}); err == nil {
 		t.Fatal("accepted zero resize")
 	}
@@ -353,7 +355,7 @@ func TestWindowsTerminalRelativeExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, name := range []string{`tools\hn.exe`, `tools\hn`, `tools/hn`} {
@@ -367,7 +369,7 @@ func TestWindowsTerminalRelativeExecutable(t *testing.T) {
 		}
 		out := readTerminal(term)
 		result, err := term.Wait(ctx)
-		term.Close()
+		closeTerminalTestResource(t, term)
 		<-out.done
 		if err != nil || result.ExitCode != 0 || result.Cancelled {
 			t.Fatalf("terminal %s: %+v %v", name, result, err)
@@ -379,7 +381,7 @@ func TestWindowsTerminalRelativeExecutable(t *testing.T) {
 			t.Fatalf("Run %s used GAM's working directory", name)
 		}
 		if term, err := m.StartTerminal(ctx, req, TerminalSize{Rows: 24, Cols: 80}); err == nil {
-			term.Close()
+			closeTerminalTestResource(t, term)
 			t.Fatalf("StartTerminal %s used GAM's working directory", name)
 		}
 	}
@@ -395,7 +397,9 @@ func TestWindowsConptyJobTerminateOrdering(t *testing.T) {
 		}
 		cmd := exec.Command("ping.exe", "-n", "60", "127.0.0.1")
 		if err = cmd.Start(); err != nil {
-			job.close()
+			if closeErr := job.close(); closeErr != nil {
+				t.Error(closeErr)
+			}
 			t.Fatal(err)
 		}
 		proc, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
@@ -410,11 +414,54 @@ func TestWindowsConptyJobTerminateOrdering(t *testing.T) {
 		if _, err = windows.WaitForSingleObject(proc, 10000); err != nil {
 			t.Fatal(err)
 		}
-		job.close()
+		if err = job.close(); err != nil {
+			t.Fatal(err)
+		}
 		if !delivered.Load() {
 			t.Fatalf("iteration %d: process exited from terminate but delivery was not recorded", i)
 		}
-		windows.CloseHandle(proc)
-		_ = cmd.Wait()
+		closeTerminalTestHandle(t, proc)
+		var exitErr *exec.ExitError
+		if err = cmd.Wait(); !errors.As(err, &exitErr) {
+			t.Fatalf("terminated terminal process wait: %v", err)
+		}
+	}
+}
+
+func closeTerminalTestHandle(t *testing.T, handle windows.Handle) {
+	t.Helper()
+	if err := windows.CloseHandle(handle); err != nil {
+		t.Errorf("close terminal test handle: %v", err)
+	}
+}
+
+func TestWindowsConPTYCloseReleasesPipeHandles(t *testing.T) {
+	pty, err := newConPTY(windows.Coord{X: 80, Y: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeTerminalTestResource(t, pty)
+	handles := []windows.Handle{windows.Handle(pty.in.Fd()), windows.Handle(pty.out.Fd())}
+	for _, handle := range handles {
+		if kind, err := windows.GetFileType(handle); err != nil || kind != windows.FILE_TYPE_PIPE {
+			t.Fatalf("pseudoconsole host pipe type = %d, %v", kind, err)
+		}
+	}
+	if err := pty.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range handles {
+		if _, err := windows.GetFileType(handle); !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+			t.Fatalf("closed pseudoconsole retained pipe handle %d: %v", handle, err)
+		}
+	}
+	if err := pty.Resize(TerminalSize{Rows: 24, Cols: 80}); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("resize released pseudoconsole = %v", err)
+	}
+	pty.mu.Lock()
+	console := pty.console
+	pty.mu.Unlock()
+	if console != 0 {
+		t.Fatal("pseudoconsole handle was not cleared")
 	}
 }

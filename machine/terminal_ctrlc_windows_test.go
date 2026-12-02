@@ -14,11 +14,7 @@ import (
 func TestWindowsCreateWithCtrlCRestoresState(t *testing.T) {
 	setIgnored := func(t *testing.T, ignored bool) {
 		t.Helper()
-		flag := uintptr(0)
-		if ignored {
-			flag = 1
-		}
-		if r, _, err := procSetConsoleCtrlHandler.Call(0, flag); r == 0 {
+		if err := setConsoleCtrlCIgnored(ignored); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -38,17 +34,22 @@ func TestWindowsCreateWithCtrlCRestoresState(t *testing.T) {
 					}
 					return want
 				})
-				if got != want || ignoresCtrlC() != tt.ignored {
+				if !errors.Is(got, want) || ignoresCtrlC() != tt.ignored {
 					t.Fatalf("create returned %v, want %v; ignored = %v, want %v", got, want, ignoresCtrlC(), tt.ignored)
 				}
 			}
 			func() {
 				defer func() {
-					if got := recover(); got != failure {
+					got := recover()
+					gotErr, ok := got.(error)
+					if !ok || !errors.Is(gotErr, failure) {
 						t.Errorf("create panic = %v, want %v", got, failure)
 					}
 				}()
-				_ = createWithCtrlC(func() error { panic(failure) })
+				if err := createWithCtrlC(func() error { panic(failure) }); err != nil {
+					t.Error(err)
+				}
+				t.Error("create returned instead of propagating its panic")
 			}()
 			if ignoresCtrlC() != tt.ignored {
 				t.Fatal("panic did not restore Ctrl+C state")
@@ -77,7 +78,7 @@ func TestWindowsCreateWithCtrlCRestoresState(t *testing.T) {
 			}
 			close(start)
 			for range workers {
-				if err := <-results; err != failure {
+				if err := <-results; !errors.Is(err, failure) {
 					t.Error(err)
 				}
 			}
@@ -94,13 +95,11 @@ func TestWindowsCreateWithCtrlCRestoresState(t *testing.T) {
 func TestWindowsTerminalCtrlCWhileIgnored(t *testing.T) {
 	ignored := ignoresCtrlC()
 	t.Cleanup(func() {
-		flag := uintptr(0)
-		if ignored {
-			flag = 1
+		if err := setConsoleCtrlCIgnored(ignored); err != nil {
+			t.Error(err)
 		}
-		procSetConsoleCtrlHandler.Call(0, flag)
 	})
-	if r, _, err := procSetConsoleCtrlHandler.Call(0, 1); r == 0 {
+	if err := setConsoleCtrlCIgnored(true); err != nil {
 		t.Fatal(err)
 	}
 	if !ignoresCtrlC() {
@@ -110,14 +109,14 @@ func TestWindowsTerminalCtrlCWhileIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer closeTerminalTestResource(t, m)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	term, err := m.StartTerminal(ctx, Command{Args: []string{"ping.exe", "-n", "60", "127.0.0.1"}}, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer closeTerminalTestResource(t, term)
 	if !ignoresCtrlC() {
 		t.Fatal("starting a terminal changed the Ctrl+C state of this process")
 	}

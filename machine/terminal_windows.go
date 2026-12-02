@@ -26,96 +26,112 @@ import (
 // reports the same result as a cancelled Run.
 
 func startPTY(p *preparedProcess, size TerminalSize) (terminalPTY, func() (ProcessResult, error), error) {
-	if p.cmd.Err != nil {
-		return nil, nil, p.cmd.Err
-	}
 	coord, err := conptySize(size)
 	if err != nil {
 		return nil, nil, err
 	}
-	app, err := conptyApplicationName(p.cmd.Path, p.cmd.Dir)
+	command, err := prepareConptyCommand(p.cmd)
 	if err != nil {
 		return nil, nil, err
 	}
-	argv0, err := windows.UTF16PtrFromString(app)
+	t, err := newConPTY(coord)
 	if err != nil {
 		return nil, nil, err
 	}
-	cmdline, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(p.cmd.Args))
+	start := time.Now().UTC()
+	job, proc, err := startConptyProcess(t.console, command.app, command.line, command.env, command.dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.Join(fmt.Errorf("start terminal process: %w", err), t.Close())
 	}
-	dir, err := windows.UTF16PtrFromString(p.cmd.Dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	env, err := conptyEnvBlock(p.cmd.Environ())
-	if err != nil {
-		return nil, nil, err
-	}
+	// Terminate the tree when the caller cancels or the Machine closes.
+	// terminate records delivery while it holds the job lock, which the
+	// waiter takes in job.close() before it reads killDelivered.
+	stopKill := context.AfterFunc(p.ctx, func() { job.terminate(proc, &p.killDelivered) })
+	return t, func() (ProcessResult, error) {
+		return waitConptyProcess(p, t, job, proc, start, stopKill)
+	}, nil
+}
 
+type conptyCommand struct {
+	app, line, env, dir *uint16
+}
+
+func prepareConptyCommand(cmd *exec.Cmd) (conptyCommand, error) {
+	var command conptyCommand
+	if cmd.Err != nil {
+		return command, cmd.Err
+	}
+	app, err := conptyApplicationName(cmd.Path, cmd.Dir)
+	if err != nil {
+		return command, err
+	}
+	command.app, err = windows.UTF16PtrFromString(app)
+	if err != nil {
+		return command, err
+	}
+	command.line, err = windows.UTF16PtrFromString(windows.ComposeCommandLine(cmd.Args))
+	if err != nil {
+		return command, err
+	}
+	command.dir, err = windows.UTF16PtrFromString(cmd.Dir)
+	if err != nil {
+		return command, err
+	}
+	command.env, err = conptyEnvBlock(cmd.Environ())
+	return command, err
+}
+
+func newConPTY(coord windows.Coord) (*conPTY, error) {
 	// The pseudoconsole duplicates its pipe ends, so ours are closed right
 	// after creation; otherwise output would never reach EOF.
 	var inRead, inWrite, outRead, outWrite windows.Handle
 	if err := windows.CreatePipe(&inRead, &inWrite, nil, 0); err != nil {
-		return nil, nil, fmt.Errorf("create pseudoconsole input: %w", err)
+		return nil, fmt.Errorf("create pseudoconsole input: %w", err)
 	}
 	if err := windows.CreatePipe(&outRead, &outWrite, nil, 0); err != nil {
-		windows.CloseHandle(inRead)
-		windows.CloseHandle(inWrite)
-		return nil, nil, fmt.Errorf("create pseudoconsole output: %w", err)
+		return nil, errors.Join(fmt.Errorf("create pseudoconsole output: %w", err), windows.CloseHandle(inRead), windows.CloseHandle(inWrite))
 	}
 	var console windows.Handle
-	err = windows.CreatePseudoConsole(coord, inRead, outWrite, 0, &console)
-	windows.CloseHandle(inRead)
-	windows.CloseHandle(outWrite)
+	err := windows.CreatePseudoConsole(coord, inRead, outWrite, 0, &console)
+	pipeErr := errors.Join(windows.CloseHandle(inRead), windows.CloseHandle(outWrite))
 	if err != nil {
-		windows.CloseHandle(inWrite)
-		windows.CloseHandle(outRead)
-		return nil, nil, fmt.Errorf("create pseudoconsole: %w", err)
+		return nil, errors.Join(fmt.Errorf("create pseudoconsole: %w", err), pipeErr, windows.CloseHandle(inWrite), windows.CloseHandle(outRead))
 	}
 	t := &conPTY{
 		in:      os.NewFile(uintptr(inWrite), "conpty-input"),
 		out:     os.NewFile(uintptr(outRead), "conpty-output"),
 		console: console,
 	}
+	if pipeErr != nil {
+		return nil, errors.Join(fmt.Errorf("close pseudoconsole pipe ends: %w", pipeErr), t.Close())
+	}
+	return t, nil
+}
 
-	start := time.Now().UTC()
-	job, proc, err := startConptyProcess(console, argv0, cmdline, env, dir)
-	if err != nil {
-		t.Close()
-		return nil, nil, fmt.Errorf("start terminal process: %w", err)
+func waitConptyProcess(p *preparedProcess, t *conPTY, job *conptyJob, proc windows.Handle, start time.Time, stopKill func() bool) (result ProcessResult, err error) {
+	defer func() { err = errors.Join(err, windows.CloseHandle(proc)) }()
+	_, waitErr := windows.WaitForSingleObject(proc, windows.INFINITE)
+	result = ProcessResult{StartedAt: start, FinishedAt: time.Now().UTC(), ExitCode: -1}
+	stopKill()
+	// Closing the job kills descendants still attached to the session.
+	jobErr := job.close()
+	// Closing the pseudoconsole flushes its final output and ends the
+	// output pipe, so Read drains and then returns io.EOF. It may block
+	// until output is drained or the PTY is closed.
+	go t.closeConsole()
+	if waitErr != nil {
+		return result, errors.Join(fmt.Errorf("wait terminal process: %w", waitErr), jobErr)
 	}
-	// Terminate the tree when the caller cancels or the Machine closes.
-	// terminate records delivery while it holds the job lock, which the
-	// waiter takes in job.close() before it reads killDelivered.
-	stopKill := context.AfterFunc(p.ctx, func() { job.terminate(proc, &p.killDelivered) })
-	wait := func() (ProcessResult, error) {
-		defer windows.CloseHandle(proc)
-		_, werr := windows.WaitForSingleObject(proc, windows.INFINITE)
-		result := ProcessResult{StartedAt: start, FinishedAt: time.Now().UTC(), ExitCode: -1}
-		stopKill()
-		// Closing the job kills descendants still attached to the session.
-		job.close()
-		// Closing the pseudoconsole flushes its final output and ends the
-		// output pipe, so Read drains and then returns io.EOF. It may block
-		// until output is drained or the PTY is closed.
-		go t.closeConsole()
-		if werr != nil {
-			return result, fmt.Errorf("wait terminal process: %w", werr)
-		}
-		var code uint32
-		if err := windows.GetExitCodeProcess(proc, &code); err != nil {
-			return result, fmt.Errorf("terminal exit status: %w", err)
-		}
-		result.ExitCode = int(code)
-		if p.killDelivered.Load() && code == jobTerminatedExitCode {
-			result.Cancelled = true
-			result.ExitCode = -1
-		}
-		return result, nil
+	var code uint32
+	if err := windows.GetExitCodeProcess(proc, &code); err != nil {
+		return result, errors.Join(fmt.Errorf("terminal exit status: %w", err), jobErr)
 	}
-	return t, wait, nil
+	result.ExitCode = int(code)
+	if p.killDelivered.Load() && code == jobTerminatedExitCode {
+		result.Cancelled = true
+		result.ExitCode = -1
+	}
+	return result, jobErr
 }
 
 // startConptyProcess creates the command attached to console, suspended,
@@ -144,20 +160,19 @@ func startConptyProcess(console windows.Handle, argv0, cmdline, env, dir *uint16
 	if err := createWithCtrlC(func() error {
 		return windows.CreateProcess(argv0, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi)
 	}); err != nil {
-		job.close()
-		return nil, 0, err
+		// Restoring the parent's Ctrl+C state can fail after creation. The
+		// suspended child must still be terminated before returning an error.
+		if pi.Process != 0 {
+			return nil, 0, errors.Join(err, windows.TerminateProcess(pi.Process, jobTerminatedExitCode), windows.CloseHandle(pi.Process), windows.CloseHandle(pi.Thread), job.close())
+		}
+		return nil, 0, errors.Join(err, job.close())
 	}
-	defer windows.CloseHandle(pi.Thread)
+	defer windows.CloseHandle(pi.Thread) //nolint:errcheck // The thread handle is only a startup reference; the job and process handles own the running workload.
 	if err := windows.AssignProcessToJobObject(job.handle, pi.Process); err != nil {
-		windows.TerminateProcess(pi.Process, jobTerminatedExitCode)
-		windows.CloseHandle(pi.Process)
-		job.close()
-		return nil, 0, fmt.Errorf("assign job: %w", err)
+		return nil, 0, errors.Join(fmt.Errorf("assign job: %w", err), windows.TerminateProcess(pi.Process, jobTerminatedExitCode), windows.CloseHandle(pi.Process), job.close())
 	}
 	if _, err := windows.ResumeThread(pi.Thread); err != nil {
-		job.close()
-		windows.CloseHandle(pi.Process)
-		return nil, 0, fmt.Errorf("resume process: %w", err)
+		return nil, 0, errors.Join(fmt.Errorf("resume process: %w", err), job.close(), windows.CloseHandle(pi.Process))
 	}
 	return job, pi.Process, nil
 }
@@ -184,17 +199,28 @@ func ignoresCtrlC() bool {
 // or by a parent that ignores Ctrl+C, passes the ignore flag on to every
 // child, and a terminal program would then never see the Ctrl+C typed into
 // its pseudoconsole. The flag is cleared only around the call and restored.
-func createWithCtrlC(create func() error) error {
+func createWithCtrlC(create func() error) (err error) {
 	ctrlCState.Lock()
 	defer ctrlCState.Unlock()
 	if !ignoresCtrlC() {
 		return create()
 	}
 	// Best effort: without the change the child still starts, as before.
-	if r, _, _ := procSetConsoleCtrlHandler.Call(0, 0); r != 0 {
-		defer procSetConsoleCtrlHandler.Call(0, 1)
+	if clearErr := setConsoleCtrlCIgnored(false); clearErr == nil {
+		defer func() { err = errors.Join(err, setConsoleCtrlCIgnored(true)) }()
 	}
 	return create()
+}
+
+func setConsoleCtrlCIgnored(ignored bool) error {
+	flag := uintptr(0)
+	if ignored {
+		flag = 1
+	}
+	if r, _, err := procSetConsoleCtrlHandler.Call(0, flag); r == 0 {
+		return err
+	}
+	return nil
 }
 
 // conptyApplicationName resolves path as exec.Cmd.Start and os.StartProcess
@@ -306,8 +332,9 @@ func (c *conPTY) Close() error {
 
 // conptyJob is a kill-on-close Job Object holding the terminal process tree.
 type conptyJob struct {
-	mu     sync.Mutex
-	handle windows.Handle
+	mu       sync.Mutex
+	handle   windows.Handle
+	closeErr error
 }
 
 func newConptyJob() (*conptyJob, error) {
@@ -336,11 +363,12 @@ func (j *conptyJob) terminate(proc windows.Handle, delivered *atomic.Bool) {
 }
 
 // close releases the job, which terminates any process still in it.
-func (j *conptyJob) close() {
+func (j *conptyJob) close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.handle != 0 {
-		windows.CloseHandle(j.handle)
+		j.closeErr = windows.CloseHandle(j.handle)
 		j.handle = 0
 	}
+	return j.closeErr
 }
