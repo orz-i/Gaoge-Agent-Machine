@@ -1,19 +1,22 @@
 #!/bin/sh
 # Local v0.1 acceptance. Uses only uniquely named disposable resources.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 base=${GAM_DOCKER_IMAGE:-node:24-bookworm-slim}
 volume_image=${GAM_DOCKER_VOLUME_IMAGE:-postgres:16-alpine}
-export DOCKER_HOST=${GAM_DOCKER_HOST:-${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}}
+export DOCKER_HOST="${GAM_DOCKER_HOST:-${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}}"
 export GAM_DOCKER_HOST="$DOCKER_HOST"
 export GAM_DOCKER_IMAGE="$base"
 export GAM_DOCKER_VOLUME_IMAGE="$volume_image"
 docker image inspect "$base" "$volume_image" >/dev/null
 case $(docker info --format '{{.Architecture}}') in
-  aarch64|arm64) arch=arm64 ;;
-  x86_64|amd64) arch=amd64 ;;
-  *) echo "unsupported Docker architecture" >&2; exit 1 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  x86_64 | amd64) arch=amd64 ;;
+  *)
+    echo "unsupported Docker architecture" >&2
+    exit 1
+    ;;
 esac
 tmp=$(mktemp -d)
 tag="gaoge-agent-machine:verify-$(basename "$tmp" | tr '[:upper:]' '[:lower:]')"
@@ -43,7 +46,11 @@ CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$tmp/cli.test" ./cmd/gam
 docker run --rm --network none --read-only --mount "type=bind,source=$tmp,target=/test,readonly" --tmpfs /tmp:rw,exec,size=128m "$base" /bin/sh -c '/test/machine.test -test.v -test.timeout=45s && /test/cli.test -test.v -test.timeout=45s'
 # CLI path: actual separate invocations, no in-memory operation registry.
 mkdir "$tmp/workspace"
-local_op() { action=$1; shift; "$tmp/gam" operation "$action" --state-dir "$tmp/state" --workspace "$tmp/workspace" --id cli "$@"; }
+local_op() {
+  action=$1
+  shift
+  "$tmp/gam" operation "$action" --state-dir "$tmp/state" --workspace "$tmp/workspace" --id cli "$@"
+}
 local_op submit -- /bin/sh -c 'printf local-cli'
 wait_for_success() {
   i=0
@@ -52,9 +59,12 @@ wait_for_success() {
     state=$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')
     case "$state" in
       succeeded) return 0 ;;
-      failed|cancelled|unknown) printf '%s\n' "$result" >&2; return 1 ;;
+      failed | cancelled | unknown)
+        printf '%s\n' "$result" >&2
+        return 1
+        ;;
     esac
-    i=$((i+1))
+    i=$((i + 1))
     sleep 0.05
   done
   echo "operation did not finish" >&2
@@ -67,7 +77,11 @@ info=$("$tmp/gam" container create --image "$tag" --workspace "$ws")
 mid=$(printf '%s' "$info" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 "$tmp/gam" container start --id "$mid"
 printf persistent | "$tmp/gam" container write --id "$mid" result
-container_op() { action=$1; shift; "$tmp/gam" container "op-$action" --id "$mid" --operation-id cli "$@"; }
+container_op() {
+  action=$1
+  shift
+  "$tmp/gam" container "op-$action" --id "$mid" --operation-id cli "$@"
+}
 container_op submit -- /bin/sh -c 'cat result; printf guest'
 wait_for_success container_op query
 test "$(container_op output | python3 -c 'import base64,json,sys; print(base64.b64decode(json.load(sys.stdin)["data"]).decode())')" = persistentguest

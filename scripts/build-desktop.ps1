@@ -1,3 +1,4 @@
+#Requires -Version 5.1
 # Build the dedicated desktop guest image from a Windows PowerShell host.
 # Equivalent of scripts/build-desktop.sh; the ordinary guest remains lean.
 #

@@ -1,17 +1,20 @@
 #!/bin/sh
 # Real service, client, scoped Docker and Linux process acceptance.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 base=${GAM_DOCKER_IMAGE:-node:24-bookworm-slim}
 volume_image=${GAM_DOCKER_VOLUME_IMAGE:-postgres:16-alpine}
-export DOCKER_HOST=${GAM_DOCKER_HOST:-${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}}
+export DOCKER_HOST="${GAM_DOCKER_HOST:-${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}}"
 export GAM_DOCKER_HOST="$DOCKER_HOST" GAM_DOCKER_IMAGE="$base" GAM_DOCKER_VOLUME_IMAGE="$volume_image"
 docker image inspect "$base" "$volume_image" >/dev/null
 case $(docker info --format '{{.Architecture}}') in
-  aarch64|arm64) arch=arm64 ;;
-  x86_64|amd64) arch=amd64 ;;
-  *) echo "unsupported Docker architecture" >&2; exit 1 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  x86_64 | amd64) arch=amd64 ;;
+  *)
+    echo "unsupported Docker architecture" >&2
+    exit 1
+    ;;
 esac
 tmp=$(mktemp -d)
 tag="gaoge-agent-machine:verify-v02-$(basename "$tmp" | tr '[:upper:]' '[:lower:]')"
@@ -26,7 +29,11 @@ export GAM_DOCKER_GUEST_IMAGE="$tag"
 go build -trimpath -o "$tmp/gam" ./cmd/gam
 export GAM_SERVER_BINARY="$tmp/gam"
 go vet ./...
-go test -race -count=1 -timeout 150s ./...
+if [ -n "${GAM_QUALITY_REPORT_DIR:-}" ]; then
+  go test -race -json -count=1 -timeout 150s ./... >"$GAM_QUALITY_REPORT_DIR/capabilities-tests.jsonl"
+else
+  go test -race -count=1 -timeout 150s ./...
+fi
 "$tmp/gam" version
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$tmp/gam-linux" ./cmd/gam
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$tmp/integration.test" ./integration

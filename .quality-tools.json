@@ -1,0 +1,29 @@
+{
+  "go": "go1.27.4",
+  "goMinimum": "go1.26.11",
+  "goTools": {
+    "golangci-lint": {"module": "github.com/golangci/golangci-lint/v2/cmd/golangci-lint", "version": "v2.14.0"},
+    "shfmt": {"module": "mvdan.cc/sh/v3/cmd/shfmt", "version": "v3.12.0"},
+    "govulncheck": {"module": "golang.org/x/vuln/cmd/govulncheck", "version": "v1.10.0"},
+    "actionlint": {"module": "github.com/rhysd/actionlint/cmd/actionlint", "version": "v1.7.11"}
+  },
+  "shellcheckVersion": "0.11.0",
+  "shellcheckAssets": {
+    "windows-amd64": {"name": "shellcheck-v0.11.0.zip", "sha256": "8a4e35ab0b331c85d73567b12f2a444df187f483e5079ceffa6bda1faa2e740e"},
+    "windows-arm64": {"name": "shellcheck-v0.11.0.zip", "sha256": "8a4e35ab0b331c85d73567b12f2a444df187f483e5079ceffa6bda1faa2e740e"},
+    "linux-amd64": {"name": "shellcheck-v0.11.0.linux.x86_64.tar.gz", "sha256": "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"},
+    "linux-arm64": {"name": "shellcheck-v0.11.0.linux.aarch64.tar.gz", "sha256": "68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc"},
+    "darwin-amd64": {"name": "shellcheck-v0.11.0.darwin.x86_64.tar.gz", "sha256": "c2c15e08df0e8fbc374c335b230a7ee958c313fa5714817a59aa59f1aa594f51"},
+    "darwin-arm64": {"name": "shellcheck-v0.11.0.darwin.aarch64.tar.gz", "sha256": "339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f"}
+  },
+  "psScriptAnalyzerVersion": "1.24.0",
+  "jscpdVersion": "5.4.3",
+  "jscpdAssets": {
+    "windows-amd64": {"name": "jscpd-windows-x64-msvc.tar.gz", "sha256": "1e9416d179c54cbaf1f8854c764b2bc774a1a15850043160b7e58e63948ffb9d"},
+    "windows-arm64": {"name": "jscpd-windows-arm64-msvc.tar.gz", "sha256": "ac398ff10ddee4c6f0e57dd82db32ab17a82a397238ea8fd56cbd419b8edb63b"},
+    "linux-amd64": {"name": "jscpd-linux-x64-gnu.tar.gz", "sha256": "a19d719331b21a047a7537f982566dabcf6d6e5f51581c3b80d9c420979cc92c"},
+    "linux-arm64": {"name": "jscpd-linux-arm64-gnu.tar.gz", "sha256": "221a62a254ab4cc42f26e076943ca79ecd311ae41646a76a08e4b790ed8c5fbe"},
+    "darwin-amd64": {"name": "jscpd-darwin-x64.tar.gz", "sha256": "7e5b81a0b30f1d261bf9cd8d8e72be43f0ce55a54a9374f1111123bb29362362"},
+    "darwin-arm64": {"name": "jscpd-darwin-arm64.tar.gz", "sha256": "e119c4c5388118ad348a799c478589f7ad0fa707c0b7c819d6febc94f6f98522"}
+  }
+}

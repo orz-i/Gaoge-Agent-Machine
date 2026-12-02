@@ -36,7 +36,7 @@ try {
         go test -c -o (Join-Path $tmp 'machine.test') ./machine
         go test -c -o (Join-Path $tmp 'cli.test') ./cmd/gam
     }
-    docker run --rm --network none --read-only --mount "type=bind,source=$tmp,target=/test,readonly" --tmpfs /tmp:rw,exec,size=128m $base `
+    docker run --rm --network none --read-only --mount "type=bind,source=$tmp,target=/test,readonly" --tmpfs '/tmp:rw,exec,size=128m' $base `
         /bin/sh -c '/test/machine.test -test.v -test.timeout=45s && /test/cli.test -test.v -test.timeout=45s'
 
     # CLI path: actual separate invocations, no in-memory operation registry.
@@ -116,19 +116,19 @@ try {
     $mid = $null
     & $gam container workspace-rm --workspace $ws
     $ws = $null
-    Write-Host "`nv0.1 local acceptance PASS"
+    Write-Information "`nv0.1 local acceptance PASS" -InformationAction Continue
 } finally {
     if ($gam -and (Test-Path $gam)) {
         if (Test-Path -LiteralPath (Join-Path $tmp 'state')) {
             foreach ($operation in @('cli', 'reconnect', 'cancel')) {
-                try { local_op cancel $operation *> $null } catch { }
+                try { local_op cancel $operation *> $null } catch { Write-Verbose "cleanup could not cancel operation $operation" }
             }
         }
         if ($mid) {
-            try { & $gam container stop --id $mid *> $null } catch { }
-            try { & $gam container rm --id $mid *> $null } catch { }
+            try { & $gam container stop --id $mid *> $null } catch { Write-Verbose "cleanup could not stop container $mid" }
+            try { & $gam container rm --id $mid *> $null } catch { Write-Verbose "cleanup could not remove container $mid" }
         }
-        if ($ws) { try { & $gam container workspace-rm --workspace $ws *> $null } catch { } }
+        if ($ws) { try { & $gam container workspace-rm --workspace $ws *> $null } catch { Write-Verbose "cleanup could not remove workspace $ws" } }
     }
     Remove-GamImage $tag
     Pop-Location

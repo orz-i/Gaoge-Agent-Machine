@@ -1,3 +1,4 @@
+#Requires -Version 7.4
 # Shared helpers for the PowerShell 7 acceptance scripts (verify-*.ps1).
 # Dot-source only. Every native command that exits nonzero throws, so a script
 # stops at the first failed step and its finally block cleans up.
@@ -10,7 +11,7 @@ $GamRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'guest-image.ps1')
 
 function Write-GamStep([string]$Message) {
-    Write-Host "==> $Message"
+    Write-Information "==> $Message" -InformationAction Continue
 }
 
 function Assert-GamCommand([string[]]$Names) {
@@ -64,7 +65,9 @@ function Invoke-GamNativeWithInput([string]$Command, [string[]]$Arguments, [byte
 # protected DACL grants only the current user, SYSTEM and Administrators, the
 # rule gam applies to its token file and state directory. Files created below
 # it inherit that DACL. It is never inside the repository.
-function New-GamPrivateDir([string]$Prefix) {
+function New-GamPrivateDir {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Acceptance fixture creation is mandatory; callers do not expose WhatIf.')]
+    param([string]$Prefix)
     $path = Join-Path ([IO.Path]::GetTempPath()) ($Prefix + [Guid]::NewGuid().ToString('N').Substring(0, 12))
     if ([IO.Path]::GetFullPath($path).StartsWith($GamRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'temporary directory must be outside the repository'
@@ -85,7 +88,9 @@ function New-GamPrivateDir([string]$Prefix) {
     return $full
 }
 
-function Remove-GamDir([string]$Path) {
+function Remove-GamDir {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Always clean up the private temporary fixture, including after a failed acceptance step.')]
+    param([string]$Path)
     if ($Path -and (Test-Path -LiteralPath $Path)) {
         # Late writers (a browser or a reaped workload) can briefly hold files.
         for ($i = 0; $i -lt 20; $i++) {
@@ -129,7 +134,9 @@ function Invoke-GamWithEnv([hashtable]$Environment, [scriptblock]$Script) {
     }
 }
 
-function Remove-GamImage([string]$Tag) {
+function Remove-GamImage {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Always clean up the uniquely tagged image created by the acceptance run.')]
+    param([string]$Tag)
     if ($Tag) {
         try { docker image rm $Tag *> $null } catch { Write-Warning "could not remove image $Tag" }
     }
@@ -143,13 +150,27 @@ function Test-GamRace {
         Write-GamStep 'race detector available (CGO_ENABLED=1)'
         return $true
     } catch {
+        if ($env:GAM_QUALITY_REPORT_DIR) {
+            throw 'quality acceptance requires -race with cgo and an available C compiler (gcc or clang on PATH)'
+        }
         Write-Warning 'SKIPPING -race: it needs cgo and a C compiler (gcc or clang on PATH); tests run without the race detector'
         return $false
     }
 }
 
-# Invoke-GamGoTest runs go test, with -race and cgo when $Race is set.
-function Invoke-GamGoTest([bool]$Race, [string[]]$Arguments) {
+# Quality runs capture native stdout verbatim; stderr remains on the console.
+# Exit inside the script block still runs the environment and caller cleanup.
+function Invoke-GamGoTest([bool]$Race, [string[]]$Arguments, [string]$ReportName) {
+    if ($env:GAM_QUALITY_REPORT_DIR -and $ReportName) {
+        if (-not $Race) { throw 'quality acceptance requires -race' }
+        $report = Join-Path $env:GAM_QUALITY_REPORT_DIR $ReportName
+        Invoke-GamWithEnv @{ CGO_ENABLED = '1' } {
+            $PSNativeCommandUseErrorActionPreference = $false
+            go test -race -json @Arguments > $report
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        return
+    }
     if ($Race) {
         Invoke-GamWithEnv @{ CGO_ENABLED = '1' } { go test -race @Arguments }
     } else {
@@ -177,6 +198,8 @@ function Wait-GamOperation([scriptblock]$Query, [int]$TimeoutSeconds = 60) {
 # New-GamToken returns 32 random bytes as hex, like the shell scripts'
 # openssl rand -hex 32.
 function New-GamToken {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Returns random text without changing persistent state.')]
+    param()
     return [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 }
 

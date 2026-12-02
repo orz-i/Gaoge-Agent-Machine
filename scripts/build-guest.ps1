@@ -1,3 +1,4 @@
+#Requires -Version 5.1
 # Build the ordinary guest image from a Windows PowerShell host.
 # Equivalent of scripts/build-guest.sh: cross-compile a static Linux gam
 # binary for the Docker server architecture and build Dockerfile.guest with a

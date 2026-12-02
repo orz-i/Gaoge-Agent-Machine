@@ -1,3 +1,4 @@
+#Requires -Version 5.1
 # Register `gam serve` as a Scheduled Task of the current user that starts at
 # logon. Windows counterpart of deploy/gam.service: no administrator rights,
 # no Windows service. The task runs only while the user is logged on, with the

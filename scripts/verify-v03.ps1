@@ -36,7 +36,7 @@ try {
     $powerShell = Join-Path $PSHOME 'pwsh.exe'
     Invoke-GamNative $powerShell @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'verify-v02.ps1'))
     Invoke-GamNative $powerShell @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'verify-remote-node.ps1'))
-    Write-Host "`nv0.3 computer capability and Docker node fixture PASS; optional physical two-device follow-up is documented in docs/REMOTE_ACCEPTANCE.md"
+    Write-Information "`nv0.3 computer capability and Docker node fixture PASS; optional physical two-device follow-up is documented in docs/REMOTE_ACCEPTANCE.md" -InformationAction Continue
 } finally {
     if ($built) {
         Remove-GamImage $built

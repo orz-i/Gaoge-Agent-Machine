@@ -1,3 +1,4 @@
+#Requires -Version 5.1
 # Cross-build the six standalone CLI release binaries from a Windows host.
 # Equivalent to scripts/build-release.sh; does not create a Git tag or upload.
 #   .\scripts\build-release.ps1 [-OutputDirectory dist/v0.4.0]
@@ -7,11 +8,12 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
-$saved = @{ CGO_ENABLED = $env:CGO_ENABLED; GOOS = $env:GOOS; GOARCH = $env:GOARCH }
+$saved = @{ CGO_ENABLED = $env:CGO_ENABLED; GOOS = $env:GOOS; GOARCH = $env:GOARCH; GOTOOLCHAIN = $env:GOTOOLCHAIN }
 $out = $null
 $created = $false
 $success = $false
 try {
+    $env:GOTOOLCHAIN = Get-GamGoToolchain
     $version = (Invoke-GamNative go @('run', './cmd/gam', 'version')).Trim()
     if (-not $version -or $version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
         throw "unexpected GAM version: $version"
@@ -28,18 +30,18 @@ try {
     $created = $true
 
     foreach ($target in @(
-        @{ OS = 'darwin'; Arch = 'arm64'; Ext = '' },
-        @{ OS = 'darwin'; Arch = 'amd64'; Ext = '' },
-        @{ OS = 'linux'; Arch = 'arm64'; Ext = '' },
-        @{ OS = 'linux'; Arch = 'amd64'; Ext = '' },
-        @{ OS = 'windows'; Arch = 'amd64'; Ext = '.exe' },
-        @{ OS = 'windows'; Arch = 'arm64'; Ext = '.exe' }
-    )) {
+            @{ OS = 'darwin'; Arch = 'arm64'; Ext = '' },
+            @{ OS = 'darwin'; Arch = 'amd64'; Ext = '' },
+            @{ OS = 'linux'; Arch = 'arm64'; Ext = '' },
+            @{ OS = 'linux'; Arch = 'amd64'; Ext = '' },
+            @{ OS = 'windows'; Arch = 'amd64'; Ext = '.exe' },
+            @{ OS = 'windows'; Arch = 'arm64'; Ext = '.exe' }
+        )) {
         $env:CGO_ENABLED = '0'
         $env:GOOS = $target.OS
         $env:GOARCH = $target.Arch
         $name = "gam-$($target.OS)-$($target.Arch)$($target.Ext)"
-        Write-Host "Building $name"
+        Write-Information "Building $name" -InformationAction Continue
         Invoke-GamNative go @('build', '-trimpath', '-o', (Join-Path $out $name), './cmd/gam')
     }
 
@@ -50,13 +52,17 @@ try {
             throw "native artifact version check failed: expected $version, got $reported"
         }
     }
-    $manifest = Get-ChildItem -LiteralPath $out -File -Filter 'gam-*' | Sort-Object Name | ForEach-Object {
+    $artifacts = @(Get-ChildItem -LiteralPath $out -File -Filter 'gam-*' | Sort-Object Name)
+    if ($artifacts.Count -ne 6) { throw "expected six artifacts; found $($artifacts.Count)" }
+    $buildInfo = Invoke-GamNative go (@('version', '-m') + @($artifacts | ForEach-Object FullName))
+    Set-Content -LiteralPath (Join-Path $out 'BUILDINFO.txt') -Value $buildInfo -Encoding UTF8
+    $manifest = $artifacts | ForEach-Object {
         "$( (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)"
     }
     if (@($manifest).Count -ne 6) { throw "expected six artifacts; found $(@($manifest).Count)" }
     Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS') -Value $manifest -Encoding ascii
     $success = $true
-    Write-Host "Built GAM $version release artifacts: $out"
+    Write-Information "Built GAM $version release artifacts: $out" -InformationAction Continue
 } finally {
     foreach ($key in @($saved.Keys)) {
         if ($null -eq $saved[$key]) { Remove-Item "env:$key" -ErrorAction SilentlyContinue }

@@ -22,8 +22,8 @@ try {
         go build -trimpath -o $env:GAM_REMOTE_LINUX_BINARY ./cmd/gam
     }
     $race = Test-GamRace
-    Invoke-GamGoTest $race @('-v', '-count=1', '-timeout', '120s', '-run', '^TestRemoteDockerNode$', './integration')
-    Write-Host "`nremote node fixture PASS"
+    Invoke-GamGoTest $race @('-v', '-count=1', '-timeout', '120s', '-run', '^TestRemoteDockerNode$', './integration') -ReportName 'remote-node-tests.jsonl'
+    Write-Information "`nremote node fixture PASS" -InformationAction Continue
 } finally {
     Pop-Location
     Remove-GamDir $tmp

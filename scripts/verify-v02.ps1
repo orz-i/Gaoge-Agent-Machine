@@ -13,7 +13,9 @@ $volumeImage = if ($env:GAM_DOCKER_VOLUME_IMAGE) { $env:GAM_DOCKER_VOLUME_IMAGE 
 
 # Start-GamServe starts gam serve as an ordinary child process and returns it
 # with its loopback URL, read from the first line of its standard output.
-function Start-GamServe([string]$Gam, [string]$Dir, [string[]]$Arguments, [int]$Attempt) {
+function Start-GamServe {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'The acceptance fixture must start a private child server; callers do not expose WhatIf.')]
+    param([string]$Gam, [string]$Dir, [string[]]$Arguments, [int]$Attempt)
     $out = Join-Path $Dir "serve-$Attempt.out"
     $err = Join-Path $Dir "serve-$Attempt.err"
     # Start-Process joins arguments with spaces; quote paths that contain one.
@@ -56,7 +58,7 @@ try {
     Write-GamStep 'go vet'
     go vet ./...
     Write-GamStep 'go test ./... with the real Windows gam serve and Docker Desktop guest'
-    Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', './...')
+    Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', './...') -ReportName 'capabilities-tests.jsonl'
     & $gam version
 
     Write-GamStep 'Linux service integration tests inside a disposable container'
@@ -67,7 +69,7 @@ try {
     # Match the package working directory used by go test, so checks for
     # private files outside the repository resolve a dedicated fixture root.
     New-Item -ItemType Directory -Path (Join-Path $tmp 'repo/integration') | Out-Null
-    docker run --rm --network none --read-only --mount "type=bind,source=$tmp,target=/test,readonly" --tmpfs /tmp:rw,exec,size=128m `
+    docker run --rm --network none --read-only --mount "type=bind,source=$tmp,target=/test,readonly" --tmpfs '/tmp:rw,exec,size=128m' `
         --workdir /test/repo/integration -e GAM_SERVER_BINARY=/test/gam-linux $base /test/integration.test '-test.v' '-test.timeout=90s'
 
     # A Scheduled Task stop terminates gam serve without a console event. The
@@ -107,7 +109,7 @@ try {
     $all = ConvertFrom-GamChunk (Invoke-RestMethod -Uri "$op/output?stream=stdout&offset=0" -Headers $headers)
     Assert-Gam ($all -eq 'firstsecond') "output after restart: $all"
     Assert-Gam ((Get-Content -Raw (Join-Path $workspace 'count')) -eq 'x') 'side effect ran exactly once'
-    Write-Host "`nv0.2 service acceptance PASS"
+    Write-Information "`nv0.2 service acceptance PASS" -InformationAction Continue
 } finally {
     if ($serve) {
         try {

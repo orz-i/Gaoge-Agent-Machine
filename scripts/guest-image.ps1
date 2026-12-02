@@ -1,5 +1,14 @@
+#Requires -Version 5.1
 # Shared helper for build-guest.ps1 and build-desktop.ps1. Dot-source only.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
+
+function Get-GamGoToolchain {
+    $root = Split-Path -Parent $PSScriptRoot
+    $content = [IO.File]::ReadAllText((Join-Path $root 'go.mod'))
+    $toolchain = [regex]::Match($content, '(?m)^toolchain[ \t]+(go\d+\.\d+\.\d+)[ \t]*\r?$')
+    if (-not $toolchain.Success) { throw 'go.mod must declare an exact Go toolchain' }
+    return $toolchain.Groups[1].Value
+}
 
 function Invoke-GamNative {
     param([string]$Command, [string[]]$Arguments)
@@ -25,9 +34,10 @@ function Build-GamGuestImage {
     }
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('gam-image-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
-    $saved = @{ CGO_ENABLED = $env:CGO_ENABLED; GOOS = $env:GOOS; GOARCH = $env:GOARCH }
+    $saved = @{ CGO_ENABLED = $env:CGO_ENABLED; GOOS = $env:GOOS; GOARCH = $env:GOARCH; GOTOOLCHAIN = $env:GOTOOLCHAIN }
     Push-Location $root
     try {
+        $env:GOTOOLCHAIN = Get-GamGoToolchain
         $env:CGO_ENABLED = '0'; $env:GOOS = 'linux'; $env:GOARCH = $Arch
         # The output has no .exe suffix: it is the Linux /usr/local/bin/gam.
         Invoke-GamNative go @('build', '-trimpath', '-o', (Join-Path $tmp 'gam'), './cmd/gam')
