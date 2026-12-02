@@ -1,6 +1,6 @@
 # Go 工具链与依赖安全基线
 
-核验日期：2026-12-02。起点为 `206ab5262900e3ed50f7aec5e96c35c82a357d33`；最终验证针对验收时尚未提交的治理工作树，后续分段提交见 [治理验收记录](QUALITY_ACCEPTANCE.md)。依赖修改仅涉及 `go.mod`、`go.sum`，本文记录修复选择、兼容性与验收范围。
+核验日期：2026-12-02。起点为 `206ab5262900e3ed50f7aec5e96c35c82a357d33`；首轮最终验证针对验收时尚未提交的治理工作树，分段提交及 `e9c14ec` 提交后本地补验见 [治理验收记录](QUALITY_ACCEPTANCE.md)。依赖修改仅涉及 `go.mod`、`go.sum`，本文记录修复选择、兼容性与验收范围。
 
 ## 固定版本与修复依据
 
@@ -39,7 +39,7 @@ Go 1.26 分支使用已修补的 **go1.26.11** 完成 `go test -run '^$' ./...`�
 | Linux/amd64、Darwin/arm64 | go1.26.11 | 当前工作树 `./...`，各 8 个根包、32 个载入模块及标准库，CGO 关闭 | **No vulnerabilities found**，均退出码 0；作为 Go 1.26 受支持分支的补充扫描。 |
 | Linux/amd64、Darwin/arm64 | go1.27.4 | Windows 交叉静态扫描的初轮环境，PATH 基础 Go 为 1.26.7 | **初轮检查失败，退出码 1**；标准库语言版本探测错配。后续对照已定位，见下节，不属于必然的 Go 1.27 不兼容。 |
 | Linux/amd64、Darwin/arm64 | go1.27.4 | Windows 交叉源码扫描，真实 go1.27.4/bin 位于 PATH 首位、`GOTOOLCHAIN=local` | 均为 **No vulnerabilities found**，退出码 0；各 8 个根包、32 个载入模块。 |
-| Linux/amd64 原生 WSL2 | go1.27.4 | 真实 go1.27.4/bin 位于 PATH 首位，Linux scanner 同样由 go1.27.4 构建 | 类型加载成功；前两次及下述独立 Linux 产品验证中的一次官方数据库请求均发生 TLS handshake timeout，退出码 1；没有计为零漏洞。 |
+| Linux/amd64 原生 WSL2 | go1.27.4 | 真实 go1.27.4/bin 位于 PATH 首位，Linux scanner 同样由 go1.27.4 构建 | 历史及续接直连扫描因官方数据库 TLS 超时退出 1，均保留失败；`e9c14ec` 续接使用已有进程级代理后完整成功，8 个根包、32 个模块及标准库 **No vulnerabilities found，退出 0**，见续接记录。 |
 | Windows/amd64、Linux/amd64、Darwin/arm64 | go1.27.4 | 本次重新构建的三个产品制品，`-mode=binary` 文本扫描 | 三个制品均为 **No vulnerabilities found**，退出码 0；二进制符号分析不替代源码调用链扫描。 |
 
 原报告的 15 项静态可达漏洞包括 12 项标准库及 3 项第三方依赖。最初只完成三条第三方依赖链修补时，稳定源码快照扫描已降为 **0 项可达、2 项导入包级、19 项模块级**；这些非可达告警没有被算作可达漏洞，也没有因退出码为 0 而被忽略，随后通过 x/net/x/sys 的协调升级清理。
@@ -95,7 +95,7 @@ Windows 交叉 Linux 得到相同文件、行列和诊断；交叉 Darwin 报 `m
 
 这次最终回归显式设置 `GAM_SERVER_BINARY` 为本次 Go 1.27.4 重新生成的 `gam-final-security-windows-amd64.exe`，同时设置 `GAM_BROWSER_EXECUTABLE` 为上述 Edge，执行 `go test -race -count=1 -timeout 240s -json ./...`。它是独立于主线 `quality test` 默认快测的额外验收；integration 包 28.51 秒、machine 包 33.57 秒。共跳过 14 个测试：12 项仍缺环境的外部能力入口，以及 `TestWindowsTTYHelper`、`TestWindowsLockHelper` 两个仅供辅助进程调用的入口；没有把无测试文件的 api/v1 包计入测试跳过数。首轮暴露的 ACL、已退出进程清理和重启前旧 client 问题，由对应代码 owner 修复后均在本轮验证通过。
 
-尚未满足的外部验收：Docker Desktop Linux Engine 的命名管道不存在，无法运行真实 Docker/guest/desktop fixture；没有配置第二台物理设备，物理双设备验收未执行；Linux 原生默认能力集 race 已完成（见下节），但 Linux 外部能力和 macOS 原生运行验收尚未执行。交叉构建或静态扫描不代表这些运行验收已完成。已有 `dist/`、已部署二进制及容器没有在本子任务中替换，发布时需以修补工具链重新生成并检查构建信息。
+本节首轮尚未满足的外部验收包括 Docker/guest/desktop、物理双设备、Linux 浏览器/服务及 macOS 原生运行。`e9c14ec` 续接已补齐 Linux 浏览器、真实服务、Docker/guest/desktop/本机远程节点专项及完整统一能力入口，其余边界见最新 [治理验收记录](QUALITY_ACCEPTANCE.md)。交叉构建或静态扫描不代表这些运行验收已完成。已有 `dist/`、已部署二进制及容器没有在本子任务中替换，发布时需以修补工具链重新生成并检查构建信息。
 
 ## Linux 原生产品补充验证
 
@@ -118,6 +118,38 @@ Linux/amd64 与 Darwin/arm64 交叉全仓严格 lint，均为 **0 issues**；相
 这轮使用统一入口的默认能力集，17 个跳过项全部为显式外部能力入口：integration 的 BrowserService、DesktopService、RemoteAcceptance、RemoteAcceptanceFixture、RemoteDockerNode、RemoteService、ServerProcess，以及 machine 的 BrowserAcceptance、DockerDesktopFixture、DockerGuestFiles、DockerOperations、DockerPolicyEngine、DockerPolicyRejectImageVolumes、DockerScopeEngine、DockerTerminalInputDoesNotBlockLease、DockerTerminalLease、DockerLifecycle。具体原因保存在 JSON 日志，均为缺少相应 `GAM_*` 验收配置。本轮未运行 Docker、远程物理设备或 Linux 浏览器/服务能力验收；不将这些 skip 当作完成。
 
 统一测试于 08:17:18–08:17:44 UTC 完成，metadata 记录源码基线为 `206ab5262900e3ed50f7aec5e96c35c82a357d33`、`sourceTreeSHA256=d1a36c76016dc45501d9aacdb0394fcb08413a34a738abf24ca26babc7ca49be`，当前工作树包含同期治理改动。Linux 默认能力集的原生 race/覆盖率验证已完成，产品代码在本次全仓 lint 中零命中；临时工具告警以最终主线 lint 为准。原生源码漏洞门禁的数据库网络失败保持未通过，不将上述成功项表述为 Linux 全部验收成功。
+
+## 续接：Linux 原生扫描与能力补验
+
+2026-12-02 对干净的 `e9c14ec4b72ee5f9d4c1cfb42855c06504f3c841` 补验。
+固定工具链的真实 bin 仍位于 PATH 首位，`GOTOOLCHAIN=local`；正常及
+`GO111MODULE=off` 探测均为 **go1.27.4**，最高 release tag 为 `go1.27`。
+复用的原生 linux/amd64 govulncheck **v1.10.0** 经 ELF、构建信息和 SHA-256 核验，
+实际由 **go1.27.4** 构建，没有降低扫描工具链或更改失败门禁。
+
+| 本轮原生源码扫描 | UTC 时间 | 结果 |
+| --- | --- | --- |
+| `attempt-01-direct` | 09:55:40–09:56:27 | 官方数据库 `index/modules.json.gz` 请求 TLS handshake timeout，**退出 1**，保留为失败。 |
+| `attempt-02-existing-proxy` | 09:58:04–09:58:18 | 仅对子进程设置已有的 `HTTP_PROXY` / `HTTPS_PROXY` 和本机 `NO_PROXY`，TLS 校验开启；**8 个根包、32 个模块、Go 1.27.4 标准库完整分析，No vulnerabilities found，退出 0**。 |
+
+成功命令为原生 scanner 的 `-db=https://vuln.go.dev -format=text -show=verbose ./...`。
+官方数据库 metadata 请求经同一已有代理返回 HTTP **200**、TLS 验证结果 **0**，
+`modified=2026-11-24T15:56:00Z`。没有改动全局代理、持久环境、模块或跟踪文件。
+直连通路仍未恢复；成功复现需要证据中记录的已有进程级代理或其他已验证通路。
+此次成功补齐原生源码扫描，但不覆盖或改记任何历史网络失败。
+
+证据在 `/root/.cache/gam-quality-resume-20261202-095447-sOxkkT/security`，
+含 `summary.json`、两次完整文本及真实退出码、预检、数据库原始响应、
+`SHA256SUMS.txt` 与退出 0 的证据校验结果。
+
+同一提交还完成 Linux 原生严格 lint **0 issues**、真实服务三个指定顶层测试
+及 Chrome **145.0.7632.159** 的两个浏览器/服务顶层测试，均取得 exact pass、
+0 fail、0 skip；服务进程 counters 独立保留，不并入快速测试覆盖率。
+Windows 完整统一入口亦在显式原始基准 `206ab52` 下重新通过，模块完整性、整洁性、
+源码及新原生制品扫描均成功。新证据路径见 [治理验收记录](QUALITY_ACCEPTANCE.md)。
+现有 Docker Desktop 正常启动后，11 个 Docker/guest/desktop/本机远程节点指定测试
+均通过；随后完整 `quality capabilities` 退出 0，17 个指定能力入口全部 exact pass。
+原有镜像和卷保留，临时资源清理；这些本机 fixture 结果不替代物理双设备验收。
 
 ## 复现与证据
 
