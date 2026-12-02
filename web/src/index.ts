@@ -13,4 +13,6 @@ export * from './wasi/pyodide-runner.js';
 export * from './linux/image-cache.js';
 export * from './linux/engine.js';
 export * from './linux/serial-protocol.js';
+export * from './linux/v86-engine.js';
+export * from './linux/c2w-engine.js';
 export * from './machine.js';
