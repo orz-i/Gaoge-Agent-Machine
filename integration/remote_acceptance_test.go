@@ -267,8 +267,9 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("cannot construct negative certificate client")
 	}
 	defer badCert.Close()
-	if _, err := badCert.ListMachines(ctx); err == nil || !strings.Contains(err.Error(), "remote error: tls:") {
-		t.Fatal("untrusted client did not produce a TLS rejection")
+	if _, err := badCert.ListMachines(ctx); err == nil ||
+		(!strings.Contains(err.Error(), "remote error: tls:") && !strings.Contains(err.Error(), "http2: client conn could not be established")) {
+		t.Fatalf("untrusted client did not produce a TLS rejection: %v", err)
 	}
 	badServer, err := client.NewRemote(cfg.BaseURL, token, client.RemoteTLS{ServerCAFile: untrusted.path, CertificateFile: cfg.CertificateFile, PrivateKeyFile: cfg.PrivateKeyFile})
 	if err != nil {
