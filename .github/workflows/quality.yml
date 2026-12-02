@@ -1,0 +1,214 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  versions:
+    runs-on: ubuntu-24.04
+    outputs:
+      go: ${{ steps.tools.outputs.go }}
+      minimum: ${{ steps.tools.outputs.minimum }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: tools
+        run: |
+          $tools = Get-Content -Raw .quality-tools.json | ConvertFrom-Json
+          "go=$($tools.go -replace '^go', '')" >> $env:GITHUB_OUTPUT
+          "minimum=$($tools.goMinimum -replace '^go', '')" >> $env:GITHUB_OUTPUT
+
+  lint:
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ needs.versions.outputs.go }}
+      - run: ./scripts/install-quality-tools.ps1
+      - run: go run ./tools/quality lint
+      - run: go run ./tools/quality scripts
+      - run: go run ./tools/quality dup
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lint-${{ matrix.os }}
+          path: .cache/quality/reports
+          include-hidden-files: true
+
+  native:
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+      QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ needs.versions.outputs.go }}
+      - if: runner.os == 'Windows'
+        run: '"C:\msys64\mingw64\bin" >> $env:GITHUB_PATH'
+      - run: go run ./tools/quality test
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-${{ matrix.os }}
+          path: .cache/quality/reports
+          include-hidden-files: true
+
+  compatibility:
+    needs: versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ needs.versions.outputs.minimum }}
+      - name: Compile tests on the minimum supported Go branch
+        run: go test -run '^$' ./...
+
+  build:
+    needs: versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ needs.versions.outputs.go }}
+      - run: go run ./tools/quality build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: six-target-builds
+          path: .cache/quality/reports
+          include-hidden-files: true
+
+  security:
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ needs.versions.outputs.go }}
+      - run: ./scripts/install-quality-tools.ps1 -Tools govulncheck
+      - run: go run ./tools/quality security
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-${{ matrix.os }}
+          path: .cache/quality/reports
+          include-hidden-files: true
+
+  service-acceptance:
+    needs: versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: go${{ needs.versions.outputs.go }}
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ needs.versions.outputs.go }}
+      - run: go run ./tools/quality acceptance
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: service-acceptance
+          path: .cache/quality/reports
+          include-hidden-files: true
+
+  capabilities:
+    needs: versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: go${{ needs.versions.outputs.go }}
+      GAM_GUEST_BASE: node:24-bookworm-slim
+      GAM_DOCKER_DESKTOP_IMAGE: gaoge-agent-machine:ci-desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ needs.versions.outputs.go }}
+      - run: docker pull node:24-bookworm-slim
+      - run: docker pull postgres:16-alpine
+      - run: sh ./scripts/build-desktop.sh gaoge-agent-machine:ci-desktop
+      - run: |
+          $env:GAM_BROWSER_EXECUTABLE = (Get-Command google-chrome -CommandType Application -ErrorAction Stop).Source
+          go run ./tools/quality capabilities
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: capabilities
+          path: .cache/quality/reports
+          include-hidden-files: true
+
+  gate:
+    if: always()
+    needs: [versions, lint, native, compatibility, build, security, service-acceptance, capabilities]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          $jobs = $env:RESULTS | ConvertFrom-Json
+          foreach ($job in $jobs.PSObject.Properties) {
+            if ($job.Value.result -ne 'success') { throw "required job $($job.Name): $($job.Value.result)" }
+          }

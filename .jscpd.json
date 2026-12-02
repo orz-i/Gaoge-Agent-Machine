@@ -1,0 +1,14 @@
+{
+  "path": ["."],
+  "format": ["go"],
+  "mode": "weak",
+  "minTokens": 100,
+  "minLines": 10,
+  "maxSize": "10mb",
+  "maxLines": 100000,
+  "ignore": ["**/.git/**", "**/.cache/**", "**/.claude/**", "**/dist/**", "**/*_test.go"],
+  "threshold": 0,
+  "failOnEmpty": true,
+  "reporters": ["console", "json"],
+  "output": ".cache/quality/reports/dup-production"
+}

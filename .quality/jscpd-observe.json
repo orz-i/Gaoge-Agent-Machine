@@ -1,0 +1,11 @@
+{
+  "mode": "weak",
+  "minTokens": 100,
+  "minLines": 10,
+  "gitignore": true,
+  "ignore": ["**/.git/**", "**/.cache/**", "**/.claude/**", "**/dist/**"],
+  "maxSize": "10mb",
+  "maxLines": 100000,
+  "failOnEmpty": true,
+  "reporters": ["console", "json"]
+}

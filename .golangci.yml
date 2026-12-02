@@ -1,0 +1,58 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+  relative-path-mode: gomod
+
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - unused
+    - ineffassign
+    - errcheck
+    - bodyclose
+    - durationcheck
+    - errorlint
+    - copyloopvar
+    - nilerr
+    - nilnesserr
+    - predeclared
+    - nolintlint
+    - gocheckcompilerdirectives
+    - gocyclo
+  settings:
+    errcheck:
+      check-blank: true
+      check-type-assertions: true
+    gocyclo:
+      min-complexity: 15
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+  exclusions:
+    generated: strict
+    warn-unused: true
+    presets: []
+    rules:
+      - path: _test\.go$
+        linters:
+          - gocyclo
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/orz-i/Gaoge-Agent-Machine
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
