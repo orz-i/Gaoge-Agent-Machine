@@ -10,4 +10,7 @@ export * from './wasi/vfs.js';
 export * from './wasi/wasi-p1.js';
 export * from './wasi/quickjs-runner.js';
 export * from './wasi/pyodide-runner.js';
+export * from './linux/image-cache.js';
+export * from './linux/engine.js';
+export * from './linux/serial-protocol.js';
 export * from './machine.js';

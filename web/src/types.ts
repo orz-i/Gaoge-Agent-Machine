@@ -129,3 +129,42 @@ export interface BrowserCapabilities {
     tier3Linux: TierAvailability;
   };
 }
+
+export interface TerminalSize {
+  rows: number;
+  cols: number;
+}
+
+export interface BrowserTerminal {
+  write(data: Uint8Array | string): void;
+  resize(size: TerminalSize): void;
+  onData(listener: (chunk: Uint8Array) => void): () => void;
+  close(): Promise<void>;
+}
+
+export interface ImageAssetSpec {
+  readonly name: string;
+  readonly sha256: string;
+  readonly url?: string;
+  readonly bytes?: Uint8Array;
+}
+
+export interface LinuxImageManifest {
+  readonly id: string;
+  readonly wasm: ImageAssetSpec;
+  readonly bios?: ImageAssetSpec;
+  readonly vgaBios?: ImageAssetSpec;
+  readonly bzimage?: ImageAssetSpec;
+  readonly initrd?: ImageAssetSpec;
+  readonly cdrom?: ImageAssetSpec;
+  readonly hda?: ImageAssetSpec;
+  readonly cmdline?: string;
+  readonly memorySizeBytes?: number;
+  readonly vgaMemorySizeBytes?: number;
+}
+
+export interface LinuxMetrics {
+  bootMs: number;
+  memoryBytes?: number;
+  lastSyncMs?: number;
+}
