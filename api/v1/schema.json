@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/orz-i/Gaoge-Agent-Machine/api/v1/schema.json",
+  "title": "GAM Machine Protocol v1",
+  "description": "Canonical JSON wire contracts shared by the GAM Go Machine Service, Go Client, and In-Browser Machine runtimes.",
+  "x-gam-limits": {
+    "max_upload_bytes": 67108864,
+    "max_operation_input_bytes": 8388608,
+    "max_operation_output_bytes": 8388608,
+    "max_output_chunk_bytes": 1048576
+  },
+  "$defs": {
+    "State": {
+      "type": "string",
+      "enum": ["running", "stopped"]
+    },
+    "OperationState": {
+      "type": "string",
+      "enum": ["accepted", "running", "succeeded", "failed", "cancelled", "unknown"]
+    },
+    "Entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "directory", "mode", "size"],
+      "properties": {
+        "name": { "type": "string" },
+        "directory": { "type": "boolean" },
+        "mode": { "type": "string" },
+        "size": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Args", "Dir"],
+      "properties": {
+        "Args": { "type": "array", "items": { "type": "string" } },
+        "Dir": { "type": "string" }
+      }
+    },
+    "ProcessResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["started_at", "finished_at", "exit_code", "cancelled"],
+      "properties": {
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": "string", "format": "date-time" },
+        "exit_code": { "type": "integer" },
+        "signal": { "type": "string" },
+        "cancelled": { "type": "boolean" }
+      }
+    },
+    "TerminalSize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Rows", "Cols"],
+      "properties": {
+        "Rows": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "Cols": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "OperationRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command"],
+      "properties": {
+        "command": { "$ref": "#/$defs/Command" },
+        "input": { "type": "string", "contentEncoding": "base64" }
+      }
+    },
+    "OperationReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "state", "accepted_at", "started_at", "finished_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "machine_id": { "type": "string" },
+        "generation": { "type": "string" },
+        "state": { "$ref": "#/$defs/OperationState" },
+        "accepted_at": { "type": "string", "format": "date-time" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": "string", "format": "date-time" },
+        "exit_code": { "type": "integer" },
+        "signal": { "type": "string" },
+        "error": { "type": "string" },
+        "stdout_truncated": { "type": "boolean" },
+        "stderr_truncated": { "type": "boolean" }
+      }
+    },
+    "OutputChunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["data", "next_offset", "complete"],
+      "properties": {
+        "data": { "type": "string", "contentEncoding": "base64" },
+        "next_offset": { "type": "integer", "minimum": 0 },
+        "complete": { "type": "boolean" }
+      }
+    },
+    "ContainerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Image", "Workspace", "NanoCPUs", "Memory", "PidsLimit", "NetworkMode", "TmpfsSize", "ShmSize"],
+      "properties": {
+        "Image": { "type": "string" },
+        "Workspace": { "type": "string" },
+        "NanoCPUs": { "type": "integer" },
+        "Memory": { "type": "integer" },
+        "PidsLimit": { "type": "integer" },
+        "NetworkMode": { "type": "string" },
+        "TmpfsSize": { "type": "integer" },
+        "ShmSize": { "type": "integer" }
+      }
+    },
+    "Machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "backend", "state", "workspace", "terminal", "browser", "desktop"],
+      "properties": {
+        "id": { "type": "string" },
+        "backend": { "type": "string" },
+        "state": { "$ref": "#/$defs/State" },
+        "workspace": { "type": "string" },
+        "image": { "type": "string" },
+        "terminal": { "type": "boolean" },
+        "browser": { "type": "boolean" },
+        "desktop": { "type": "boolean" }
+      }
+    },
+    "Workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" }
+      }
+    },
+    "CreateMachine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "workspace"],
+      "properties": {
+        "image": { "type": "string" },
+        "workspace": { "type": "string" },
+        "nano_cpus": { "type": "integer" },
+        "memory": { "type": "integer" },
+        "pids_limit": { "type": "integer" },
+        "network_mode": { "type": "string" },
+        "tmpfs_size": { "type": "integer" },
+        "shm_size": { "type": "integer" }
+      }
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "receipt": { "$ref": "#/$defs/OperationReceipt" }
+      }
+    },
+    "Transfer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bytes"],
+      "properties": {
+        "bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "OutputEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stream"],
+      "properties": {
+        "stream": { "type": "string" },
+        "chunk": { "$ref": "#/$defs/OutputChunk" },
+        "receipt": { "$ref": "#/$defs/OperationReceipt" },
+        "error": { "$ref": "#/$defs/Error" }
+      }
+    },
+    "TerminalMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string" },
+        "command": { "$ref": "#/$defs/Command" },
+        "rows": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "cols": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "data": { "type": "string", "contentEncoding": "base64" },
+        "result": { "$ref": "#/$defs/ProcessResult" },
+        "error": { "$ref": "#/$defs/Error" }
+      }
+    },
+    "ComputerSession": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "machine_id", "kind", "expires_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "machine_id": { "type": "string" },
+        "kind": { "type": "string" },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "BrowserPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "title", "text"],
+      "properties": {
+        "url": { "type": "string" },
+        "title": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "BrowserAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["navigate", "click", "fill"] },
+        "url": { "type": "string" },
+        "selector": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    },
+    "DesktopCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "DesktopControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "token"],
+      "properties": {
+        "mode": { "type": "string" },
+        "token": { "type": "string" }
+      }
+    },
+    "DesktopSession": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "machine_id", "kind", "expires_at", "control"],
+      "properties": {
+        "id": { "type": "string" },
+        "machine_id": { "type": "string" },
+        "kind": { "type": "string" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "control": { "$ref": "#/$defs/DesktopControl" }
+      }
+    },
+    "DesktopAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["control_token", "kind"],
+      "properties": {
+        "control_token": { "type": "string" },
+        "kind": { "type": "string", "enum": ["click", "type", "key"] },
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "text": { "type": "string" },
+        "key": { "type": "string" }
+      }
+    }
+  }
+}
