@@ -15,4 +15,6 @@ export * from './linux/engine.js';
 export * from './linux/serial-protocol.js';
 export * from './linux/v86-engine.js';
 export * from './linux/c2w-engine.js';
+export * from './linux/terminal.js';
+export * from './linux/machine.js';
 export * from './machine.js';

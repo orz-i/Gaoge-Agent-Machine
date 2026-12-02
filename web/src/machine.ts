@@ -1,6 +1,10 @@
 import { BundleCache, type BundleSpec } from './bundle-cache.js';
 import { probeCapabilities } from './capabilities.js';
 import { GamError } from './errors.js';
+import type { LinuxVmEngine } from './linux/engine.js';
+import { LinuxImageCache } from './linux/image-cache.js';
+import { BrowserLinuxMachine } from './linux/machine.js';
+import { V86LinuxEngine, type V86EngineConfig } from './linux/v86-engine.js';
 import {
   createBrowserStorageProvider,
   isLockHeld,
@@ -16,6 +20,7 @@ import {
   type BrowserCapabilities,
   type Command,
   type Entry,
+  type LinuxImageManifest,
   type MachineBackendKind,
   type MachineInfo,
   type OperationReceipt,
@@ -510,36 +515,87 @@ export class BrowserWasiMachine {
   }
 }
 
+export interface CreateBrowserLinuxConfig {
+  backend: 'browser-linux';
+  workspace: string;
+  /** SHA-256 verified Linux image manifest cached in OPFS. */
+  image?: LinuxImageManifest;
+  /** Optional custom LinuxVmEngine (e.g. Container2WasmEngine or CheerpX adapter). */
+  engine?: LinuxVmEngine;
+  /** Configuration passed to the default `V86LinuxEngine`. */
+  v86?: V86EngineConfig;
+  /** Boot timeout in milliseconds (default: 30_000). */
+  bootTimeoutMs?: number;
+}
+
 export class BrowserMachineManager {
   readonly storage: StorageProvider;
   readonly workspaces: WorkspaceManager;
   readonly operations: OperationStore;
   readonly bundles: BundleCache;
+  readonly images: LinuxImageCache;
 
   constructor(storage: StorageProvider = createBrowserStorageProvider()) {
     this.storage = storage;
     this.workspaces = new WorkspaceManager(storage);
     this.operations = new OperationStore(storage);
     this.bundles = new BundleCache(storage);
+    this.images = new LinuxImageCache(storage);
   }
 
   probeCapabilities(): Promise<BrowserCapabilities> {
     return probeCapabilities();
   }
 
-  async createMachine(config: CreateBrowserMachineConfig): Promise<BrowserWasiMachine> {
+  async createLinuxMachine(config: CreateBrowserLinuxConfig): Promise<BrowserLinuxMachine> {
+    const caps = await this.probeCapabilities();
+    if (!caps.tiers.tier3Linux.available) {
+      throw new GamError(
+        'unsupported_capability',
+        `browser-linux unavailable: ${caps.tiers.tier3Linux.reasons.join('; ')}`,
+      );
+    }
+    if (!config.engine && !config.image) {
+      throw new GamError('invalid_path', 'browser-linux requires an image manifest or custom engine');
+    }
+
+    const resolvedManifest = config.image ? await this.images.resolveManifest(config.image) : undefined;
+    const wsHandle = await this.workspaces.openWorkspace(config.workspace, { exclusive: true });
+    const engine = config.engine ?? new V86LinuxEngine(config.v86);
+
+    try {
+      const initialFiles = await wsHandle.exportSnapshot();
+      await engine.start({
+        manifest: resolvedManifest,
+        initialWorkspaceFiles: initialFiles,
+        bootTimeoutMs: config.bootTimeoutMs,
+      });
+      return new BrowserLinuxMachine(wsHandle, this.operations, this.storage, engine, {
+        imageId: config.image?.id,
+        workspaceMount: config.v86?.workspaceMount,
+      });
+    } catch (err) {
+      await engine.destroy().catch(() => {});
+      await wsHandle.close().catch(() => {});
+      throw err;
+    }
+  }
+
+  async createMachine(config: CreateBrowserLinuxConfig): Promise<BrowserLinuxMachine>;
+  async createMachine(config: CreateBrowserMachineConfig): Promise<BrowserWasiMachine>;
+  async createMachine(
+    config: CreateBrowserMachineConfig | CreateBrowserLinuxConfig,
+  ): Promise<BrowserWasiMachine | BrowserLinuxMachine> {
+    if (config.backend === 'browser-linux') {
+      return await this.createLinuxMachine(config as CreateBrowserLinuxConfig);
+    }
+
     const caps = await this.probeCapabilities();
 
     if (config.backend === 'browser-posix') {
       throw new GamError(
         'unsupported_capability',
         `browser-posix unavailable: ${caps.tiers.tier2Posix.reasons.join('; ')}`,
-      );
-    }
-    if (config.backend === 'browser-linux') {
-      throw new GamError(
-        'unsupported_capability',
-        `browser-linux unavailable: ${caps.tiers.tier3Linux.reasons.join('; ')}`,
       );
     }
     if (config.backend !== 'browser-wasi') {
