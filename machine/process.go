@@ -9,14 +9,13 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"time"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 // Command is an argument vector, not an implicit shell expression. Dir is
 // relative to the bound workspace; the process itself is trusted host code.
-type Command struct {
-	Args []string
-	Dir  string
-}
+type Command = v1.Command
 
 type Streams struct {
 	Stdin  io.Reader
@@ -24,13 +23,7 @@ type Streams struct {
 	Stderr io.Writer
 }
 
-type ProcessResult struct {
-	StartedAt  time.Time `json:"started_at"`
-	FinishedAt time.Time `json:"finished_at"`
-	ExitCode   int       `json:"exit_code"`
-	Signal     string    `json:"signal,omitempty"`
-	Cancelled  bool      `json:"cancelled"`
-}
+type ProcessResult = v1.ProcessResult
 
 // preparedProcess is a validated, not yet started command. ctx is the
 // process lifetime (caller context joined with Machine.Close); platform holds

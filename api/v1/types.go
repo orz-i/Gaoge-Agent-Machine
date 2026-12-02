@@ -1,19 +1,118 @@
 // Package v1 defines the versioned, single-operator Machine service protocol.
+// It depends only on the Go standard library so callers across all targets
+// (including WASM and external orchestrators) can consume protocol types
+// without pulling host runtime dependencies.
 package v1
 
-import "github.com/orz-i/Gaoge-Agent-Machine/machine"
+import "time"
 
 const Prefix = "/v1"
 
+// State describes the observed lifecycle state of a Machine.
+type State string
+
+const (
+	Running State = "running"
+	Stopped State = "stopped"
+)
+
+// Entry describes one directory entry inside a bound workspace.
+type Entry struct {
+	Name      string `json:"name"`
+	Directory bool   `json:"directory"`
+	Mode      string `json:"mode"`
+	Size      int64  `json:"size"`
+}
+
+// Command is an argument vector, not an implicit shell expression. Dir is
+// relative to the bound workspace.
+type Command struct {
+	Args []string
+	Dir  string
+}
+
+// ProcessResult reports the observed exit of a completed process.
+type ProcessResult struct {
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
+	ExitCode   int       `json:"exit_code"`
+	Signal     string    `json:"signal,omitempty"`
+	Cancelled  bool      `json:"cancelled"`
+}
+
+// TerminalSize specifies character-cell dimensions for an interactive PTY.
+type TerminalSize struct {
+	Rows uint16
+	Cols uint16
+}
+
+// OperationState reports the observed execution phase of a durable Operation.
+type OperationState string
+
+const (
+	OperationAccepted  OperationState = "accepted"
+	OperationRunning   OperationState = "running"
+	OperationSucceeded OperationState = "succeeded"
+	OperationFailed    OperationState = "failed"
+	OperationCancelled OperationState = "cancelled"
+	OperationUnknown   OperationState = "unknown"
+)
+
+// OperationRequest submits a durable command and optional bounded stdin input.
+type OperationRequest struct {
+	Command Command `json:"command"`
+	Input   []byte  `json:"input,omitempty"`
+}
+
+// OperationReceipt records observed execution facts for one Operation identity.
+type OperationReceipt struct {
+	ID              string         `json:"id"`
+	MachineID       string         `json:"machine_id,omitempty"`
+	Generation      string         `json:"generation,omitempty"`
+	State           OperationState `json:"state"`
+	AcceptedAt      time.Time      `json:"accepted_at"`
+	StartedAt       time.Time      `json:"started_at"`
+	FinishedAt      time.Time      `json:"finished_at"`
+	ExitCode        *int           `json:"exit_code,omitempty"`
+	Signal          string         `json:"signal,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	StdoutTruncated bool           `json:"stdout_truncated,omitempty"`
+	StderrTruncated bool           `json:"stderr_truncated,omitempty"`
+}
+
+// Terminal reports whether the receipt represents an observed final outcome.
+func (r OperationReceipt) Terminal() bool {
+	return r.State == OperationSucceeded || r.State == OperationFailed || r.State == OperationCancelled
+}
+
+// OutputChunk returns one offset-addressed slice of retained operation output.
+type OutputChunk struct {
+	Data       []byte `json:"data"`
+	NextOffset int64  `json:"next_offset"`
+	Complete   bool   `json:"complete"`
+}
+
+// ContainerConfig selects finite resource limits on a trusted Linux Engine.
+type ContainerConfig struct {
+	Image       string
+	Workspace   string
+	NanoCPUs    int64
+	Memory      int64
+	PidsLimit   int64
+	NetworkMode string
+	TmpfsSize   int64
+	ShmSize     int64
+}
+
 type Machine struct {
-	ID        string        `json:"id"`
-	Backend   string        `json:"backend"`
-	State     machine.State `json:"state"`
-	Workspace string        `json:"workspace"`
-	Image     string        `json:"image,omitempty"`
-	Terminal  bool          `json:"terminal"`
-	Browser   bool          `json:"browser"`
-	Desktop   bool          `json:"desktop"`
+	ID        string `json:"id"`
+	Backend   string `json:"backend"`
+	State     State  `json:"state"`
+	Workspace string `json:"workspace"`
+	Image     string `json:"image,omitempty"`
+	Terminal  bool   `json:"terminal"`
+	Browser   bool   `json:"browser"`
+	Desktop   bool   `json:"desktop"`
 }
 
 type Workspace struct {
@@ -31,14 +130,14 @@ type CreateMachine struct {
 	ShmSize     int64  `json:"shm_size,omitempty"`
 }
 
-func (c CreateMachine) ContainerConfig() machine.ContainerConfig {
-	return machine.ContainerConfig{Image: c.Image, Workspace: c.Workspace, NanoCPUs: c.NanoCPUs, Memory: c.Memory, PidsLimit: c.PidsLimit, NetworkMode: c.NetworkMode, TmpfsSize: c.TmpfsSize, ShmSize: c.ShmSize}
+func (c CreateMachine) ContainerConfig() ContainerConfig {
+	return ContainerConfig(c)
 }
 
 type Error struct {
-	Code    string                    `json:"code"`
-	Message string                    `json:"message"`
-	Receipt *machine.OperationReceipt `json:"receipt,omitempty"`
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Receipt *OperationReceipt `json:"receipt,omitempty"`
 }
 
 type Transfer struct {
@@ -46,21 +145,21 @@ type Transfer struct {
 }
 
 type OutputEvent struct {
-	Stream  string                    `json:"stream"`
-	Chunk   *machine.OutputChunk      `json:"chunk,omitempty"`
-	Receipt *machine.OperationReceipt `json:"receipt,omitempty"`
-	Error   *Error                    `json:"error,omitempty"`
+	Stream  string            `json:"stream"`
+	Chunk   *OutputChunk      `json:"chunk,omitempty"`
+	Receipt *OperationReceipt `json:"receipt,omitempty"`
+	Error   *Error            `json:"error,omitempty"`
 }
 
 // TerminalMessage is a WebSocket JSON frame. The first client frame must be
 // start; subsequent frames are input, resize or close. Server frames are
 // output, exit or error. Terminal sessions are connection-scoped.
 type TerminalMessage struct {
-	Type    string                 `json:"type"`
-	Command *machine.Command       `json:"command,omitempty"`
-	Rows    uint16                 `json:"rows,omitempty"`
-	Cols    uint16                 `json:"cols,omitempty"`
-	Data    []byte                 `json:"data,omitempty"`
-	Result  *machine.ProcessResult `json:"result,omitempty"`
-	Error   *Error                 `json:"error,omitempty"`
+	Type    string         `json:"type"`
+	Command *Command       `json:"command,omitempty"`
+	Rows    uint16         `json:"rows,omitempty"`
+	Cols    uint16         `json:"cols,omitempty"`
+	Data    []byte         `json:"data,omitempty"`
+	Result  *ProcessResult `json:"result,omitempty"`
+	Error   *Error         `json:"error,omitempty"`
 }

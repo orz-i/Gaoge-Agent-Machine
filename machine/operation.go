@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
@@ -36,46 +37,22 @@ var (
 // reuses the same operation ID and lock file.
 const OperationWorkerTokenEnv = "GAM_OPERATION_WORKER_TOKEN"
 
-type OperationState string
+type OperationState = v1.OperationState
 
 const (
-	OperationAccepted  OperationState = "accepted"
-	OperationRunning   OperationState = "running"
-	OperationSucceeded OperationState = "succeeded"
-	OperationFailed    OperationState = "failed"
-	OperationCancelled OperationState = "cancelled"
-	OperationUnknown   OperationState = "unknown"
+	OperationAccepted  = v1.OperationAccepted
+	OperationRunning   = v1.OperationRunning
+	OperationSucceeded = v1.OperationSucceeded
+	OperationFailed    = v1.OperationFailed
+	OperationCancelled = v1.OperationCancelled
+	OperationUnknown   = v1.OperationUnknown
 )
 
-type OperationRequest struct {
-	Command Command `json:"command"`
-	Input   []byte  `json:"input,omitempty"`
-}
+type OperationRequest = v1.OperationRequest
 
-type OperationReceipt struct {
-	ID              string         `json:"id"`
-	MachineID       string         `json:"machine_id,omitempty"`
-	Generation      string         `json:"generation,omitempty"`
-	State           OperationState `json:"state"`
-	AcceptedAt      time.Time      `json:"accepted_at"`
-	StartedAt       time.Time      `json:"started_at"`
-	FinishedAt      time.Time      `json:"finished_at"`
-	ExitCode        *int           `json:"exit_code,omitempty"`
-	Signal          string         `json:"signal,omitempty"`
-	Error           string         `json:"error,omitempty"`
-	StdoutTruncated bool           `json:"stdout_truncated,omitempty"`
-	StderrTruncated bool           `json:"stderr_truncated,omitempty"`
-}
+type OperationReceipt = v1.OperationReceipt
 
-func (r OperationReceipt) Terminal() bool {
-	return r.State == OperationSucceeded || r.State == OperationFailed || r.State == OperationCancelled
-}
-
-type OutputChunk struct {
-	Data       []byte `json:"data"`
-	NextOffset int64  `json:"next_offset"`
-	Complete   bool   `json:"complete"`
-}
+type OutputChunk = v1.OutputChunk
 
 type OperationConfig struct {
 	StateDir   string

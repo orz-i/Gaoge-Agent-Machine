@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 const MaxUploadBytes int64 = 64 << 20
@@ -18,12 +20,7 @@ var (
 	ErrUploadLimit = errors.New("upload exceeds size limit")
 )
 
-type Entry struct {
-	Name      string `json:"name"`
-	Directory bool   `json:"directory"`
-	Mode      string `json:"mode"`
-	Size      int64  `json:"size"`
-}
+type Entry = v1.Entry
 
 func localPath(name string) (string, error) {
 	if !filepath.IsLocal(name) {

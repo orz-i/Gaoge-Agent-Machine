@@ -9,6 +9,8 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/system"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 const (
@@ -24,25 +26,7 @@ const (
 // There is no disk quota: the writable private rootfs and persistent workspace
 // consume daemon storage without a GAM-enforced size limit. Bounded tmpfs is
 // not a disk quota. Callers must manage trusted daemon storage separately.
-type ContainerConfig struct {
-	Image     string
-	Workspace string // name of a GAM-owned Docker volume
-
-	NanoCPUs  int64 // CPU quota in billionths of a CPU; default 1 CPU, minimum 0.01 CPU
-	Memory    int64 // RAM bytes; default 512 MiB, minimum 6 MiB; swap is disabled
-	PidsLimit int64 // maximum processes/threads, including init and exec; default 128
-
-	// NetworkMode accepts only "none" (the default) or explicit "bridge".
-	// Bridge permits ordinary Docker bridge connectivity, including egress and
-	// reachable host/LAN services; it is not an egress filter. No ports publish.
-	NetworkMode string
-
-	// TmpfsSize bounds /tmp, ShmSize bounds private /dev/shm, in bytes.
-	// Each defaults to min(64 MiB, Memory/4), with a minimum of 4 KiB.
-	// Their combined sizes must fit Memory; usage is charged to that RAM limit.
-	TmpfsSize int64
-	ShmSize   int64
-}
+type ContainerConfig = v1.ContainerConfig
 
 func normalizeContainerConfig(cfg ContainerConfig) (ContainerConfig, error) {
 	if strings.TrimSpace(cfg.Image) == "" {

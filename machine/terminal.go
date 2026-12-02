@@ -5,12 +5,11 @@ import (
 	"errors"
 	"io"
 	"sync"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-type TerminalSize struct {
-	Rows uint16
-	Cols uint16
-}
+type TerminalSize = v1.TerminalSize
 
 // terminalPTY is the host side of a local pseudo-terminal. Read returns
 // io.EOF once the process side has closed; Close releases the PTY.

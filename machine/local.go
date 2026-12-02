@@ -10,15 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 var ErrClosed = errors.New("machine is closed")
 
-type State string
+type State = v1.State
 
 const (
-	Running State = "running"
-	Stopped State = "stopped"
+	Running = v1.Running
+	Stopped = v1.Stopped
 )
 
 // Info describes a live machine binding. Local IDs are scoped to the lifetime
