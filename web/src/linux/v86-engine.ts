@@ -44,8 +44,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-function isDirInode(inode: { mode: number; direntries?: Map<string, number> }): boolean {
-  if (inode.direntries instanceof Map) return true;
+function isDirInode(inode: { mode: number }): boolean {
   return (inode.mode & 0o170000) === 0o040000;
 }
 

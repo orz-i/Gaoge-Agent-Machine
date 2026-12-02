@@ -1,8 +1,13 @@
 import {
+  BrowserLinuxMachine,
   BrowserMachineManager,
+  bytesToBase64,
+  Container2WasmEngine,
   isGamError,
+  LinuxImageCache,
   probeCapabilities,
   sha256Hex,
+  V86LinuxEngine,
 } from '../src/index.js';
 import {
   buildWasiEchoModule,
@@ -14,8 +19,13 @@ declare global {
   interface Window {
     __GAM__: {
       BrowserMachineManager: typeof BrowserMachineManager;
+      BrowserLinuxMachine: typeof BrowserLinuxMachine;
+      V86LinuxEngine: typeof V86LinuxEngine;
+      Container2WasmEngine: typeof Container2WasmEngine;
+      LinuxImageCache: typeof LinuxImageCache;
       probeCapabilities: typeof probeCapabilities;
       sha256Hex: typeof sha256Hex;
+      bytesToBase64: typeof bytesToBase64;
       isGamError: typeof isGamError;
       fixtures: {
         buildWasiEchoModule: typeof buildWasiEchoModule;
@@ -36,8 +46,13 @@ async function clearAllOpfs(): Promise<void> {
 
 window.__GAM__ = {
   BrowserMachineManager,
+  BrowserLinuxMachine,
+  V86LinuxEngine,
+  Container2WasmEngine,
+  LinuxImageCache,
   probeCapabilities,
   sha256Hex,
+  bytesToBase64,
   isGamError,
   fixtures: {
     buildWasiEchoModule,
