@@ -22,7 +22,7 @@
    - 复用 `gam-guest`（经 `wslc.exe exec -i` 通信）可彻底绕开 WSLC 无公开 Docker HTTP Socket、无 `ExecResize` API、杀死 `wslc.exe` 客户端会留孤儿进程等全部短板，且保持 Go 侧 **零 CGO、零 WinRT/C# 混编、零新增第三方依赖**。
 5. **必须诚实披露三项内核/参数级安全差异并做对应缓解：**
    - 实测 WSL2 内核 `6.18.58.1-1` 下容器内 `memory.swap.max=max`（不支持 cgroup swap 限制，且会话存在 `swap.vhdx`）与 `pids.max=max`（WSLC CLI 无 `--pids-limit`，需改用 `--ulimit nproc` 兜底）；
-   - `NoNewPrivs` 默认为 `0`（WSLC CLI 无 `--security-opt no-new-privileges`），建议在 `gam-guest` 启动子进程前显式调用 `prctl(PR_SET_NO_NEW_PRIVS, 1)` 补齐；
+   - `NoNewPrivs` 默认为 `0`（WSLC CLI 无 `--security-opt no-new-privileges`），已通过在 `gam-guest` 启动子进程前显式调用 `prctl(PR_SET_NO_NEW_PRIVS, 1)` 补齐（覆盖所有 Guest 托管路径：持久 Operation、交互式 PTY、Desktop 与全部 `gam serve` HTTP/WebSocket 入口；直连 CLI `WSLC.Run` / `gam container run --runtime wslc` 不经由 `gam-guest`，仍为 `NoNewPrivs=0`）；
    - `wslc create` 无 `--init` 参数，需由容器内极简 init 或 `gam-guest` 负责僵尸进程回收。
 
 ---

@@ -64,6 +64,36 @@ func TestWSLCGuestLifecycleFilesOperationsAndPTY(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
+	// Verify scoped ListWorkspaces and ListMachines against real wslc 3.0.5 NDJSON output (C-1 regression).
+	wsList, err := w.ListWorkspaces(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspaces: %v", err)
+	}
+	foundWS := false
+	for _, item := range wsList {
+		if item == ws {
+			foundWS = true
+			break
+		}
+	}
+	if !foundWS {
+		t.Fatalf("ListWorkspaces = %v, missing %s", wsList, ws)
+	}
+	machineList, err := w.ListMachines(ctx)
+	if err != nil {
+		t.Fatalf("ListMachines: %v", err)
+	}
+	foundMachine := false
+	for _, item := range machineList {
+		if item.ID == info.ID && item.Backend == "wslc" && item.State == machine.Running {
+			foundMachine = true
+			break
+		}
+	}
+	if !foundMachine {
+		t.Fatalf("ListMachines = %+v, missing running %s", machineList, info.ID)
+	}
+
 	// 1. File API: mkdir, binary upload/download fidelity, list, rm-file, path confinement.
 	if err := w.MkdirAll(ctx, info.ID, "nested/dir"); err != nil {
 		t.Fatalf("MkdirAll: %v", err)

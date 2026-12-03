@@ -64,6 +64,36 @@ func TestServerWSLCContainerLifecycleAndRestartRecovery(t *testing.T) {
 		t.Fatalf("StartMachine: %v", err)
 	}
 
+	// Verify GET /v1/workspaces and GET /v1/machines against real wslc 3.0.5 NDJSON output.
+	wsItems, err := c1.ListWorkspaces(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspaces: %v", err)
+	}
+	foundWS := false
+	for _, item := range wsItems {
+		if item.ID == ws.ID {
+			foundWS = true
+			break
+		}
+	}
+	if !foundWS {
+		t.Fatalf("ListWorkspaces = %+v, missing %s", wsItems, ws.ID)
+	}
+	mItems, err := c1.ListMachines(ctx)
+	if err != nil {
+		t.Fatalf("ListMachines: %v", err)
+	}
+	foundMachine := false
+	for _, item := range mItems {
+		if item.ID == m.ID && item.Backend == "wslc" && item.State == v1.Running {
+			foundMachine = true
+			break
+		}
+	}
+	if !foundMachine {
+		t.Fatalf("ListMachines = %+v, missing running %s", mItems, m.ID)
+	}
+
 	// Upload & download file over HTTP against WSLC backend.
 	if _, err := c1.Upload(ctx, m.ID, "hello.txt", strings.NewReader("from-wslc-server")); err != nil {
 		t.Fatalf("Upload: %v", err)
@@ -138,5 +168,49 @@ func TestServerWSLCContainerLifecycleAndRestartRecovery(t *testing.T) {
 	var once bytes.Buffer
 	if _, err := c2.Download(ctx, m.ID, "once.txt", &once); err != nil || once.String() != "x" {
 		t.Fatalf("side effect once.txt = %q, %v", once.String(), err)
+	}
+
+	// Verify live WebSocket PTY over gam serve --container-runtime wslc.
+	term, err := c2.OpenTerminal(ctx, m.ID, machine.Command{
+		Args: []string{"/bin/sh", "-c", `stty size; grep ^NoNewPrivs: /proc/self/status; read line; printf 'ws-pty:%s\n' "$line"`},
+	}, machine.TerminalSize{Rows: 28, Cols: 88})
+	if err != nil {
+		t.Fatalf("OpenTerminal: %v", err)
+	}
+	defer func() {
+		if err := term.Close(); err != nil {
+			t.Logf("term.Close cleanup: %v", err)
+		}
+	}()
+	if err := term.Input([]byte("hello-ws\n")); err != nil {
+		t.Fatalf("term.Input: %v", err)
+	}
+	var ptyBuf bytes.Buffer
+	var exitRes *machine.ProcessResult
+	for {
+		msg, err := term.Next()
+		if err != nil {
+			t.Fatalf("term.Next: %v (output=%q)", err, ptyBuf.String())
+		}
+		switch msg.Type {
+		case "output":
+			ptyBuf.Write(msg.Data)
+		case "exit":
+			exitRes = msg.Result
+		case "error":
+			t.Fatalf("terminal error frame: %+v", msg.Error)
+		}
+		if exitRes != nil {
+			break
+		}
+	}
+	if exitRes.ExitCode != 0 {
+		t.Fatalf("WebSocket PTY exit = %+v", exitRes)
+	}
+	gotPTY := ptyBuf.String()
+	for _, want := range []string{"28 88", "NoNewPrivs:\t1", "ws-pty:hello-ws"} {
+		if !strings.Contains(gotPTY, want) {
+			t.Fatalf("WebSocket PTY output missing %q:\n%s", want, gotPTY)
+		}
 	}
 }

@@ -35,8 +35,11 @@ const (
 //   - WSLC CLI has no --pids-limit flag; PidsLimit is enforced via
 //     --ulimit nproc=N:N (per-UID RLIMIT_NPROC rather than cgroup pids.max).
 //   - WSLC CLI has no --security-opt no-new-privileges flag; containers are
-//     created with GAM_GUEST_NO_NEW_PRIVS=1 so GAM guest workers apply
-//     PR_SET_NO_NEW_PRIVS before spawning workload processes.
+//     created with GAM_GUEST_NO_NEW_PRIVS=1 so GAM guest-managed paths
+//     (SubmitOperation, StartTerminal, StartDesktop, and all HTTP/WS server
+//     endpoints) apply PR_SET_NO_NEW_PRIVS (NoNewPrivs=1) before spawning
+//     workload processes. Direct WSLC.Run (gam container run --runtime wslc)
+//     bypasses the GAM guest helper and therefore runs with NoNewPrivs=0.
 type WSLCOptions struct {
 	// Executable overrides the path to wslc.exe (defaults to PATH / C:\Program Files\WSL\wslc.exe).
 	Executable string
@@ -83,10 +86,12 @@ func (r *osWSLCRunner) Run(ctx context.Context, args []string, stdin io.Reader, 
 type wslcProcessTransport struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
-	stdout io.ReadCloser
+	stdout *io.PipeReader
+	exited chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
+	waitErr   error
 }
 
 func (t *wslcProcessTransport) WriteFrame(data []byte, deadline time.Duration) error {
@@ -113,23 +118,35 @@ func (t *wslcProcessTransport) ReadFrames(dst *io.PipeWriter) {
 func (t *wslcProcessTransport) Close() error {
 	t.closeOnce.Do(func() {
 		stdinErr := t.stdin.Close()
-		var killErr error
-		if t.cmd.Process != nil {
-			killErr = t.cmd.Process.Kill()
-			if errors.Is(killErr, os.ErrProcessDone) {
-				killErr = nil
-			}
+		if errors.Is(stdinErr, os.ErrClosed) {
+			stdinErr = nil
 		}
-		waitErr := t.cmd.Wait()
+		// Closing the pipe reader unblocks both ReadFrames and os/exec's
+		// internal stdout copier immediately without violating StdoutPipe rules.
+		stdoutErr := t.stdout.Close()
+		var killErr error
+		select {
+		case <-t.exited:
+			// Process already exited cleanly; avoid Windows TerminateProcess(ERROR_ACCESS_DENIED).
+		default:
+			if t.cmd.Process != nil {
+				killErr = t.cmd.Process.Kill()
+				if errors.Is(killErr, os.ErrProcessDone) {
+					killErr = nil
+				}
+			}
+			<-t.exited
+		}
+		waitErr := t.waitErr
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
 			waitErr = nil
 		}
-		stdoutErr := t.stdout.Close()
-		if errors.Is(stdoutErr, os.ErrClosed) {
-			stdoutErr = nil
+		// If the process finished cleanly while Kill raced with exit, discard the benign Kill error.
+		if killErr != nil && waitErr == nil {
+			killErr = nil
 		}
-		t.closeErr = errors.Join(stdinErr, killErr, waitErr, stdoutErr)
+		t.closeErr = errors.Join(stdinErr, stdoutErr, killErr, waitErr)
 	})
 	return t.closeErr
 }
@@ -140,15 +157,26 @@ func (r *osWSLCRunner) StartInteractive(ctx context.Context, args []string) (con
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, errors.Join(err, stdin.Close())
-	}
+	stdoutR, stdoutW := io.Pipe()
+	cmd.Stdout = stdoutW
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
-		return nil, errors.Join(err, stdin.Close(), stdout.Close())
+		return nil, errors.Join(err, stdin.Close(), stdoutR.Close(), stdoutW.Close())
 	}
-	return &wslcProcessTransport{cmd: cmd, stdin: stdin, stdout: stdout}, nil
+	t := &wslcProcessTransport{
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: stdoutR,
+		exited: make(chan struct{}),
+	}
+	go func() {
+		defer close(t.exited)
+		t.waitErr = cmd.Wait()
+		if closeErr := stdoutW.Close(); closeErr != nil && t.waitErr == nil {
+			t.waitErr = closeErr
+		}
+	}()
+	return t, nil
 }
 
 // WSLC is a Windows ContainerBackend powered by Microsoft's built-in WSL
@@ -163,12 +191,30 @@ type WSLC struct {
 
 var _ ContainerBackend = (*WSLC)(nil)
 
+func validateWSLCArg(kind, value string) error {
+	if value == "" || strings.HasPrefix(value, "-") {
+		return fmt.Errorf("invalid WSLC %s: must be non-empty and must not start with '-'", kind)
+	}
+	for _, r := range value {
+		if r <= 0x1f || r == 0x7f || r == ' ' || r == '\t' {
+			return fmt.Errorf("invalid WSLC %s: contains whitespace or control characters", kind)
+		}
+	}
+	return nil
+}
+
 func newWSLC(runner wslcRunner, opts WSLCOptions, scope string) (*WSLC, error) {
 	if opts.WorkspaceVHDBytes < 0 {
 		return nil, errors.New("WorkspaceVHDBytes must be nonnegative")
 	}
 	if opts.WorkspaceVHDBytes > 0 && opts.WorkspaceVHDBytes < minVHDBytes {
 		return nil, fmt.Errorf("WorkspaceVHDBytes must be at least %d bytes (16 MiB)", minVHDBytes)
+	}
+	session := strings.TrimSpace(opts.Session)
+	if session != "" {
+		if err := validateWSLCArg("session", session); err != nil {
+			return nil, err
+		}
 	}
 	if scope != "" {
 		if err := validateContainerScope(scope); err != nil {
@@ -177,7 +223,7 @@ func newWSLC(runner wslcRunner, opts WSLCOptions, scope string) (*WSLC, error) {
 	}
 	return &WSLC{
 		runner:            runner,
-		session:           strings.TrimSpace(opts.Session),
+		session:           session,
 		scope:             scope,
 		workspaceVHDBytes: opts.WorkspaceVHDBytes,
 	}, nil
@@ -312,9 +358,12 @@ type wslcContainerInspect struct {
 	} `json:"State"`
 }
 
+// wslcContainerListItem decodes only the container ID from `wslc list --format json`.
+// Real wslc 3.0.5 emits NDJSON where `Labels` is a comma-separated string (whose
+// values may themselves contain embedded JSON commas), so ownership is always
+// verified via full `wslc inspect -f json`.
 type wslcContainerListItem struct {
-	ID     string            `json:"Id"`
-	Labels map[string]string `json:"Labels"`
+	ID string `json:"ID"`
 }
 
 func (c wslcContainerInspect) allLabels() map[string]string {
@@ -476,6 +525,9 @@ func (w *WSLC) ListWorkspaces(ctx context.Context) ([]string, error) {
 // --- Machine Lifecycle ---
 
 func (w *WSLC) inspectImage(ctx context.Context, ref string) (wslcImageInspect, error) {
+	if err := validateWSLCArg("image", ref); err != nil {
+		return wslcImageInspect{}, fmt.Errorf("inspect image: %w", err)
+	}
 	out, err := w.runCLI(ctx, "image", "inspect", "-f", "json", ref)
 	if err != nil {
 		return wslcImageInspect{}, fmt.Errorf("inspect image: %w", err)
@@ -547,6 +599,9 @@ func (w *WSLC) inspectOwned(ctx context.Context, id string) (wslcContainerInspec
 	if strings.TrimSpace(id) == "" {
 		return wslcContainerInspect{}, errors.New("machine ID required")
 	}
+	if err := validateWSLCArg("machine ID", id); err != nil {
+		return wslcContainerInspect{}, err
+	}
 	if w.scope != "" && !fullDockerContainerID.MatchString(id) {
 		return wslcContainerInspect{}, ErrUnmanagedResource
 	}
@@ -585,12 +640,10 @@ func (w *WSLC) verifyContainerMounts(ctx context.Context, c wslcContainerInspect
 			if volName == "" {
 				volName = m.Source
 			}
-			if w.scope != "" {
-				if err := w.workspace(ctx, volName); err != nil {
-					return fmt.Errorf("machine volume: %w", err)
-				}
-			} else if !strings.HasPrefix(volName, "gam-workspace-") {
-				return ErrUnmanagedResource
+			// Always re-verify workspace ownership, labels, and driver allowlist
+			// (whether scoped or unscoped) rather than trusting name prefix alone.
+			if err := w.workspace(ctx, volName); err != nil {
+				return fmt.Errorf("machine volume: %w", err)
 			}
 		case "tmpfs":
 			// Private scratch storage is not an external host resource.
@@ -612,6 +665,24 @@ func (w *WSLC) Inspect(ctx context.Context, id string) (ContainerInfo, error) {
 	return w.containerInfo(ctx, c), nil
 }
 
+func (w *WSLC) resolveCapabilities(ctx context.Context, c wslcContainerInspect) (guest, desktop bool) {
+	labels := c.allLabels()
+	_, hasGuestLabel := labels[guestCapabilityLabel]
+	guest = labels[guestCapabilityLabel] == "1"
+	desktop = labels[desktopCapabilityLabel] == "1" && guest
+	// Only fall back to inspecting the image when container labels do not carry
+	// the guest capability label (avoids redundant wslc image inspect calls).
+	if !hasGuestLabel && c.Image != "" {
+		if img, err := w.inspectImage(ctx, c.Image); err == nil && img.Config != nil {
+			if img.Config.Labels[guestCapabilityLabel] == "1" {
+				guest = true
+			}
+			desktop = img.Config.Labels[desktopCapabilityLabel] == "1" && guest
+		}
+	}
+	return guest, desktop
+}
+
 func (w *WSLC) containerInfo(ctx context.Context, c wslcContainerInspect) ContainerInfo {
 	var workspace string
 	for _, m := range c.Mounts {
@@ -631,17 +702,7 @@ func (w *WSLC) containerInfo(ctx context.Context, c wslcContainerInspect) Contai
 			state = Running
 		}
 	}
-	labels := c.allLabels()
-	guest := labels[guestCapabilityLabel] == "1"
-	desktop := false
-	if c.Image != "" {
-		if img, err := w.inspectImage(ctx, c.Image); err == nil && img.Config != nil {
-			if img.Config.Labels[guestCapabilityLabel] == "1" {
-				guest = true
-			}
-			desktop = img.Config.Labels[desktopCapabilityLabel] == "1" && guest
-		}
-	}
+	guest, desktop := w.resolveCapabilities(ctx, c)
 	imageRef := c.Image
 	if c.Config != nil && c.Config.Image != "" {
 		imageRef = c.Config.Image
@@ -690,9 +751,6 @@ func (w *WSLC) ListMachines(ctx context.Context) ([]ContainerInfo, error) {
 	items := make([]ContainerInfo, 0, len(listed))
 	for _, entry := range listed {
 		if entry.ID == "" {
-			continue
-		}
-		if len(entry.Labels) > 0 && !ownsContainerResource(entry.Labels, w.scope, dockerMachineLabel) {
 			continue
 		}
 		info, err := w.Inspect(ctx, entry.ID)
@@ -754,6 +812,9 @@ func (w *WSLC) Run(ctx context.Context, id string, req Command, streams Streams)
 	workdir, input, err := prepareContainerExec(req, streams.Stdin)
 	if err != nil {
 		return ContainerResult{}, err
+	}
+	if strings.HasPrefix(req.Args[0], "-") {
+		return ContainerResult{}, errors.New("command executable must not start with '-'")
 	}
 	if err := ctx.Err(); err != nil {
 		return ContainerResult{}, err

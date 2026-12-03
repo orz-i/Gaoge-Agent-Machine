@@ -233,15 +233,20 @@ func TestWSLCControlPlanePolicyAndWorkspaces(t *testing.T) {
 				delete(containers, args[len(args)-1])
 				return 0, nil
 			case "list":
-				items := make([]wslcContainerListItem, 0, len(containers))
+				// Emit exact real wslc 3.0.5 NDJSON format where ID is uppercase and Labels is a comma-separated string.
+				var sb strings.Builder
 				for _, c := range containers {
-					items = append(items, wslcContainerListItem{ID: c.ID, Labels: c.Labels})
+					line, err := json.Marshal(map[string]any{
+						"ID":     c.ID,
+						"Labels": `com.microsoft.wsl.container.metadata={"V1":{"Flags":0}},org.gaoge.gam.resource=machine-v1,org.gaoge.gam.scope=scope1`,
+					})
+					if err != nil {
+						return 1, err
+					}
+					sb.Write(line)
+					sb.WriteByte('\n')
 				}
-				raw, err := json.Marshal(items)
-				if err != nil {
-					return 1, err
-				}
-				return 0, writeStr(stdout, string(raw))
+				return 0, writeStr(stdout, sb.String())
 			case "exec":
 				if slices.Contains(args, "true") {
 					return 0, writeStr(stdout, "ok")
@@ -391,5 +396,75 @@ func TestWSLCControlPlanePolicyAndWorkspaces(t *testing.T) {
 	}
 	if err := w.RemoveWorkspace(ctx, ws); err != nil {
 		t.Fatalf("RemoveWorkspace: %v", err)
+	}
+}
+
+func TestWSLCRejectsOptionInjectionAndUnlabeledUnscopedVolumes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// H-2: reject leading '-' in session, image, machine ID, and command argv[0].
+	if _, err := newWSLC(&fakeWSLCRunner{}, WSLCOptions{Session: "--help"}, ""); err == nil {
+		t.Fatal("expected rejection for session starting with '-'")
+	}
+	unlabeledVol := "gam-workspace-" + strings.Repeat("9", 32)
+	cid := strings.Repeat("d", 64)
+
+	runner := &fakeWSLCRunner{
+		onRun: func(_ context.Context, args []string, _ io.Reader, stdout, _ io.Writer) (int, error) {
+			switch args[0] {
+			case "inspect":
+				c := wslcContainerInspect{
+					ID: cid,
+					Labels: map[string]string{
+						dockerOwnerLabel: dockerMachineLabel,
+					},
+					Mounts: []wslcMount{
+						{Type: "volume", Name: unlabeledVol, Source: unlabeledVol, Destination: dockerWorkspacePath, ReadWrite: true},
+					},
+					State: &struct {
+						Status     string `json:"Status"`
+						Running    bool   `json:"Running"`
+						ExitCode   int    `json:"ExitCode"`
+						StartedAt  string `json:"StartedAt"`
+						FinishedAt string `json:"FinishedAt"`
+					}{Status: "running", Running: true},
+				}
+				raw, err := json.Marshal([]wslcContainerInspect{c})
+				if err != nil {
+					return 1, err
+				}
+				_, err = stdout.Write(raw)
+				return 0, err
+			case "volume":
+				// Unlabeled volume carrying gam-workspace- prefix must fail ownership verification even when unscoped.
+				v := wslcVolumeInspect{Name: unlabeledVol, Driver: "guest", Labels: nil}
+				raw, err := json.Marshal([]wslcVolumeInspect{v})
+				if err != nil {
+					return 1, err
+				}
+				_, err = stdout.Write(raw)
+				return 0, err
+			}
+			return 1, errors.New("unexpected runner call: " + strings.Join(args, " "))
+		},
+	}
+
+	w, err := newWSLC(runner, WSLCOptions{}, "")
+	if err != nil {
+		t.Fatalf("newWSLC: %v", err)
+	}
+	if _, err := w.Inspect(ctx, "--help"); err == nil {
+		t.Fatal("expected rejection for machine ID starting with '-'")
+	}
+	if _, err := w.inspectImage(ctx, "--format=json"); err == nil {
+		t.Fatal("expected rejection for image starting with '-'")
+	}
+	if _, err := w.Run(ctx, cid, Command{Args: []string{"-u", "0"}}, Streams{}); err == nil {
+		t.Fatal("expected rejection for argv[0] starting with '-'")
+	}
+	// M-1: unscoped Inspect must still reject container mounting an unlabeled gam-workspace-* volume.
+	if _, err := w.Inspect(ctx, cid); !errors.Is(err, ErrUnmanagedResource) {
+		t.Fatalf("expected ErrUnmanagedResource for unlabeled volume in unscoped mode, got %v", err)
 	}
 }
