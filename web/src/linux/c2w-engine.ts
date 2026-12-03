@@ -1,4 +1,5 @@
 import { GamError } from '../errors.js';
+import { bytesToBase64 } from '../opfs.js';
 import type { LinuxMetrics } from '../types.js';
 import { SandboxVfs } from '../wasi/vfs.js';
 import { runWasiPreview1 } from '../wasi/wasi-p1.js';
@@ -47,17 +48,31 @@ export class Container2WasmEngine implements LinuxVmEngine {
     if (!this.running || !this.wasmBytes) {
       throw new GamError('closed', 'container2wasm engine is not running');
     }
+    const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
     const stdin = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    const sentinelMatch = text.match(/GAM_START:%s\\n' '([^']+)'/);
+    const emit = (chunk: Uint8Array) => {
+      for (const listener of this.listeners) {
+        listener(chunk);
+      }
+    };
+
     void runWasiPreview1(this.wasmBytes, {
       args: this.config.args ?? ['/bin/sh'],
       stdin,
       vfs: this.vfs,
       maxMemoryPages: this.config.maxMemoryPages ?? 8192,
-      onOutput: (_stream, chunk) => {
-        for (const listener of this.listeners) {
-          listener(chunk);
-        }
-      },
+      onOutput: (_stream, chunk) => emit(chunk),
+    }).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      const enc = new TextEncoder();
+      if (sentinelMatch) {
+        const sentinel = sentinelMatch[1]!;
+        const errB64 = bytesToBase64(enc.encode(`container2wasm error: ${msg}\n`));
+        emit(enc.encode(`GAM_START:${sentinel}\r\nGAM_OUT:${sentinel}:\r\nGAM_ERR:${sentinel}:${errB64}\r\nGAM_EXIT:${sentinel}:1\r\n`));
+      } else {
+        emit(enc.encode(`container2wasm error: ${msg}\n`));
+      }
     });
   }
 

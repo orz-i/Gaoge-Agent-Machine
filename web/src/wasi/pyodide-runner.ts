@@ -40,6 +40,14 @@ interface PyodideLoaderModule {
   }): Promise<PyodideInstanceLike>;
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /**
  * Explicit-configuration Pyodide adapter for Tier 1 Python workloads.
  * Never phones home to an implicit CDN: callers must supply an allowlisted
@@ -95,17 +103,22 @@ export async function runPyodideInWorker(options: PyodideRunOptions): Promise<Py
     stderr: (msg) => emit('stderr', msg),
   });
 
-  // Sync VFS -> Pyodide Emscripten FS under /workspace.
+  // Sync VFS -> Pyodide Emscripten FS under /workspace and capture initial snapshot for delta syncOut.
+  const initialFiles = new Map<string, Uint8Array>();
+  const initialDirs = new Set<string>();
   pyodide.FS.mkdirTree('/workspace');
   const syncIn = (rel: string): void => {
     for (const entry of options.vfs.readdir(rel)) {
       const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
       const fullPath = `/workspace/${childRel}`;
       if (entry.kind === 'dir') {
+        initialDirs.add(childRel);
         pyodide.FS.mkdirTree(fullPath);
         syncIn(childRel);
       } else {
-        pyodide.FS.writeFile(fullPath, options.vfs.readFile(childRel));
+        const data = options.vfs.readFile(childRel).slice();
+        initialFiles.set(childRel, data);
+        pyodide.FS.writeFile(fullPath, data);
       }
     }
   };
@@ -133,22 +146,54 @@ export async function runPyodideInWorker(options: PyodideRunOptions): Promise<Py
     emit('stderr', err instanceof Error ? err.message : String(err));
   }
 
-  // Sync modified files from Pyodide /workspace back into SandboxVfs.
-  const syncOut = (dirPath: string, relPrefix: string): void => {
+  // Diff Pyodide /workspace against initial snapshot: propagate deletions and only dirty created/modified entries.
+  const afterFiles = new Map<string, Uint8Array>();
+  const afterDirs = new Set<string>();
+  const scanOut = (dirPath: string, relPrefix: string): void => {
     for (const name of pyodide.FS.readdir(dirPath)) {
       if (name === '.' || name === '..') continue;
       const full = `${dirPath}/${name}`;
       const rel = relPrefix === '' ? name : `${relPrefix}/${name}`;
       const st = pyodide.FS.stat(full);
       if (pyodide.FS.isDir(st.mode)) {
-        options.vfs.mkdir(rel, true);
-        syncOut(full, rel);
+        afterDirs.add(rel);
+        scanOut(full, rel);
       } else {
-        options.vfs.writeFile(rel, pyodide.FS.readFile(full), { create: true, truncate: true });
+        afterFiles.set(rel, pyodide.FS.readFile(full));
       }
     }
   };
-  syncOut('/workspace', '');
+  scanOut('/workspace', '');
+
+  // 1. Delete files removed inside Python.
+  for (const prevFile of initialFiles.keys()) {
+    if (!afterFiles.has(prevFile) && options.vfs.lookup(prevFile)?.kind === 'file') {
+      options.vfs.unlink(prevFile);
+    }
+  }
+  // 2. Delete directories removed inside Python (deepest first).
+  const removedDirs = [...initialDirs]
+    .filter((d) => !afterDirs.has(d))
+    .sort((a, b) => b.length - a.length);
+  for (const prevDir of removedDirs) {
+    if (options.vfs.lookup(prevDir)?.kind === 'dir') {
+      options.vfs.rmdir(prevDir, true);
+    }
+  }
+  // 3. Create newly added directories (shallowest first).
+  const addedDirs = [...afterDirs]
+    .filter((d) => !initialDirs.has(d))
+    .sort((a, b) => a.length - b.length);
+  for (const dirRel of addedDirs) {
+    options.vfs.mkdir(dirRel, true);
+  }
+  // 4. Write only newly created or byte-modified files.
+  for (const [rel, bytes] of afterFiles.entries()) {
+    const prev = initialFiles.get(rel);
+    if (!prev || !bytesEqual(prev, bytes)) {
+      options.vfs.writeFile(rel, bytes, { create: true, truncate: true });
+    }
+  }
 
   const concat = (chunks: Uint8Array[], total: number): Uint8Array => {
     const out = new Uint8Array(total);

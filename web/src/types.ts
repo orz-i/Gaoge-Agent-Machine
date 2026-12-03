@@ -52,6 +52,62 @@ export interface Command {
   env?: Record<string, string>;
 }
 
+/** Canonical Go `api/v1.Command` wire shape (`api/v1/schema.json`). */
+export interface WireCommand {
+  Args: string[];
+  Dir: string;
+}
+
+/** Canonical Go `api/v1.TerminalSize` wire shape (`api/v1/schema.json`). */
+export interface WireTerminalSize {
+  Rows: number;
+  Cols: number;
+}
+
+/** Canonical Go `api/v1.Machine` wire shape (`api/v1/schema.json`). */
+export interface WireMachine {
+  id: string;
+  backend: string;
+  state: 'running' | 'stopped';
+  workspace: string;
+  image?: string;
+  terminal: boolean;
+  browser: boolean;
+  desktop: boolean;
+}
+
+export function toWireCommand(cmd: Command): WireCommand {
+  return { Args: [...cmd.args], Dir: cmd.dir ?? '' };
+}
+
+export function fromWireCommand(wire: WireCommand): Command {
+  return wire.Dir ? { args: [...wire.Args], dir: wire.Dir } : { args: [...wire.Args] };
+}
+
+export function toWireTerminalSize(size: TerminalSize): WireTerminalSize {
+  return { Rows: size.rows, Cols: size.cols };
+}
+
+export function fromWireTerminalSize(wire: WireTerminalSize): TerminalSize {
+  return { rows: wire.Rows, cols: wire.Cols };
+}
+
+export function toWireMachine(info: MachineInfo): WireMachine {
+  const out: WireMachine = {
+    id: info.id,
+    backend: info.backend,
+    state: info.state === 'running' ? 'running' : 'stopped',
+    workspace: info.workspace,
+    terminal: info.terminal,
+    browser: info.browser,
+    desktop: info.desktop,
+  };
+  if (info.image !== undefined) {
+    out.image = info.image;
+  }
+  return out;
+}
+
 export interface ProcessResult {
   started_at: string;
   finished_at: string;

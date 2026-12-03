@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
@@ -18,6 +19,7 @@ type schemaDoc struct {
 type schemaDefEntry struct {
 	Type       string                 `json:"type"`
 	Enum       []string               `json:"enum"`
+	Required   []string               `json:"required"`
 	Properties map[string]interface{} `json:"properties"`
 }
 
@@ -119,6 +121,62 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Fatalf("$defs.%s properties = %v, want %v", rt.Name(), got, want)
+		}
+	}
+
+	// Verify real json.Marshal output of populated core wire values satisfies
+	// schema.json required keys and emits no undocumented properties.
+	now := time.Now().UTC().Truncate(time.Second)
+	exitZero := 0
+	samples := []interface{}{
+		v1.Entry{Name: "a.txt", Directory: false, Mode: "-rw-r--r--", Size: 12},
+		v1.Command{Args: []string{"echo", "hi"}, Dir: "sub"},
+		v1.TerminalSize{Rows: 24, Cols: 80},
+		v1.ProcessResult{StartedAt: now, FinishedAt: now, ExitCode: 0, Cancelled: false},
+		v1.OperationRequest{Command: v1.Command{Args: []string{"ls"}, Dir: ""}, Input: []byte("in")},
+		v1.OperationReceipt{
+			ID:         "op-1",
+			MachineID:  "m-1",
+			Generation: "g-1",
+			State:      v1.OperationSucceeded,
+			AcceptedAt: now,
+			StartedAt:  now,
+			FinishedAt: now,
+			ExitCode:   &exitZero,
+		},
+		v1.OutputChunk{Data: []byte("out"), NextOffset: 3, Complete: true},
+		v1.Machine{
+			ID:        "m-1",
+			Backend:   "browser-wasi",
+			State:     v1.Running,
+			Workspace: "gam-workspace-0123456789abcdef0123456789abcdef",
+			Terminal:  false,
+			Browser:   false,
+			Desktop:   false,
+		},
+		v1.Workspace{ID: "gam-workspace-0123456789abcdef0123456789abcdef"},
+	}
+
+	for _, sample := range samples {
+		rt := reflect.TypeOf(sample)
+		def := doc.Defs[rt.Name()]
+		raw, err := json.Marshal(sample)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", rt.Name(), err)
+		}
+		var obj map[string]interface{}
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal %s object: %v", rt.Name(), err)
+		}
+		for _, req := range def.Required {
+			if _, ok := obj[req]; !ok {
+				t.Fatalf("%s marshaled JSON missing required property %q: %s", rt.Name(), req, string(raw))
+			}
+		}
+		for k := range obj {
+			if _, ok := def.Properties[k]; !ok {
+				t.Fatalf("%s marshaled JSON emitted undocumented property %q: %s", rt.Name(), k, string(raw))
+			}
 		}
 	}
 }

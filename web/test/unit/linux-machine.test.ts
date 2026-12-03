@@ -155,9 +155,11 @@ describe('BrowserLinuxMachine & BrowserLinuxTerminal (Phase 2)', () => {
     expect(cancelled.signal).toBe('SIGINT');
     expect(engine.interrupted).toBe(1);
 
-    // Interactive PTY works once operation finishes.
+    // Interactive PTY works once operation finishes (safe default: resize does not inject raw stty into stdin).
+    const sentBeforePty = engine.sent.length;
     const term = m.openTerminal({ rows: 30, cols: 100 });
-    expect(engine.sent[engine.sent.length - 1]).toBe('stty rows 30 cols 100\n');
+    expect(term.size()).toEqual({ rows: 30, cols: 100 });
+    expect(engine.sent.length).toBe(sentBeforePty);
     // Operation cannot start while PTY is open.
     await expect(m.submitOperation('op-blocked', { command: { args: ['ls'] } })).rejects.toMatchObject({
       code: 'conflict',
@@ -169,6 +171,11 @@ describe('BrowserLinuxMachine & BrowserLinuxTerminal (Phase 2)', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(ptyOut.join('')).toContain('echo:uname -a\n');
     await term.close();
+
+    // Explicit opt-in for stty resize injection on idle shell prompt.
+    const sttyTerm = m.openTerminal({ rows: 40, cols: 120 }, { injectSttyResize: true });
+    expect(engine.sent[engine.sent.length - 1]).toBe('stty rows 40 cols 120\n');
+    await sttyTerm.close();
 
     // Closing Machine flushes workspace, destroys VM, and releases exclusive workspace lock.
     await m.close();

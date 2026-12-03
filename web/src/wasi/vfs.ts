@@ -277,7 +277,25 @@ export class SandboxVfs {
     if (!node) {
       throw new VfsError(ERRNO_NOENT, `no such entry: ${oldRel}`);
     }
+    if (oldRel === newRel) {
+      return;
+    }
+    if (node.kind === 'dir' && newRel.startsWith(`${oldRel}/`)) {
+      throw new VfsError(ERRNO_INVAL, `cannot move directory into itself: ${oldRel} -> ${newRel}`);
+    }
     const dst = this.lookupParentDir(newRel);
+    const existingDst = dst.parent.children.get(dst.name);
+    if (existingDst) {
+      if (node.kind === 'dir' && existingDst.kind !== 'dir') {
+        throw new VfsError(ERRNO_NOTDIR, `cannot replace non-directory with directory: ${newRel}`);
+      }
+      if (node.kind === 'file' && existingDst.kind === 'dir') {
+        throw new VfsError(ERRNO_ISDIR, `cannot replace directory with file: ${newRel}`);
+      }
+      if (existingDst.kind === 'dir' && existingDst.children.size > 0) {
+        throw new VfsError(ERRNO_NOTEMPTY, `target directory not empty: ${newRel}`);
+      }
+    }
     src.parent.children.delete(src.name);
     dst.parent.children.set(dst.name, node);
     this.markDeleted(oldRel);

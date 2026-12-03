@@ -9,6 +9,7 @@ export interface V86Fs9pLike {
   CreateDirectory(name: string, parentId: number): number;
   CreateBinaryFile?(name: string, parentId: number, data: Uint8Array): Promise<void> | void;
   Unlink?(parentId: number, name: string): number;
+  DeleteData?(inodeId: number): Promise<void> | void;
   read_dir?(path: string): string[] | undefined;
 }
 
@@ -232,6 +233,19 @@ export class V86LinuxEngine implements LinuxVmEngine {
     }
   }
 
+  private async remove9pFile(fs9p: V86Fs9pLike, fullPath: string): Promise<void> {
+    if (typeof fs9p.Unlink !== 'function') return;
+    const info = fs9p.SearchPath(fullPath);
+    if (info.id === -1 || info.parentid === -1) return;
+    const inode = fs9p.GetInode(info.id);
+    if (isDirInode(inode)) return;
+    const name = fullPath.slice(fullPath.lastIndexOf('/') + 1);
+    fs9p.Unlink(info.parentid, name);
+    if (typeof fs9p.DeleteData === 'function') {
+      await fs9p.DeleteData(info.id);
+    }
+  }
+
   async syncFromWorkspace(files: Map<string, Uint8Array>): Promise<void> {
     if (!this.emulator) {
       throw new GamError('closed', 'v86 engine is not running');
@@ -243,15 +257,10 @@ export class V86LinuxEngine implements LinuxVmEngine {
     }
 
     // Remove previously synced files that no longer exist in OPFS.
-    if (fs9p && typeof fs9p.Unlink === 'function') {
+    if (fs9p) {
       for (const prev of [...this.trackedPaths]) {
         if (!files.has(prev)) {
-          const full = `${this.workspaceMount}/${prev}`;
-          const info = fs9p.SearchPath(full);
-          if (info.id !== -1 && info.parentid !== -1) {
-            const name = full.slice(full.lastIndexOf('/') + 1);
-            fs9p.Unlink(info.parentid, name);
-          }
+          await this.remove9pFile(fs9p, `${this.workspaceMount}/${prev}`);
           this.trackedPaths.delete(prev);
         }
       }
@@ -263,6 +272,10 @@ export class V86LinuxEngine implements LinuxVmEngine {
       const lastSlash = fullPath.lastIndexOf('/');
       if (fs9p && lastSlash > 0) {
         this.ensure9pDir(fs9p, fullPath.slice(0, lastSlash));
+      }
+      // Unlink and free prior inode buffer before create_file so v86 9pfs does not leak inodedata on overwrite.
+      if (fs9p) {
+        await this.remove9pFile(fs9p, fullPath);
       }
       await this.emulator.create_file(fullPath, data.slice());
       this.trackedPaths.add(cleanRel);

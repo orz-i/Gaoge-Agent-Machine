@@ -6,6 +6,15 @@ export interface XtermAttachment {
   dispose(): void;
 }
 
+export interface LinuxTerminalOptions {
+  /**
+   * When true, `resize()` injects `stty rows R cols C\n` onto guest serial0.
+   * Defaults to false so resizing never injects raw text into foreground interactive programs
+   * (e.g. vi, python REPL, cat) reading serial stdin.
+   */
+  injectSttyResize?: boolean;
+}
+
 /**
  * Connection-scoped interactive serial PTY bound to a running `BrowserLinuxMachine`.
  * Aligns with GAM's Terminal contract: positive resize validation, bidirectional
@@ -14,13 +23,20 @@ export interface XtermAttachment {
 export class BrowserLinuxTerminal implements BrowserTerminal {
   private readonly engine: LinuxVmEngine;
   private readonly onCloseHook: () => void;
+  private readonly injectSttyResize: boolean;
   private readonly listeners = new Set<(chunk: Uint8Array) => void>();
   private readonly unsubscribeEngine: () => void;
+  private currentSize: TerminalSize = { rows: 24, cols: 80 };
   private closed = false;
 
-  constructor(engine: LinuxVmEngine, onCloseHook: () => void) {
+  constructor(
+    engine: LinuxVmEngine,
+    onCloseHook: () => void,
+    options?: LinuxTerminalOptions,
+  ) {
     this.engine = engine;
     this.onCloseHook = onCloseHook;
+    this.injectSttyResize = options?.injectSttyResize ?? false;
     this.unsubscribeEngine = this.engine.onSerialOutput((chunk) => {
       if (this.closed) return;
       for (const listener of this.listeners) {
@@ -33,6 +49,10 @@ export class BrowserLinuxTerminal implements BrowserTerminal {
     if (this.closed) {
       throw new GamError('closed', 'terminal session is closed');
     }
+  }
+
+  size(): TerminalSize {
+    return { ...this.currentSize };
   }
 
   write(data: Uint8Array | string): void {
@@ -50,7 +70,10 @@ export class BrowserLinuxTerminal implements BrowserTerminal {
     ) {
       throw new GamError('invalid_path', 'terminal rows and cols must be positive integers');
     }
-    this.engine.sendSerial(`stty rows ${size.rows} cols ${size.cols}\n`);
+    this.currentSize = { rows: size.rows, cols: size.cols };
+    if (this.injectSttyResize) {
+      this.engine.sendSerial(`stty rows ${size.rows} cols ${size.cols}\n`);
+    }
   }
 
   onData(listener: (chunk: Uint8Array) => void): () => void {

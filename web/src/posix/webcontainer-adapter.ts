@@ -83,6 +83,7 @@ export class WebContainerPosixAdapter implements PosixRuntimeAdapter {
   readonly kind = 'webcontainer' as const;
   private readonly config: WebContainerPosixAdapterConfig;
   private wc: WebContainerLike | null = null;
+  private readonly syncedPaths = new Set<string>();
 
   constructor(config: WebContainerPosixAdapterConfig) {
     this.config = config;
@@ -90,6 +91,7 @@ export class WebContainerPosixAdapter implements PosixRuntimeAdapter {
 
   async start(initialFiles: Map<string, Uint8Array>): Promise<void> {
     this.wc = await this.config.boot();
+    this.syncedPaths.clear();
     await this.syncFromWorkspace(initialFiles);
   }
 
@@ -97,7 +99,23 @@ export class WebContainerPosixAdapter implements PosixRuntimeAdapter {
     if (!this.wc) {
       throw new GamError('closed', 'WebContainerPosixAdapter is not started');
     }
-    await this.wc.mount(filesToFileSystemTree(files));
+    // Remove entries previously synced into WebContainer that no longer exist in OPFS
+    // so `wc.mount()` (which merges) cannot resurrect deleted files on the next syncToWorkspace().
+    const normalized = new Map<string, Uint8Array>();
+    for (const [rel, data] of files.entries()) {
+      const clean = rel.replace(/^\/+/, '');
+      if (clean) normalized.set(clean, data);
+    }
+    for (const prev of [...this.syncedPaths]) {
+      if (!normalized.has(prev)) {
+        await this.wc.fs.rm(prev, { recursive: true, force: true }).catch(() => {});
+        this.syncedPaths.delete(prev);
+      }
+    }
+    await this.wc.mount(filesToFileSystemTree(normalized));
+    for (const rel of normalized.keys()) {
+      this.syncedPaths.add(rel);
+    }
   }
 
   async syncToWorkspace(): Promise<Map<string, Uint8Array>> {
@@ -119,6 +137,10 @@ export class WebContainerPosixAdapter implements PosixRuntimeAdapter {
       }
     };
     await walk('.', '');
+    this.syncedPaths.clear();
+    for (const k of out.keys()) {
+      this.syncedPaths.add(k);
+    }
     return out;
   }
 

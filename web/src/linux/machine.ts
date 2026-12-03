@@ -25,7 +25,7 @@ import {
 import type { WorkspaceHandle } from '../workspace.js';
 import type { LinuxVmEngine } from './engine.js';
 import { buildSerialCommandScript, SerialFrameParser } from './serial-protocol.js';
-import { BrowserLinuxTerminal } from './terminal.js';
+import { BrowserLinuxTerminal, type LinuxTerminalOptions } from './terminal.js';
 
 interface ActiveLinuxOperation {
   id: string;
@@ -162,7 +162,10 @@ export class BrowserLinuxMachine {
 
   // --- Interactive PTY ---
 
-  openTerminal(size: TerminalSize = { rows: 24, cols: 80 }): BrowserLinuxTerminal {
+  openTerminal(
+    size: TerminalSize = { rows: 24, cols: 80 },
+    options?: LinuxTerminalOptions,
+  ): BrowserLinuxTerminal {
     this.ensureRunning();
     if (this.activeTerminal) {
       throw new GamError('conflict', 'an interactive terminal session is already active on this machine');
@@ -170,11 +173,15 @@ export class BrowserLinuxMachine {
     if (this.activeOp && !this.activeOp.finished) {
       throw new GamError('conflict', 'cannot open interactive terminal while a serial operation is active');
     }
-    const term = new BrowserLinuxTerminal(this.engine, () => {
-      if (this.activeTerminal === term) {
-        this.activeTerminal = null;
-      }
-    });
+    const term = new BrowserLinuxTerminal(
+      this.engine,
+      () => {
+        if (this.activeTerminal === term) {
+          this.activeTerminal = null;
+        }
+      },
+      options,
+    );
     try {
       term.resize(size);
     } catch (err) {
