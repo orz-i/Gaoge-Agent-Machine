@@ -64,7 +64,7 @@ interface ActiveWorker {
 }
 
 function defaultWorkerFactory(): Worker {
-  return new Worker(new URL('./wasi/worker-entry.ts', import.meta.url), { type: 'module' });
+  return new Worker(new URL('./wasi/worker-entry.js', import.meta.url), { type: 'module' });
 }
 
 function concatSlice(chunks: Uint8Array[], total: number, offset: number, limit: number): Uint8Array {

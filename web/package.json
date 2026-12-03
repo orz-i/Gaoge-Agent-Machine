@@ -3,11 +3,22 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "In-browser local GAM Machine runtime (Phase 0 shared core + Tier 1 WASI P1)",
+  "description": "In-browser local GAM Machine runtime (Phase 0 shared core + Tier 1 WASI/QuickJS/Pyodide + Tier 2 POSIX + Tier 3 Linux VM)",
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./wasi/worker-entry.js": {
+      "types": "./dist/wasi/worker-entry.d.ts",
+      "import": "./dist/wasi/worker-entry.js"
+    },
+    "./posix/worker-entry.js": {
+      "types": "./dist/posix/worker-entry.d.ts",
+      "import": "./dist/posix/worker-entry.js"
     }
   },
   "scripts": {
@@ -15,15 +26,19 @@
     "build": "tsc",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
-    "test": "npm run typecheck && npm run test:unit && npm run test:e2e"
+    "test": "npm run typecheck && npm run build && npm run test:unit && npm run test:e2e"
+  },
+  "dependencies": {
+    "quickjs-emscripten": "^0.31.0"
+  },
+  "optionalDependencies": {
+    "@xterm/xterm": "^6.0.0",
+    "v86": "^0.5.494"
   },
   "devDependencies": {
     "@playwright/test": "^1.52.0",
-    "@xterm/xterm": "^6.0.0",
-    "quickjs-emscripten": "^0.31.0",
     "typescript": "^5.8.3",
-    "v86": "^0.5.494",
-    "vite": "^6.3.5",
-    "vitest": "^3.1.4"
+    "vite": "^6.4.1",
+    "vitest": "^5.1.2"
   }
 }

@@ -65,7 +65,7 @@ interface ActivePosixProc {
 type ActivePosixOp = ActivePosixWorker | ActivePosixProc;
 
 function defaultPosixWorkerFactory(): Worker {
-  return new Worker(new URL('./worker-entry.ts', import.meta.url), { type: 'module' });
+  return new Worker(new URL('./worker-entry.js', import.meta.url), { type: 'module' });
 }
 
 function concatSlice(chunks: Uint8Array[], total: number, offset: number, limit: number): Uint8Array {
