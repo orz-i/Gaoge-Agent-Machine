@@ -118,23 +118,38 @@ func (d *Docker) desktopImageSupported(ctx context.Context, c container.InspectR
 // a labeled GAM desktop guest. The only control transport is the supervised
 // GAM guest PTY; no display port or host path is exposed.
 func (d *Docker) StartDesktop(ctx context.Context, id string, opts DesktopOptions) (*Desktop, error) {
+	return startContainerDesktopWith(ctx, id, opts, func(ctx context.Context, id string) error {
+		c, err := d.inspectOwned(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c.State == nil || c.State.Status != "running" {
+			return errors.New("machine must be running")
+		}
+		supported, err := d.desktopImageSupported(ctx, c)
+		if err != nil {
+			return err
+		}
+		if !supported {
+			return errors.New("desktop requires a GAM desktop guest image")
+		}
+		return nil
+	}, d.StartTerminal)
+}
+
+func startContainerDesktopWith(
+	ctx context.Context,
+	id string,
+	opts DesktopOptions,
+	verifyDesktop func(ctx context.Context, id string) error,
+	startTerminal func(ctx context.Context, id string, req Command, size TerminalSize) (*ContainerTerminal, error),
+) (*Desktop, error) {
 	opts, err := normalizeDesktopOptions(opts)
 	if err != nil {
 		return nil, err
 	}
-	c, err := d.inspectOwned(ctx, id)
-	if err != nil {
+	if err := verifyDesktop(ctx, id); err != nil {
 		return nil, err
-	}
-	if c.State == nil || c.State.Status != "running" {
-		return nil, errors.New("machine must be running")
-	}
-	supported, err := d.desktopImageSupported(ctx, c)
-	if err != nil {
-		return nil, err
-	}
-	if !supported {
-		return nil, errors.New("desktop requires a GAM desktop guest image")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -153,7 +168,7 @@ func (d *Docker) StartDesktop(ctx context.Context, id string, opts DesktopOption
 	transportCtx, cancelTransport := context.WithCancel(context.WithoutCancel(ctx))
 	stopStartup := context.AfterFunc(startupCtx, cancelTransport)
 	defer stopStartup()
-	term, err := d.StartTerminal(transportCtx, id, cmd, TerminalSize{Rows: 24, Cols: 80})
+	term, err := startTerminal(transportCtx, id, cmd, TerminalSize{Rows: 24, Cols: 80})
 	if err != nil {
 		cancelTransport()
 		return nil, fmt.Errorf("start desktop guest worker: %w", err)

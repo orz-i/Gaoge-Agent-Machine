@@ -1,10 +1,7 @@
 package machine
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 )
 
@@ -14,34 +11,11 @@ import (
 const guestCLI = "/usr/local/bin/gam"
 
 func (d *Docker) guestFile(ctx context.Context, id, action, name string, stdin io.Reader, stdout io.Writer) error {
-	if _, err := localPath(name); err != nil {
-		return err
-	}
-	var stderr bytes.Buffer
-	result, err := d.Run(ctx, id, Command{Args: []string{guestCLI, action, "--workspace", dockerWorkspacePath, "--", name}},
-		Streams{Stdin: stdin, Stdout: stdout, Stderr: &stderr})
-	if err != nil {
-		return err
-	}
-	if result.ExitCode == nil {
-		return ErrOutcomeUnknown
-	}
-	if *result.ExitCode != 0 {
-		return fmt.Errorf("guest %s exited %d: %s", action, *result.ExitCode, stderr.String())
-	}
-	return nil
+	return guestFileWith(ctx, d.Run, id, action, name, stdin, stdout)
 }
 
 func (d *Docker) List(ctx context.Context, id, name string) ([]Entry, error) {
-	var out bytes.Buffer
-	if err := d.guestFile(ctx, id, "ls", name, nil, &out); err != nil {
-		return nil, err
-	}
-	var entries []Entry
-	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
-		return nil, fmt.Errorf("decode guest file list: %w", err)
-	}
-	return entries, nil
+	return guestListWith(ctx, d.Run, id, name)
 }
 
 func (d *Docker) MkdirAll(ctx context.Context, id, name string) error {
@@ -81,13 +55,9 @@ func (w countingWriter) Write(p []byte) (int, error) {
 // publishes it atomically. The count is the number of bytes consumed, not
 // evidence of publication when the outcome is unknown.
 func (d *Docker) Upload(ctx context.Context, id, name string, src io.Reader) (int64, error) {
-	count := new(byteCounter)
-	err := d.guestFile(ctx, id, "write", name, countingReader{src, count}, nil)
-	return count.n, err
+	return guestUploadWith(ctx, d.Run, id, name, src)
 }
 
 func (d *Docker) Download(ctx context.Context, id, name string, dst io.Writer) (int64, error) {
-	count := new(byteCounter)
-	err := d.guestFile(ctx, id, "read", name, nil, countingWriter{dst, count})
-	return count.n, err
+	return guestDownloadWith(ctx, d.Run, id, name, dst)
 }

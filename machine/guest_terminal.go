@@ -33,6 +33,9 @@ type guestTerminalMessage struct {
 // process and its exit result. EOF or loss of the lease closes the PTY.
 // The caller is a short-lived CLI worker with exclusive stdin/stdout.
 func RunGuestTerminal(parent context.Context, input io.Reader, output io.Writer) (err error) {
+	if err := applyGuestNoNewPrivs(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	frames := make(chan guestTerminalMessage, 1)

@@ -19,10 +19,9 @@ const guestCapabilityLabel = "org.gaoge.gam.guest"
 // ContainerTerminal is a live, connection-scoped PTY supervised by the GAM
 // guest. It shares Local's Terminal operations but carries its own transport.
 type ContainerTerminal struct {
-	attach    client.ExecAttachResult
+	transport containerTerminalTransport
 	ctx       context.Context
 	cancel    context.CancelFunc
-	encoder   *json.Encoder
 	writeMu   sync.Mutex
 	closeOnce sync.Once
 	closeErr  error
@@ -31,6 +30,29 @@ type ContainerTerminal struct {
 	done      chan struct{}
 	result    ProcessResult
 	waitErr   error
+}
+
+type dockerTerminalTransport struct {
+	attach client.ExecAttachResult
+}
+
+func (d *dockerTerminalTransport) WriteFrame(data []byte, deadline time.Duration) error {
+	if err := d.attach.Conn.SetWriteDeadline(time.Now().Add(deadline)); err != nil {
+		return err
+	}
+	_, err := d.attach.Conn.Write(data)
+	return err
+}
+
+func (d *dockerTerminalTransport) ReadFrames(dst *io.PipeWriter) {
+	_, err := stdcopy.StdCopy(dst, io.Discard, d.attach.Reader)
+	// CloseWithError always returns nil and delivers the copy error to the reader.
+	dst.CloseWithError(err)
+}
+
+func (d *dockerTerminalTransport) Close() error {
+	d.attach.Close()
+	return nil
 }
 
 func (d *Docker) StartTerminal(ctx context.Context, id string, req Command, size TerminalSize) (*ContainerTerminal, error) {
@@ -58,8 +80,12 @@ func (d *Docker) StartTerminal(ctx context.Context, id string, req Command, size
 	if err != nil {
 		return nil, fmt.Errorf("%w: guest terminal attach: %w", ErrOutcomeUnknown, err)
 	}
-	t := newContainerTerminal(ctx, attach)
-	if err = t.send(guestTerminalFrame{Type: "start", Command: &req, Size: size}); err != nil {
+	return startContainerTerminalWithTransport(ctx, &dockerTerminalTransport{attach: attach}, req, size)
+}
+
+func startContainerTerminalWithTransport(ctx context.Context, transport containerTerminalTransport, req Command, size TerminalSize) (*ContainerTerminal, error) {
+	t := newContainerTerminalWithTransport(ctx, transport)
+	if err := t.send(guestTerminalFrame{Type: "start", Command: &req, Size: size}); err != nil {
 		return nil, errors.Join(fmt.Errorf("%w: send guest terminal start: %w", ErrOutcomeUnknown, err), t.Close())
 	}
 	go t.keepAlive()
@@ -67,15 +93,15 @@ func (d *Docker) StartTerminal(ctx context.Context, id string, req Command, size
 }
 
 func newContainerTerminal(ctx context.Context, attach client.ExecAttachResult) *ContainerTerminal {
+	return newContainerTerminalWithTransport(ctx, &dockerTerminalTransport{attach: attach})
+}
+
+func newContainerTerminalWithTransport(ctx context.Context, transport containerTerminalTransport) *ContainerTerminal {
 	child, cancel := context.WithCancel(ctx)
 	frameReader, frameWriter := io.Pipe()
 	outReader, outWriter := io.Pipe()
-	t := &ContainerTerminal{attach: attach, ctx: child, cancel: cancel, encoder: json.NewEncoder(attach.Conn), output: outReader, frames: frameReader, done: make(chan struct{})}
-	go func() {
-		_, err := stdcopy.StdCopy(frameWriter, io.Discard, attach.Reader)
-		// CloseWithError always returns nil and delivers the copy error to the reader.
-		frameWriter.CloseWithError(err)
-	}()
+	t := &ContainerTerminal{transport: transport, ctx: child, cancel: cancel, output: outReader, frames: frameReader, done: make(chan struct{})}
+	go transport.ReadFrames(frameWriter)
 	go t.receive(outWriter)
 	return t
 }
@@ -158,10 +184,12 @@ func (t *ContainerTerminal) send(f guestTerminalFrame) error {
 		return io.ErrClosedPipe
 	default:
 	}
-	if err := t.attach.Conn.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
+	data, err := json.Marshal(f)
+	if err != nil {
 		return err
 	}
-	return t.encoder.Encode(f)
+	data = append(data, '\n')
+	return t.transport.WriteFrame(data, 3*time.Second)
 }
 
 func (t *ContainerTerminal) Read(p []byte) (int, error) { return t.output.Read(p) }
@@ -209,10 +237,10 @@ func (t *ContainerTerminal) Close() error {
 				t.closeErr = errors.Join(ErrOutcomeUnknown, sendErr)
 			}
 		}
-		t.attach.Close()
+		transportErr := t.transport.Close()
 		framesErr := t.frames.Close()
 		<-t.done
-		t.closeErr = errors.Join(t.closeErr, outputErr, framesErr, t.waitErr)
+		t.closeErr = errors.Join(t.closeErr, outputErr, transportErr, framesErr, t.waitErr)
 	})
 	return t.closeErr
 }

@@ -42,6 +42,9 @@ func runOperationWorker(root, id string, lock *os.File, beforeAdopt func() error
 	if err = w.readAcceptedReceipt(id); err != nil {
 		return err
 	}
+	if err = applyGuestNoNewPrivs(); err != nil {
+		return err
+	}
 	return w.execute()
 }
 

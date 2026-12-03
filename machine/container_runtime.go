@@ -1,0 +1,238 @@
+package machine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"time"
+)
+
+// GuestNoNewPrivsEnv requests PR_SET_NO_NEW_PRIVS inside a Linux GAM guest
+// worker before spawning workload processes (used by container runtimes such
+// as WSLC that lack a container-level --security-opt no-new-privileges flag).
+const GuestNoNewPrivsEnv = "GAM_GUEST_NO_NEW_PRIVS"
+
+// ContainerBackend captures the stable lifecycle, workspace, file, operation,
+// PTY, and desktop surface shared by GAM container backends (Docker and WSLC).
+type ContainerBackend interface {
+	Close() error
+	CreateWorkspace(ctx context.Context) (string, error)
+	RemoveWorkspace(ctx context.Context, name string) error
+	ListWorkspaces(ctx context.Context) ([]string, error)
+	Create(ctx context.Context, cfg ContainerConfig) (ContainerInfo, error)
+	Inspect(ctx context.Context, id string) (ContainerInfo, error)
+	ListMachines(ctx context.Context) ([]ContainerInfo, error)
+	Start(ctx context.Context, id string) error
+	Stop(ctx context.Context, id string) error
+	Remove(ctx context.Context, id string) error
+	Run(ctx context.Context, id string, req Command, streams Streams) (ContainerResult, error)
+	List(ctx context.Context, id, name string) ([]Entry, error)
+	MkdirAll(ctx context.Context, id, name string) error
+	RemoveFile(ctx context.Context, id, name string) error
+	Upload(ctx context.Context, id, name string, src io.Reader) (int64, error)
+	Download(ctx context.Context, id, name string, dst io.Writer) (int64, error)
+	SubmitOperation(ctx context.Context, machineID, id string, req OperationRequest) (OperationReceipt, error)
+	QueryOperation(ctx context.Context, machineID, id string) (OperationReceipt, error)
+	CancelOperation(ctx context.Context, machineID, id string) (OperationReceipt, error)
+	ReadOperationOutput(ctx context.Context, machineID, id, stream string, offset int64, limit int) (OutputChunk, error)
+	StartTerminal(ctx context.Context, id string, req Command, size TerminalSize) (*ContainerTerminal, error)
+	StartDesktop(ctx context.Context, id string, opts DesktopOptions) (*Desktop, error)
+}
+
+var _ ContainerBackend = (*Docker)(nil)
+
+type (
+	guestRunFunc            func(ctx context.Context, id string, req Command, streams Streams) (ContainerResult, error)
+	guestInspectRunningFunc func(ctx context.Context, id string) (string, error)
+)
+
+// containerTerminalTransport adapts a container runtime's interactive exec I/O
+// stream to the shared ContainerTerminal framing supervisor.
+type containerTerminalTransport interface {
+	WriteFrame(data []byte, deadline time.Duration) error
+	ReadFrames(dst *io.PipeWriter)
+	Close() error
+}
+
+func validateContainerScope(scope string) error {
+	if !dockerScopePattern.MatchString(scope) {
+		return errors.New("invalid Docker scope: require 1-63 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+	}
+	return nil
+}
+
+func containerResourceLabels(scope, kind string) map[string]string {
+	labels := map[string]string{dockerOwnerLabel: kind}
+	if scope != "" {
+		labels[dockerScopeLabel] = scope
+	}
+	return labels
+}
+
+func ownsContainerResource(labels map[string]string, scope, kind string) bool {
+	return labels[dockerOwnerLabel] == kind && (scope == "" || labels[dockerScopeLabel] == scope)
+}
+
+func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name string, stdin io.Reader, stdout io.Writer) error {
+	if _, err := localPath(name); err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	result, err := run(ctx, id, Command{Args: []string{guestCLI, action, "--workspace", dockerWorkspacePath, "--", name}},
+		Streams{Stdin: stdin, Stdout: stdout, Stderr: &stderr})
+	if err != nil {
+		return err
+	}
+	if result.ExitCode == nil {
+		return ErrOutcomeUnknown
+	}
+	if *result.ExitCode != 0 {
+		return fmt.Errorf("guest %s exited %d: %s", action, *result.ExitCode, stderr.String())
+	}
+	return nil
+}
+
+func guestListWith(ctx context.Context, run guestRunFunc, id, name string) ([]Entry, error) {
+	var out bytes.Buffer
+	if err := guestFileWith(ctx, run, id, "ls", name, nil, &out); err != nil {
+		return nil, err
+	}
+	var entries []Entry
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		return nil, fmt.Errorf("decode guest file list: %w", err)
+	}
+	return entries, nil
+}
+
+func guestUploadWith(ctx context.Context, run guestRunFunc, id, name string, src io.Reader) (int64, error) {
+	count := new(byteCounter)
+	err := guestFileWith(ctx, run, id, "write", name, countingReader{src, count}, nil)
+	return count.n, err
+}
+
+func guestDownloadWith(ctx context.Context, run guestRunFunc, id, name string, dst io.Writer) (int64, error) {
+	count := new(byteCounter)
+	err := guestFileWith(ctx, run, id, "read", name, nil, countingWriter{dst, count})
+	return count.n, err
+}
+
+func guestOperationWith(
+	ctx context.Context,
+	inspectRunning guestInspectRunningFunc,
+	run guestRunFunc,
+	machineID, action, id string,
+	req *OperationRequest,
+	args ...string,
+) ([]byte, error) {
+	if !operationID.MatchString(id) {
+		return nil, errors.New("invalid operation ID")
+	}
+	fullID, err := inspectRunning(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	argv := []string{guestCLI, "operation", action, "--state-dir", guestOperationState, "--workspace", dockerWorkspacePath, "--id", id, "--machine-id", fullID, "--guest-generation"}
+	// Bound the guest cancellation wait to a short control call. The cancel
+	// marker remains valid if the caller disconnects before the receipt.
+	if action == "cancel" {
+		timeout := 5 * time.Second
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < timeout {
+			timeout = time.Until(deadline)
+		}
+		if timeout <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+		argv = append(argv, "--timeout", timeout.String())
+	}
+	argv = append(argv, args...)
+	var out, stderr bytes.Buffer
+	streams := Streams{Stdout: &out, Stderr: &stderr}
+	if req != nil {
+		encoded, err := json.Marshal(req)
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, "--request-json")
+		streams.Stdin = bytes.NewReader(encoded)
+	}
+	result, err := run(ctx, fullID, Command{Args: argv}, streams)
+	if err != nil {
+		return out.Bytes(), err
+	}
+	if result.ExitCode == nil {
+		return out.Bytes(), ErrOutcomeUnknown
+	}
+	if *result.ExitCode != 0 {
+		message := stderr.String()
+		if bytes.Contains(stderr.Bytes(), []byte(ErrOperationConflict.Error())) {
+			return out.Bytes(), fmt.Errorf("%w: %s", ErrOperationConflict, message)
+		}
+		return out.Bytes(), fmt.Errorf("guest operation %s exited %d: %s", action, *result.ExitCode, message)
+	}
+	return out.Bytes(), nil
+}
+
+func guestSubmitOperationWith(
+	ctx context.Context,
+	inspectRunning guestInspectRunningFunc,
+	run guestRunFunc,
+	machineID, id string,
+	req OperationRequest,
+) (OperationReceipt, error) {
+	req, err := normalizeOperation(req)
+	if err != nil {
+		return OperationReceipt{}, err
+	}
+	data, err := guestOperationWith(ctx, inspectRunning, run, machineID, "submit", id, &req)
+	r, err := decodeReceipt(data, err)
+	// The caller supplies a stable ID before dispatch, so it can query after
+	// losing the control connection without inventing a new operation.
+	if err != nil && r.ID == "" && errors.Is(err, ErrOutcomeUnknown) {
+		r = unknownReceipt(id, OperationReceipt{}, err)
+	}
+	return r, err
+}
+
+func guestQueryOperationWith(
+	ctx context.Context,
+	inspectRunning guestInspectRunningFunc,
+	run guestRunFunc,
+	machineID, id string,
+) (OperationReceipt, error) {
+	data, err := guestOperationWith(ctx, inspectRunning, run, machineID, "query", id, nil)
+	return decodeReceipt(data, err)
+}
+
+func guestCancelOperationWith(
+	ctx context.Context,
+	inspectRunning guestInspectRunningFunc,
+	run guestRunFunc,
+	machineID, id string,
+) (OperationReceipt, error) {
+	data, err := guestOperationWith(ctx, inspectRunning, run, machineID, "cancel", id, nil)
+	return decodeReceipt(data, err)
+}
+
+func guestReadOperationOutputWith(
+	ctx context.Context,
+	inspectRunning guestInspectRunningFunc,
+	run guestRunFunc,
+	machineID, id, stream string,
+	offset int64,
+	limit int,
+) (OutputChunk, error) {
+	data, err := guestOperationWith(
+		ctx, inspectRunning, run, machineID, "output", id, nil,
+		"--stream", stream, "--offset", strconv.FormatInt(offset, 10), "--limit", strconv.Itoa(limit),
+	)
+	var chunk OutputChunk
+	if err != nil {
+		return chunk, err
+	}
+	err = json.Unmarshal(data, &chunk)
+	return chunk, err
+}

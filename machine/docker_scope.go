@@ -26,8 +26,8 @@ var (
 // This is for a trusted single-operator service, not a security boundary against
 // other daemon users, who can create resources bearing the same labels.
 func OpenScopedDocker(host, scope string) (*Docker, error) {
-	if !dockerScopePattern.MatchString(scope) {
-		return nil, errors.New("invalid Docker scope: require 1-63 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+	if err := validateContainerScope(scope); err != nil {
+		return nil, err
 	}
 	d, err := OpenDocker(host)
 	if err != nil {
@@ -38,15 +38,11 @@ func OpenScopedDocker(host, scope string) (*Docker, error) {
 }
 
 func (d *Docker) resourceLabels(kind string) map[string]string {
-	labels := map[string]string{dockerOwnerLabel: kind}
-	if d.scope != "" {
-		labels[dockerScopeLabel] = d.scope
-	}
-	return labels
+	return containerResourceLabels(d.scope, kind)
 }
 
 func (d *Docker) ownsResource(labels map[string]string, kind string) bool {
-	return labels[dockerOwnerLabel] == kind && (d.scope == "" || labels[dockerScopeLabel] == d.scope)
+	return ownsContainerResource(labels, d.scope, kind)
 }
 
 // Recheck the actual volumes, not just the container's label or mount name.
