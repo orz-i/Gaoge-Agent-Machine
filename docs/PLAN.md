@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～20 主体功能及单机验收已完成；GAM-21 评估、TLS 私钥私有性校验和 Operation 边界补测已完成。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞 GAM-20 或 v0.4 收口。v0.4.0 本地发布准备见[发布说明](releases/v0.4.0.md)；正式提交、标签和远端发布状态以最终发布操作为准。M7 语义计算能力（v0.5，第 10 节）尚未实施。Browser Machine（In-Browser Local WASM，第 11 节）已完成评估及阶段 0～3 基线落地（`web/` 独立 TypeScript 包 + `api/v1` 纯协议解耦与 JSON Schema 导出），Microsoft Edge 真实浏览器基线已通过；Firefox/Safari 跨浏览器实测与真实 Linux `bzImage/initrd` 性能压测留作后续补验。
+状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～20 主体功能及单机验收已完成；GAM-21 评估、TLS 私钥私有性校验和 Operation 边界补测已完成。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞 GAM-20 或 v0.4 收口。v0.4.0 本地发布准备见[发布说明](releases/v0.4.0.md)；当前 `main` 上 `cmd/gam` 版本号仍为 `0.4.0`（尚无 `v0.4.0` Git tag，已打标预发布为 `v0.1.0-rc.1`～`v0.3.0-rc.3`），并已追加三项增量能力：Go `api/v1` 纯协议解耦与 JSON Schema 导出、Browser Machine（第 11 节，`web/` `@gaoge/agent-machine-browser` `0.1.0` 私有包，Microsoft Edge 真机 E2E 通过；Firefox/Safari 与完整 Linux `bzImage/initrd` 压测留作后续补验），以及 Windows WSLC 容器后端（第 12 节，`backend = "wslc"`，Windows 11 `wslc 3.0.5.0` 零 Docker Desktop `-race` 真机验收与独立复核修复已完成）。M7 语义计算能力（v0.5，第 10 节）尚未实施。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -89,12 +89,16 @@ GAM-03/04 与 05 在最小类型冻结后可并行；06 与 07 可并行；10/11
 
 ## 6. 版本出口
 
-v0.1（M1+M2）：在真实本机和容器环境中独立执行、持久化工作区、查询/取消物理操作。默认不暴露远程命令接口。
-v0.2（M3）：单机长期运行的 Machine Server，SDK/CLI/HTTP 同契约，带可验证的授权及重连。
-v0.3（M4）：浏览器、桌面、远程 Machine。
-M5：仅负责集成验收，不作为 v0.1–v0.3 的交付前置。
-v0.4（M6）：Windows 原生宿主支持（第 9 节），不依赖 M5。
-v0.5（M7）：Browser 与 Desktop 的语义操作能力（第 10 节），不依赖 M5。
+- **v0.1（M1+M2）**：在真实本机和容器环境中独立执行、持久化工作区、查询/取消物理操作。默认不暴露远程命令接口（已打标 `v0.1.0-rc.1`）。
+- **v0.2（M3）**：单机长期运行的 Machine Server，SDK/CLI/HTTP 同契约，带可验证的授权及重连（已打标 `v0.2.0-rc.1`）。
+- **v0.3（M4）**：浏览器、桌面、远程 Machine（已打标 `v0.3.0-rc.1`～`v0.3.0-rc.3`）。
+- **v0.4（M6）**：Windows 原生宿主支持（第 9 节），不依赖 M5；当前 `cmd/gam` 版本输出为 `0.4.0`，本地准备记录见[发布说明](releases/v0.4.0.md)，`v0.4.0` tag 尚未创建。
+- **v0.4 后 `main` 新增出口（未单独打标）**：
+  - **`api/v1` 纯协议包与 JSON Schema**：纯标准库解耦，支持 `wasip1/wasm` 与 `js/wasm` 编译，导出 [`api/v1/schema.json`](../api/v1/schema.json) 与 `v1.SchemaJSON()`。
+  - **Browser Machine（第 11 节）**：独立维护于 `web/`（`@gaoge/agent-machine-browser` `0.1.0`，`private: true`，独立版本号），提供 `browser-wasi` / `browser-posix` / `browser-linux` 三层端内运行库。
+  - **Windows WSLC 容器后端（第 12 节）**：`backend = "wslc"`，在 Windows 11 上提供零 Docker Desktop 依赖的 Linux OCI 容器与 VHD 硬磁盘配额 Workspace。
+- **M5**：仅负责 GAS/GAR 集成验收，不作为 v0.1–v0.4 的交付前置。
+- **v0.5（M7，规划中）**：Browser 与 Desktop 的语义操作能力（第 10 节），不依赖 M5，尚未实施。
 
 每个里程碑必须有真实端到端样例：创建临时 Machine/Workspace，读写文件，运行确定性的任务、读取结果、停止/重启验证工作区，清理资源。针对取消/超时、断线、权限隔离和状态恢复补必要的集成测试。Linux 测试应在 Linux 实际运行，Mac Docker 的 Linux VM 不能代替原生 Linux 服务验收。
 

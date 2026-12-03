@@ -4,23 +4,28 @@ Independent, programmable compute environments for agents and automation.
 GAM owns physical resources and operation facts; it does not depend on GAR,
 GAS, Gaoge, or any model provider.
 
-See [the implementation plan](docs/PLAN.md).
+See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/API.md).
+
+## Version and current outlets
+
+| Outlet | Path / Artifact | Current version / status |
+|---|---|---|
+| Go CLI & Machine Server | `cmd/gam`, `machine/`, `client/` | `gam version` reports `0.4.0` on untagged `main` (tagged pre-releases: `v0.1.0-rc.1`–`v0.3.0-rc.3`). M6 native Windows preparation is recorded in [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md); `main` also includes the `api/v1` schema decoupling, Windows WSLC backend, and `web/` browser runtime below. |
+| Protocol & JSON Schema | `api/v1/`, [api/v1/schema.json](api/v1/schema.json) | `v1` wire protocol (stdlib-only Go package; compiles for `GOOS=wasip1/wasm` and `GOOS=js/wasm`, exports `v1.SchemaJSON()`). |
+| Container Backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine (`backend: "docker"`) and Windows 11 WSL Containers (`backend: "wslc"`, zero Docker Desktop dependency; verified on `wslc 3.0.5.0`). |
+| Computer Capabilities | `internal/server/computer.go`, [docs/COMPUTER.md](docs/COMPUTER.md) | Ephemeral Browser (fresh local Chromium profile) and Linux Desktop Guest (private Xvfb + Tk editor) sessions, plus private-node mTLS. |
+| In-Browser Local Machine | `web/` (`@gaoge/agent-machine-browser`) | `0.1.0` (`private: true`, independently versioned TypeScript package; 3-tier `browser-wasi` / `browser-posix` / `browser-linux` runtime over OPFS + Web Locks). |
+| Semantic Computer (M7 / v0.5) | Planned (`GAM-22`–`GAM-29`) | Planned in [docs/PLAN.md](docs/PLAN.md#10-m7-语义计算能力v05-规划); not yet implemented. |
 
 ## Platforms
 
-macOS and Linux hosts are supported. Native Windows 10/11 hosts (amd64; Windows
-11 amd64 is the native-verified environment, while Windows 10 and arm64 remain
-follow-up validation) are supported in M6: local processes run in Job
-Objects, local terminals use ConPTY, private state directories and token files
-are checked with ACLs, and durable Operations run in a detached worker.
-`gam serve`, Docker Desktop (Linux engine) Machines, the desktop guest and
-Chrome/Edge browsers run natively; see the Windows quick start below and
-[the plan](docs/PLAN.md#9-m6-windows-原生支持v04-已收口范围). The v0.4.0 release
-notes and local artifact checklist are in [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md).
-The full v0.1–v0.3
-acceptance with Windows as the Server is GAM-20; see the
-[Windows acceptance record](docs/WINDOWS_ACCEPTANCE_RECORD.md) for verified
-coverage and follow-up checks.
+- **macOS and Linux hosts** are supported natively (Local Machine, Docker Engine containers, Machine Server, Browser, Linux Desktop Guest, and mTLS remote nodes).
+- **Windows 10/11 hosts** (`amd64` verified natively on Windows 11; Windows 10 and `arm64` remain follow-up validation) are supported in M6:
+  - Local processes run in Job Objects, local terminals use ConPTY, private state/token/TLS key files are enforced with Windows ACLs, and durable Operations run in detached workers.
+  - Linux OCI containers run natively through either **Docker Desktop (Linux engine)** or **Windows WSL Containers (`wslc >= 2.9.3`, zero Docker Desktop)**; see [Container Machine](#container-machine) and [Windows quick start](#windows-quick-start-powershell).
+  - **WSL2 (`wsl.exe`) policy:** GAM runs natively as a Linux binary inside WSL2 distributions (verified on WSL2 Rocky Linux) and can be consumed from Windows over the existing Remote Machine mTLS protocol; GAM intentionally does not add a Windows-to-WSL-distro driver backend (see [docs/WSL_WSLC_EVALUATION.md](docs/WSL_WSLC_EVALUATION.md)).
+  - See [docs/PLAN.md](docs/PLAN.md#9-m6-windows-原生支持v04-已收口范围), [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md), and [docs/WINDOWS_ACCEPTANCE_RECORD.md](docs/WINDOWS_ACCEPTANCE_RECORD.md).
+- **Modern browsers (In-Browser Local Machine)** are supported via the standalone TypeScript package in [`web/`](web/README.md) (verified in Microsoft Edge on Windows 11; Firefox/Safari matrix and full Linux kernel benchmarks remain follow-up).
 
 ## Development
 
@@ -49,6 +54,24 @@ coverage; `build` verifies all six OS/architecture targets. Reports and local
 tools live in `.cache/quality/`. See [the quality guide](docs/QUALITY.md) for
 coverage comparisons, CI requirements, and capability acceptance.
 
+For the standalone browser runtime package in `web/` (Node.js + npm):
+
+```sh
+cd web
+npm ci
+npm test
+```
+
+## Protocol and JSON Schema (`api/v1`)
+
+The versioned v1 wire contracts live in [`api/v1`](api/v1/types.go) and depend
+only on the Go standard library (`embed`, `time`). The package compiles cleanly
+for `GOOS=wasip1 GOARCH=wasm` and `GOOS=js GOARCH=wasm`, and embeds the
+canonical JSON Schema at [api/v1/schema.json](api/v1/schema.json) (returned by
+`v1.SchemaJSON()`). `machine/` retains Go type aliases for compatibility while
+`web/` validates its TypeScript wire contracts against the same schema. See
+[docs/API.md](docs/API.md).
+
 ## Local Machine
 
 Local execution has the privileges of the calling OS user. Its workspace
@@ -62,6 +85,13 @@ go run ./cmd/gam tty --workspace /tmp/gam-demo -- /bin/sh
 ```
 
 ## Container Machine
+
+GAM supports two Linux OCI container backends behind the shared `machine.ContainerBackend` contract:
+
+- **Docker Engine (`--runtime docker`, default; `backend: "docker"`)** on macOS, Linux, and Windows Docker Desktop (Linux engine).
+- **Windows WSL Containers (`--runtime wslc`; `backend: "wslc"`)** on Windows 11 with WSL `2.9.3+` / `3.x` (`wslc.exe`, verified on `3.0.5.0`), running per-user isolated Hyper-V session VMs with **zero Docker Desktop dependency**, zero CGO, and zero third-party SDK dependencies.
+
+### Docker Engine (`--runtime docker`)
 
 Docker 29 was verified locally. The Engine SDK reads the Docker environment;
 on Docker Desktop, select the current context's daemon explicitly:
@@ -83,31 +113,72 @@ printf hello | /tmp/gam container write --id "$id" result
 /tmp/gam container workspace-rm --workspace "$ws"
 ```
 
+### Windows WSL Containers (`--runtime wslc`)
+
+On Windows 11 with `wslc.exe` (`>= 2.9.3`), build a Linux `gam` binary into a
+GAM guest image via `wslc build`, then pass `--runtime wslc` to `gam container`
+(and optionally `--wslc-session <name>` and `--wslc-workspace-vhd-bytes <bytes>`
+to allocate OS-enforced `.vhdx` hard disk-quota workspaces via WSLC's `vhd`
+volume driver instead of the default `guest` driver):
+
+```powershell
+# Build a GAM guest image directly in WSLC (no Docker Desktop required):
+$ctx = Join-Path $env:TEMP 'gam-wslc-guest-ctx'
+New-Item -ItemType Directory -Force $ctx | Out-Null
+$env:CGO_ENABLED = '0'; $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
+go build -trimpath -o (Join-Path $ctx 'gam') ./cmd/gam
+Remove-Item Env:CGO_ENABLED, Env:GOOS, Env:GOARCH
+wslc build -f Dockerfile.guest --build-arg BASE=alpine:3.20 -t gaoge-agent-machine:wslc-dev $ctx
+Remove-Item -Recurse -Force $ctx
+
+# Create a 64 MiB VHD hard-quota workspace and run a WSLC Machine:
+$ws = (& "$bin\gam.exe" container workspace-create --runtime wslc --wslc-workspace-vhd-bytes 67108864).Trim()
+$info = & "$bin\gam.exe" container create --runtime wslc --image gaoge-agent-machine:wslc-dev --workspace $ws | ConvertFrom-Json
+& "$bin\gam.exe" container start --runtime wslc --id $info.id
+'hello' | & "$bin\gam.exe" container write --runtime wslc --id $info.id result
+& "$bin\gam.exe" container op-submit --runtime wslc --id $info.id --operation-id job1 -- /bin/sh -c 'cat result'
+& "$bin\gam.exe" container op-query --runtime wslc --id $info.id --operation-id job1
+& "$bin\gam.exe" container stop --runtime wslc --id $info.id
+& "$bin\gam.exe" container rm --runtime wslc --id $info.id
+& "$bin\gam.exe" container workspace-rm --runtime wslc --workspace $ws
+```
+
+### Container policy and backend boundaries
+
 The guest image reuses the local file and operation CLI. Generic Linux images
-supporting sh/sleep can run direct commands; guest file and durable operation
-APIs require GAM in the image. Images declaring Docker volumes are rejected.
-Machines default to 1 CPU, 512 MiB RAM (no swap), 128 PIDs, network `none`,
-and 64 MiB each for `/tmp` and `/dev/shm`. Override on `container create` with
-`--nano-cpus`, `--memory`, `--pids`, `--network`, `--tmpfs`, and `--shm`
-(byte-based size flags). Explicit `bridge` enables ordinary Docker networking,
-not an egress allowlist. Containers run as UID 0 with capabilities dropped,
-no-new-privileges, and no privileged mode or host bind mounts. This is a
-trusted single-operator boundary; the rootfs and workspace have no enforced
-disk quota. The Engine is a trusted control plane.
+supporting `sh`/`sleep` can run direct commands; guest file, durable operation,
+and interactive PTY APIs require GAM in the image. Images declaring Docker
+`VOLUME`s are rejected on both backends. Machines default to 1 CPU, 512 MiB RAM,
+128 PIDs, network `none`, and 64 MiB each for `/tmp` and `/dev/shm`. Override on
+`container create` with `--nano-cpus`, `--memory`, `--pids`, `--network`,
+`--tmpfs`, and `--shm` (byte-based size flags). Explicit `bridge` enables
+ordinary container networking, not an egress allowlist. Containers run as UID 0
+with capabilities dropped (`ALL`) and no privileged mode or host bind mounts.
+This is a trusted single-operator boundary; the container engine is a trusted
+control plane.
+
+Backend-specific resource and kernel differences:
+
+- **Docker Engine:** enforces `no-new-privileges`, cgroup `pids.max`, and no swap (`MemorySwap = Memory`); rootfs and named workspaces have no enforced disk quota.
+- **Windows WSLC (`wslc 3.0.5.0` / WSL2 kernel `6.18.58.1-1`):**
+  - Supports OS-enforced workspace hard disk quotas via `--wslc-workspace-vhd-bytes` (`vhd` volume driver).
+  - WSL2 kernel leaves `memory.swap.max=max` (swap is not capped by cgroup).
+  - WSLC CLI has no `--pids-limit`; `PidsLimit` is enforced via per-UID `--ulimit nproc=N:N`.
+  - WSLC CLI has no `--security-opt no-new-privileges` or `--init`; GAM sets `GAM_GUEST_NO_NEW_PRIVS=1` so guest workers atomically apply Linux `PR_SET_NO_NEW_PRIVS` across all OS threads before spawning workloads (covering durable operations, PTY terminals, desktops, and all `gam serve` endpoints). Direct `WSLC.Run` (`gam container run --runtime wslc`) bypasses `gam-guest` and therefore runs with `NoNewPrivs=0`. See [docs/WSL_WSLC_EVALUATION.md](docs/WSL_WSLC_EVALUATION.md).
 
 ## Durable operations
 
 For long-running work use `operation` on a trusted local machine or
-`container op-*` on a GAM guest. These use the same detached worker and
-persisted operation records. A stable operation ID deduplicates an identical
-request within its machine generation; a conflicting request or generation
-is rejected. Query and output can be called from a new SDK/CLI process.
-`cancel` requests termination of the active process group and records the
-observed result. An interrupted worker without a terminal receipt is `unknown`
-and is never automatically replayed. A terminal receipt survives a container
-stop/start; restart of an interrupted execution does not restart the command.
-Guest state resides in the machine's private writable rootfs and is removed
-with the machine. Keep the machine running to access its operation API.
+`container op-*` on a GAM guest (Docker or WSLC). These use the same detached
+worker and persisted operation records. A stable operation ID deduplicates an
+identical request within its machine generation; a conflicting request or
+generation is rejected. Query and output can be called from a new SDK/CLI
+process. `cancel` requests termination of the active process group and records
+the observed result. An interrupted worker without a terminal receipt is
+`unknown` and is never automatically replayed. A terminal receipt survives a
+container stop/start; restart of an interrupted execution does not restart the
+command. Guest state resides in the machine's private writable rootfs and is
+removed with the machine. Keep the machine running to access its operation API.
 Local state must be a private directory outside the workspace. Workloads and
 their state directories share the executor identity; receipts are not an
 adversarial tamper-proof audit log. Each output stream retains at most 8 MiB;
@@ -119,7 +190,7 @@ offset, and a completeness flag. State retention is managed by the operator.
 gam operation submit --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1 -- /bin/sh -c 'printf hello'
 gam operation query --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1
 gam operation output --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1
-# Container: use an existing running GAM guest.
+# Container (add --runtime wslc on Windows WSLC): use an existing running GAM guest.
 gam container op-submit --id "$id" --operation-id job1 -- /bin/sh -c 'printf hello'
 gam container op-query --id "$id" --operation-id job1
 gam container op-output --id "$id" --operation-id job1 --offset 0
@@ -127,10 +198,10 @@ gam container op-cancel --id "$id" --operation-id job1
 ```
 
 Direct `run` is a separate synchronous transport API. A timed-out or disconnected
-Docker exec yields its identity and an unknown outcome, not a cancellation
+container exec yields its identity and an unknown outcome, not a cancellation
 receipt; use a durable operation where query/cancel/reconnect is required.
 
-## Machine Server (v0.2)
+## Machine Server (v1 API)
 
 The same Core is available through an authenticated loopback-only HTTP service.
 Create a private operator token and explicitly bind a trusted local workspace:
@@ -145,14 +216,17 @@ mkdir -p "$HOME/.config/gam" "$HOME/gam-workspace"
   --state-dir "$HOME/.local/state/gam/operations"
 ```
 
-To enable Docker, rebuild the GAM guest and add `--docker-scope personal --image
-gaoge-agent-machine:dev` to the service command (with the desired Docker context
-endpoint in DOCKER_HOST). Use a stable scope when restarting the service.
-Only allowlisted images and resources belonging to that scope are exposed.
-The Go Client is in `client/`; the protocol is described in
-[docs/API.md](docs/API.md). Durable operations survive a service restart;
-interactive PTY connections close on disconnect. Use the current guest image for
-container PTY. A systemd user-unit example is in `deploy/gam.service`.
+To enable container Machines, rebuild the GAM guest and add `--docker-scope personal --image gaoge-agent-machine:dev` to the service command:
+
+- **Docker Engine (default):** `--container-runtime docker` (optional) with the desired Docker endpoint in `DOCKER_HOST` or `--docker-host`.
+- **Windows WSLC:** `--container-runtime wslc --docker-scope personal --image gaoge-agent-machine:wslc-dev` (optionally `--wslc-session <name>` and `--wslc-workspace-vhd-bytes 67108864`).
+
+Use a stable scope when restarting the service. Only allowlisted images and
+resources belonging to that scope are exposed. The Go Client is in `client/`;
+the protocol is described in [docs/API.md](docs/API.md). Durable operations
+survive a service restart; interactive PTY connections close on disconnect. Use
+the current guest image for container PTY and WSLC `NoNewPrivs` hardening. A
+systemd user-unit example is in `deploy/gam.service`.
 
 ```sh
 ./scripts/verify-v02.sh       # real service and Docker integration
@@ -162,9 +236,40 @@ container PTY. A systemd user-unit example is in `deploy/gam.service`.
 The service is single-operator and defaults to loopback-only HTTP. Explicit
 private-node access can use mutual TLS with the existing bearer token.
 
-GAM v0.4.0 closes M6 Windows host support. The Windows desktop isolation
-evaluation (Sandbox / Hyper-V / UIA) is documented separately; this release
-does not add Windows application automation.
+## In-Browser Machine (`web/`)
+
+GAM also ships a standalone **In-Browser Local Machine** TypeScript runtime in
+[`web/`](web/README.md) (`@gaoge/agent-machine-browser`, `0.1.0`, `private: true`)
+for browser-hosted agent workloads. It is intentionally separate from the Go
+six-target binary matrix (not Go `js/wasm`, no reverse tunnel to `gam serve`,
+and no browser CORS exposure on the HTTP server).
+
+All three browser tiers share an OPFS Workspace (path containment, 64 MiB file
+limit, cross-tier `navigator.locks` exclusive write lock), an OPFS Operation
+Store (`worker_token`, 8 MiB per-stream truncation, Web Locks liveness, and
+strict `unknown` without auto-replay after tab reload), and a SHA-256
+`BundleCache`:
+
+| Tier | Backend ID | COI / SAB required | Execution & terminal |
+|---|---|---|---|
+| Tier 1 | `browser-wasi` | No | Dedicated Worker + `worker.terminate()` hard cancel; WASI Preview 1 synchronous VFS over OPFS `SyncAccessHandle`, built-in QuickJS-WASM, opt-in Pyodide |
+| Tier 2 | `browser-posix` | Yes (`crossOriginIsolated`) | Pluggable `PosixRuntimeAdapter` (`BuiltInPosixAdapter` POSIX shell + WASI/QuickJS pipelines, `WasmerPosixAdapter`, zero-commercial-dependency `WebContainerPosixAdapter`) + `BrowserPosixTerminal` |
+| Tier 3 | `browser-linux` | Yes (`crossOriginIsolated`) | OPFS SHA-256 `LinuxImageCache`, pluggable `LinuxVmEngine` (`V86LinuxEngine` with Virtio-9P sync, `Container2WasmEngine`) + `BrowserLinuxTerminal` (`@xterm/xterm`) |
+
+```sh
+cd web
+npm ci
+npm run typecheck
+npm run build
+npm run test:unit
+npm run test:e2e
+```
+
+See [web/README.md](web/README.md), [docs/BROWSER_WASM_EVALUATION.md](docs/BROWSER_WASM_EVALUATION.md),
+and [docs/PLAN.md](docs/PLAN.md#11-browser-machinein-browser-local-wasm2026-12-02-基线).
+Current real-browser E2E coverage is verified on Windows 11 Microsoft Edge;
+Firefox/Safari validation and real Linux `bzImage`/`initrd` benchmarks remain
+follow-up work.
 
 ## Windows quick start (PowerShell)
 
@@ -197,35 +302,48 @@ Ctrl+C or closing the console window shuts the service down gracefully.
 Local commands run natively, so use Windows programs (for example
 `cmd /d /c ...`) rather than `/bin/sh`.
 
-Docker uses Docker Desktop with the Linux engine. The Engine SDK defaults to
-`npipe:////./pipe/docker_engine`; select another endpoint with `DOCKER_HOST`
-or `--docker-host` (for example the `desktop-linux` context,
-`npipe:////./pipe/dockerDesktopLinuxEngine`). The build scripts compile a
-Linux `gam` for the Docker server architecture and build the image:
+Container Machines on Windows support two runtimes:
 
-```powershell
-$env:GAM_GUEST_BASE = 'node:24-bookworm-slim'   # trusted, preloaded base
-.\scripts\build-guest.ps1 -Tag gaoge-agent-machine:dev
-.\scripts\build-desktop.ps1 -Tag gaoge-agent-machine:desktop-dev
-# Add to the serve command, for example:
-#   --docker-scope personal --image gaoge-agent-machine:dev --image gaoge-agent-machine:desktop-dev
-#   --browser-executable "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-```
+1. **Docker Desktop (Linux engine, default):** the Engine SDK defaults to
+   `npipe:////./pipe/docker_engine`; select another endpoint with `DOCKER_HOST`
+   or `--docker-host` (for example `npipe:////./pipe/dockerDesktopLinuxEngine`).
+   The build scripts compile a Linux `gam` for the Docker server architecture
+   and build the guest/desktop images:
+
+   ```powershell
+   $env:GAM_GUEST_BASE = 'node:24-bookworm-slim'   # trusted, preloaded base
+   .\scripts\build-guest.ps1 -Tag gaoge-agent-machine:dev
+   .\scripts\build-desktop.ps1 -Tag gaoge-agent-machine:desktop-dev
+   # Add to the serve command, for example:
+   #   --docker-scope personal --image gaoge-agent-machine:dev --image gaoge-agent-machine:desktop-dev
+   #   --browser-executable "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+   ```
+
+2. **Windows WSL Containers (`wslc >= 2.9.3`, no Docker Desktop required):**
+   build a guest image with `wslc build` (see [Windows WSL Containers](#windows-wsl-containers---runtime-wslc))
+   and add the following flags to `gam serve`:
+
+   ```powershell
+   #   --container-runtime wslc --docker-scope personal --image gaoge-agent-machine:wslc-dev `
+   #   --wslc-workspace-vhd-bytes 67108864
+   ```
 
 `deploy/install-gam-task.ps1` registers the serve command as a Scheduled Task
 of the current user that starts at logon (no administrator rights, no Windows
 service); run it with `-WhatIf` first to see the command. The task runs only
 while you are logged on, in its own console window.
 
-Integration tests read the same environment variables as on Unix:
+Integration tests read the same environment variables as on Unix, plus
+`GAM_WSLC_GUEST_IMAGE` for real WSLC tests:
 
 ```powershell
 $env:GAM_SERVER_BINARY = "$bin\gam.exe"
 $env:GAM_DOCKER_IMAGE = 'node:24-bookworm-slim'
 $env:GAM_DOCKER_GUEST_IMAGE = 'gaoge-agent-machine:dev'
 $env:GAM_DOCKER_DESKTOP_IMAGE = 'gaoge-agent-machine:desktop-dev'
+$env:GAM_WSLC_GUEST_IMAGE = 'gaoge-agent-machine:wslc-dev'
 $env:GAM_BROWSER_EXECUTABLE = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-go test -count=1 ./machine ./integration
+go test -race -count=1 ./machine ./integration
 ```
 
 The native Windows acceptance scripts require PowerShell 7.4 or newer (the
@@ -244,13 +362,16 @@ it requires a real browser and desktop guest. Optional follow-up
 [physical two-device acceptance](docs/REMOTE_ACCEPTANCE.md) with Windows as
 the Server is recorded separately from these local checks.
 
-## Computer capabilities (v0.3)
+## Computer capabilities (M4 / v0.3)
 
 The initial Browser API supports a fresh local Chromium profile, navigation,
 page text, form actions and screenshots. The dedicated Linux desktop guest
 provides a private X display, initial graphical editor, PNG screenshots,
 input and explicit control transfer. See [docs/COMPUTER.md](docs/COMPUTER.md)
 for the resource session API, capability limits and trusted-node TLS setup.
+Windows desktop application automation (UIA) is evaluated separately in
+[docs/WINDOWS_DESKTOP_EVALUATION.md](docs/WINDOWS_DESKTOP_EVALUATION.md) and
+is not implemented.
 
 ```sh
 ./scripts/build-desktop.sh gaoge-agent-machine:desktop-dev

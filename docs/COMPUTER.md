@@ -33,8 +33,12 @@ Routes, relative to /v1:
 ## Desktop
 
 Desktop support requires a dedicated GAM Linux guest with a private X display.
-Build the image using scripts/build-desktop.sh and configure it in the
-Machine Server's image allowlist. The Machine's desktop capability is
+Build the image using `scripts/build-desktop.sh` (Unix) or
+`scripts/build-desktop.ps1` (Windows Docker Desktop) and configure it in the
+Machine Server's image allowlist. Desktop sessions are wired through the shared
+container backend (`docker` verified on macOS, Linux, and Windows Docker
+Desktop; `wslc` shares the same `StartDesktop` guest transport wiring, pending
+dedicated WSLC desktop-image validation). The Machine's desktop capability is
 advertised through its v1 resource description. Screenshots are bounded PNG
 snapshots; input is restricted to bounded pointer click, text and ordinary
 key operations. The private display is not the host user's desktop and no
