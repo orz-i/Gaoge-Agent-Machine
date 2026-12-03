@@ -13,7 +13,9 @@ import (
 )
 
 type containerOperationOptions struct {
+	runtime   string
 	host      string
+	wslc      machine.WSLCOptions
 	machineID string
 	id        string
 	dir       string
@@ -28,7 +30,9 @@ func parseContainerOperationOptions(action string, args []string, stderr io.Writ
 	var opts containerOperationOptions
 	flags := flag.NewFlagSet("container "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.StringVar(&opts.runtime, "runtime", "docker", "container runtime: docker (default) or wslc")
 	flags.StringVar(&opts.host, "docker-host", "", "Docker Engine address")
+	flags.StringVar(&opts.wslc.Session, "wslc-session", "", "optional WSLC session name (--runtime wslc)")
 	flags.StringVar(&opts.machineID, "id", "", "GAM machine ID")
 	flags.StringVar(&opts.id, "operation-id", "", "stable operation ID")
 	flags.StringVar(&opts.dir, "dir", ".", "relative working directory")
@@ -58,7 +62,7 @@ func runContainerOperation(ctx context.Context, args []string, stdin io.Reader, 
 	if err != nil {
 		return err
 	}
-	return withDockerClient(ctx, opts.host, opts.timeout, func(ctx context.Context, d *machine.Docker) error {
+	return withContainerClient(ctx, opts.runtime, opts.host, opts.wslc, opts.timeout, func(ctx context.Context, d machine.ContainerBackend) error {
 		switch action {
 		case "op-submit":
 			req, err := operationRequest(flags, opts.dir, opts.withInput, false, stdin)

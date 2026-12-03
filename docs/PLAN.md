@@ -245,3 +245,21 @@ GAM-22～24 与 GAM-25～27 两条线可并行，也可与 M6 并行开发，但
 - Firefox 与 Safari（macOS/iOS）真实浏览器矩阵验证（当前仅在 Windows 11 Microsoft Edge 上完成真实 E2E）；
 - 真实 Linux `bzImage/initrd`（Alpine/Buildroot）在 `V86LinuxEngine` 下的冷启动耗时、CPU 倍率与 OOM 压测基线；
 - 如生产环境需启用 WebContainers 或 CheerpX 商业运行时，需在接入对应商业 SDK 前单独完成商业许可与自托管合规复核。
+
+## 12. Windows WSLC 容器后端（2026-12-03 基线）
+
+评估依据与本机探针实测见 [docs/WSL_WSLC_EVALUATION.md](WSL_WSLC_EVALUATION.md)。定位为 Windows 11 上**零 Docker Desktop 依赖、零 CGO、零新增第三方库**的一等 Linux OCI 容器后端（`backend = "wslc"`）；WSL（`wsl.exe` 发行版）维持既有的“WSL2 内原生运行 Linux 版 `gam` / `gam serve`”方案，不新增跨 OS 发行版驱动后端。
+
+### 12.1 三阶段交付与验收结果
+
+| 阶段 | 交付内容 | 验证结果（2026-12-03） |
+|---|---|---|
+| 阶段 1：策略与 Guest 传输解耦 | 抽象 `machine.ContainerBackend`、共享 Guest 文件/Operation 助手与 `containerTerminalTransport`；在 Linux Guest Worker（`RunGuestTerminal`、`runOperationWorker`）补齐 `GAM_GUEST_NO_NEW_PRIVS=1` -> `prctl(PR_SET_NO_NEW_PRIVS)` | 全包 `go test ./...`、6 平台 `go vet`、`quality lint` 0 issues、`quality dup` 0 生产克隆 |
+| 阶段 2：WSLC 控制面与 Workspace | `machine/wslc.go` / `wslc_windows.go` / `wslc_other.go`：版本门禁（`>= 2.9.3`）、`guest` 与硬磁盘配额 `vhd`（`-o SizeBytes=...`）Workspace 卷、镜像 `Volumes` 拦截与内容 ID 锁定、`--network none`/`--cap-drop ALL`/`--ulimit nproc`、`stdout/stderr` 严格分离与本地化错误映射 | 完整 Mock CLI 单测全绿，非 Windows 返回 `ErrUnsupportedPlatform` |
+| 阶段 3：CLI/Server 接线与真机验收 | `cmd/gam` 新增 `container --runtime wslc` 与 `serve --container-runtime wslc` / `--wslc-session` / `--wslc-workspace-vhd-bytes`；`internal/server` 切换消费 `machine.ContainerBackend`；新增 Windows opt-in 集成测试 `machine/wslc_integration_test.go` 与 `integration/wslc_server_test.go` | 本机 Windows 11 + `wslc 3.0.5.0`（零 Docker Desktop）实测 `wslc build` 构建 `gam-guest` 镜像，通过 64 MiB VHD Workspace、8-bit 二进制文件 API、`NoNewPrivs=1` / `CapEff=0` / `Seccomp=2` / `ulimit=128` / `ROUTES=0`、持久 Operation 去重/冲突/进程树取消、交互式 PTY（`31 91`）、`gam serve` 服务重启恢复及 `gam.exe container --runtime wslc` 全套验收，清理零残留 |
+
+### 12.2 诚实标注的内核与能力边界
+
+- WSL2 内核（实测 `6.18.58.1-1`）下容器内 `memory.swap.max=max`，不强制限制 swap；
+- WSLC CLI 无 `--pids-limit`，`PidsLimit` 通过 `--ulimit nproc=N:N`（按 UID 的 `RLIMIT_NPROC`）实施而非 cgroup `pids.max`；
+- WSLC 无 `--security-opt no-new-privileges` 与 `--init`，由 `GAM_GUEST_NO_NEW_PRIVS=1` 在 Guest Worker 进程级施加 `PR_SET_NO_NEW_PRIVS`。

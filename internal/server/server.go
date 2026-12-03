@@ -42,8 +42,10 @@ type Config struct {
 	Workspace         string
 	StateDir          string
 	WorkerPath        string
+	ContainerRuntime  string // "", "docker" (default), or "wslc" (Windows WSL Containers)
 	DockerScope       string // explicit operator-configured, persistent resource scope
 	DockerHost        string
+	WSLCOptions       machine.WSLCOptions
 	AllowedImages     []string
 	AllowBridge       bool
 	BrowserExecutable string
@@ -54,7 +56,7 @@ type Server struct {
 	token             [32]byte
 	local             *machine.Local
 	ops               *machine.Operations
-	docker            *machine.Docker
+	docker            machine.ContainerBackend
 	images            map[string]bool
 	allowBridge       bool
 	ctx               context.Context
@@ -100,6 +102,9 @@ func validateConfig(cfg Config) error {
 	if cfg.DockerScope != "" && len(cfg.AllowedImages) == 0 {
 		return errors.New("docker requires an explicit image allowlist")
 	}
+	if err := validateContainerRuntimeConfig(cfg); err != nil {
+		return err
+	}
 	if cfg.BrowserExecutable != "" && (cfg.Workspace == "" || len(cfg.BrowserOrigins) == 0) {
 		return errors.New("browser requires a configured local workspace and explicit navigation origins")
 	}
@@ -107,6 +112,26 @@ func validateConfig(cfg Config) error {
 		return errors.New("browser origins require browser executable")
 	}
 	return nil
+}
+
+func validateContainerRuntimeConfig(cfg Config) error {
+	switch cfg.ContainerRuntime {
+	case "", "docker":
+		if cfg.WSLCOptions.Executable != "" || cfg.WSLCOptions.Session != "" || cfg.WSLCOptions.WorkspaceVHDBytes != 0 {
+			return errors.New("WSLC options require ContainerRuntime=wslc")
+		}
+		return nil
+	case "wslc":
+		if cfg.DockerScope == "" {
+			return errors.New("ContainerRuntime=wslc requires an explicit DockerScope")
+		}
+		if cfg.DockerHost != "" {
+			return errors.New("DockerHost cannot be used with ContainerRuntime=wslc")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported container runtime %q (expected docker or wslc)", cfg.ContainerRuntime)
+	}
 }
 
 func (s *Server) configurePolicies(cfg Config) error {
@@ -143,7 +168,11 @@ func (s *Server) openBackends(cfg Config) error {
 	}
 	if cfg.DockerScope != "" {
 		var err error
-		s.docker, err = machine.OpenScopedDocker(cfg.DockerHost, cfg.DockerScope)
+		if cfg.ContainerRuntime == "wslc" {
+			s.docker, err = machine.OpenScopedWSLC(cfg.WSLCOptions, cfg.DockerScope)
+		} else {
+			s.docker, err = machine.OpenScopedDocker(cfg.DockerHost, cfg.DockerScope)
+		}
 		if err != nil {
 			return err
 		}
@@ -302,7 +331,11 @@ func (s *Server) localInfo() v1.Machine {
 }
 
 func containerInfo(i machine.ContainerInfo) v1.Machine {
-	return v1.Machine{ID: i.ID, Backend: "container", Workspace: i.Workspace, State: i.State, Image: i.Image, Terminal: i.Guest, Desktop: i.Desktop}
+	backend := i.Backend
+	if backend == "" {
+		backend = "container"
+	}
+	return v1.Machine{ID: i.ID, Backend: backend, Workspace: i.Workspace, State: i.State, Image: i.Image, Terminal: i.Guest, Desktop: i.Desktop}
 }
 
 func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {
@@ -388,7 +421,7 @@ func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, action string
 	if !ok {
 		return
 	}
-	if m.Backend != "container" {
+	if m.Backend == "local" {
 		respondError(w, errDenied, nil)
 		return
 	}

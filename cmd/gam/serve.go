@@ -93,11 +93,14 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	flags.StringVar(&opts.tokenFile, "token-file", "", "private file containing operator bearer token")
 	flags.StringVar(&opts.config.Workspace, "workspace", "", "explicitly trusted local workspace")
 	flags.StringVar(&opts.config.StateDir, "state-dir", "", "private local operation state outside workspace")
-	flags.StringVar(&opts.config.DockerScope, "docker-scope", "", "enable Docker with an explicit persistent resource scope")
+	flags.StringVar(&opts.config.ContainerRuntime, "container-runtime", "docker", "container backend: docker (default) or wslc (Windows WSL Containers)")
+	flags.StringVar(&opts.config.DockerScope, "docker-scope", "", "enable container backend with an explicit persistent resource scope")
 	flags.StringVar(&opts.config.DockerHost, "docker-host", "", "operator-selected Docker Engine address")
-	flags.BoolVar(&opts.config.AllowBridge, "allow-bridge", false, "allow explicit Docker bridge networking")
+	flags.StringVar(&opts.config.WSLCOptions.Session, "wslc-session", "", "optional WSLC session name (--container-runtime=wslc)")
+	flags.Int64Var(&opts.config.WSLCOptions.WorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, "optional hard disk quota in bytes for WSLC VHD workspaces (0: guest driver)")
+	flags.BoolVar(&opts.config.AllowBridge, "allow-bridge", false, "allow explicit container bridge networking")
 	var images, browserOrigins imageFlags
-	flags.Var(&images, "image", "allowed preloaded Docker image (repeatable)")
+	flags.Var(&images, "image", "allowed preloaded container image (repeatable)")
 	flags.StringVar(&opts.config.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.Var(&browserOrigins, "browser-origin", "allowed explicitly requested HTTP(S) navigation origin (repeatable)")
 	if err := flags.Parse(args); err != nil {
@@ -109,8 +112,12 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	if opts.config.Workspace == "" && opts.config.StateDir != "" {
 		return opts, errors.New("--state-dir requires --workspace")
 	}
-	if opts.config.DockerScope == "" && (opts.config.DockerHost != "" || len(images) > 0 || opts.config.AllowBridge) {
+	hasWSLCFlags := opts.config.ContainerRuntime == "wslc" || opts.config.WSLCOptions.Session != "" || opts.config.WSLCOptions.WorkspaceVHDBytes != 0
+	if opts.config.DockerScope == "" && (opts.config.DockerHost != "" || len(images) > 0 || opts.config.AllowBridge || hasWSLCFlags) {
 		return opts, errors.New("docker flags require --docker-scope")
+	}
+	if opts.config.ContainerRuntime == "docker" && !hasWSLCFlags {
+		opts.config.ContainerRuntime = ""
 	}
 	opts.config.AllowedImages = images
 	opts.config.BrowserOrigins = browserOrigins

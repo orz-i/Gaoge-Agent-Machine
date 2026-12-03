@@ -126,7 +126,7 @@ func (s *Server) startComputer(c *computerSession, m v1.Machine, opts v1.Desktop
 		}
 		c.browser, err = machine.OpenBrowser(c.ctx, s.browserExecutable)
 	case "desktop":
-		if m.Backend != "container" || !m.Desktop {
+		if m.Backend == "local" || !m.Desktop {
 			return errDisabled
 		}
 		c.desktop, err = s.docker.StartDesktop(c.ctx, m.ID, machine.DesktopOptions{Width: opts.Width, Height: opts.Height})

@@ -1,7 +1,7 @@
 # WSL 与 WSLC（WSL Containers）支持评估
 
 **评估日期：** 2026-12-03
-**状态：** 评估与本机实测探针已完成；尚未启动代码实现，待确认是否纳入下一阶段开发范围。
+**状态：** 评估与 3 阶段实施均已完成，并在本机真实 `wslc 3.0.5.0` 上通过无 Docker Desktop 端到端验收（见 [docs/PLAN.md](PLAN.md#12-windows-wslc-容器后端2026-12-03-基线)）。
 **实测环境：** Windows 11 amd64（OS `10.0.26200.9974`）、WSL `3.0.5.0`、Linux 内核 `6.18.58.1-1-microsoft-standard-WSL2`、WSLg `1.0.79`、`wslc.exe` `3.0.5.0`（`C:\Program Files\WSL\wslc.exe`，别名 `container.exe`）、`wslcsession.exe`、`wslservice.exe`。
 **核对方式：** 基于当前仓库源码（`machine/docker.go`、`machine/docker_policy.go`、`machine/guest_terminal.go`、`docs/PLAN.md`）与本机真实 `wslc 3.0.5.0` 执行无副作用实测探针（实测后已清理全部临时容器、卷、网络、镜像及会话并确认零残留）。
 

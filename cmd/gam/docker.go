@@ -15,7 +15,9 @@ import (
 const dockerUsage = "usage: gam container {workspace-create,workspace-rm,create,info,start,stop,rm,run,ls,read,write,mkdir,rm-file,op-submit,op-query,op-cancel,op-output} [flags]"
 
 type containerOptions struct {
+	runtime   string
 	host      string
+	wslc      machine.WSLCOptions
 	id        string
 	config    machine.ContainerConfig
 	dir       string
@@ -41,36 +43,53 @@ func runContainer(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	if err := validateContainerArgs(action, len(opts.args)); err != nil {
 		return err
 	}
-	return withDockerClient(ctx, opts.host, opts.timeout, func(ctx context.Context, d *machine.Docker) error {
+	return withContainerClient(ctx, opts.runtime, opts.host, opts.wslc, opts.timeout, func(ctx context.Context, d machine.ContainerBackend) error {
 		return runContainerAction(ctx, d, action, opts, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
 	})
 }
 
-// withDockerClient owns the control-call timeout and client lifetime shared by
-// container commands and durable container-operation commands.
-func withDockerClient(ctx context.Context, host string, timeout time.Duration, run func(context.Context, *machine.Docker) error) (err error) {
+// withContainerClient owns the control-call timeout and backend lifetime shared
+// by container commands and durable container-operation commands.
+func withContainerClient(ctx context.Context, runtime, host string, wslcOpts machine.WSLCOptions, timeout time.Duration, run func(context.Context, machine.ContainerBackend) error) (err error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	d, err := machine.OpenDocker(host)
+	var backend machine.ContainerBackend
+	switch runtime {
+	case "", "docker":
+		if wslcOpts.Session != "" || wslcOpts.WorkspaceVHDBytes != 0 {
+			return errors.New("WSLC flags require --runtime wslc")
+		}
+		backend, err = machine.OpenDocker(host)
+	case "wslc":
+		if host != "" {
+			return errors.New("--docker-host cannot be used with --runtime wslc")
+		}
+		backend, err = machine.OpenWSLC(wslcOpts)
+	default:
+		return fmt.Errorf("unknown container runtime %q (expected docker or wslc)", runtime)
+	}
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if closeErr := d.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("close Docker client: %w", closeErr))
+		if closeErr := backend.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close container client: %w", closeErr))
 		}
 	}()
-	return run(ctx, d)
+	return run(ctx, backend)
 }
 
 func parseContainerOptions(action string, args []string, stderr io.Writer) (containerOptions, error) {
 	var opts containerOptions
 	flags := flag.NewFlagSet("container "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.StringVar(&opts.runtime, "runtime", "docker", "container runtime: docker (default) or wslc")
 	flags.StringVar(&opts.host, "docker-host", "", "Docker Engine address (defaults to Docker environment)")
+	flags.StringVar(&opts.wslc.Session, "wslc-session", "", "optional WSLC session name (--runtime wslc)")
+	flags.Int64Var(&opts.wslc.WorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, "optional hard disk quota in bytes for WSLC VHD workspace")
 	flags.StringVar(&opts.id, "id", "", "GAM machine ID")
 	flags.StringVar(&opts.config.Image, "image", "", "preloaded Linux image")
 	flags.StringVar(&opts.config.Workspace, "workspace", "", "GAM workspace volume name")
@@ -113,7 +132,7 @@ func validateContainerArgs(action string, count int) error {
 	return nil
 }
 
-func runContainerAction(ctx context.Context, d *machine.Docker, action string, opts containerOptions, streams machine.Streams) error {
+func runContainerAction(ctx context.Context, d machine.ContainerBackend, action string, opts containerOptions, streams machine.Streams) error {
 	switch action {
 	case "workspace-create":
 		name, err := d.CreateWorkspace(ctx)
@@ -149,7 +168,7 @@ func runContainerAction(ctx context.Context, d *machine.Docker, action string, o
 	}
 }
 
-func runContainerProcess(ctx context.Context, d *machine.Docker, opts containerOptions, streams machine.Streams) error {
+func runContainerProcess(ctx context.Context, d machine.ContainerBackend, opts containerOptions, streams machine.Streams) error {
 	if !opts.withInput {
 		streams.Stdin = nil
 	}
@@ -169,7 +188,7 @@ func runContainerProcess(ctx context.Context, d *machine.Docker, opts containerO
 	return exitStatus(*result.ExitCode)
 }
 
-func runContainerFile(ctx context.Context, d *machine.Docker, action, id, name string, stdin io.Reader, stdout io.Writer) error {
+func runContainerFile(ctx context.Context, d machine.ContainerBackend, action, id, name string, stdin io.Reader, stdout io.Writer) error {
 	switch action {
 	case "ls":
 		entries, err := d.List(ctx, id, name)
