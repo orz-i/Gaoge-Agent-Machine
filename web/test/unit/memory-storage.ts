@@ -135,7 +135,7 @@ class MemoryLockManager implements LockManagerLike {
     options: { mode?: 'exclusive' | 'shared'; ifAvailable?: boolean },
     callback: (lock: LockLike | null) => Promise<T> | T,
   ): Promise<T> {
-    if (this.held.has(name)) {
+    while (this.held.has(name)) {
       if (options.ifAvailable) {
         return await callback(null);
       }

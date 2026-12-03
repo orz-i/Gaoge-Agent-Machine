@@ -378,4 +378,75 @@ test.describe('GAM Browser Machine (Phase 0 + Tier 1 real-browser acceptance)', 
     expect(afterReload.output).toBe('spin-live\n');
     expect(afterReload.complete).toBe(true);
   });
+
+  test('6. handles concurrent capability probes, FIFO workspace op serialization, and safe close() handoff', async ({ page }) => {
+    const res = await page.evaluate(async () => {
+      // H-3: Concurrent probeCapabilities() must all succeed and leave no `.gam-probe` residue.
+      const probes = await Promise.all([
+        window.__GAM__.probeCapabilities(),
+        window.__GAM__.probeCapabilities(),
+        window.__GAM__.probeCapabilities(),
+        window.__GAM__.probeCapabilities(),
+      ]);
+      const opfsRoot = await navigator.storage.getDirectory();
+      const rootEntries: string[] = [];
+      for await (const [name] of (opfsRoot as unknown as { entries(): AsyncIterableIterator<[string, unknown]> }).entries()) {
+        rootEntries.push(name);
+      }
+
+      // H-5: Concurrent submitOperation on the same BrowserWasiMachine serializes via workspace IO lock (no lost update).
+      const mgr = new window.__GAM__.BrowserMachineManager();
+      const ws = await mgr.workspaces.createWorkspace();
+      const m = await mgr.createMachine({ backend: 'browser-wasi', workspace: ws.id });
+      await m.writeFile('counter.txt', '0');
+
+      const incScript = `
+        const cur = Number(fs.readFileSync('counter.txt').trim());
+        fs.writeFileSync('counter.txt', String(cur + 1));
+      `;
+      await Promise.all([
+        m.submitOperation('concurrent-inc-1', { command: { args: ['quickjs', '-e', incScript] } }),
+        m.submitOperation('concurrent-inc-2', { command: { args: ['quickjs', '-e', incScript] } }),
+      ]);
+
+      const waitDone = async (id: string) => {
+        for (;;) {
+          const r = await m.queryOperation(id);
+          if (r.state === 'succeeded' || r.state === 'failed' || r.state === 'cancelled') return r;
+          await new Promise((res) => setTimeout(res, 25));
+        }
+      };
+      const [r1, r2] = await Promise.all([waitDone('concurrent-inc-1'), waitDone('concurrent-inc-2')]);
+      const finalCounter = new TextDecoder().decode(await m.readFile('counter.txt')).trim();
+
+      // H-6: close() terminates spinning worker, records cancelled, waits for locks, and hands off cleanly.
+      await m.submitOperation('spin-before-close', {
+        command: { args: ['quickjs', '-e', 'while (true) {}'] },
+      });
+      await m.close();
+      const spinReceipt = await mgr.operations.query('spin-before-close');
+
+      const m2 = await mgr.createMachine({ backend: 'browser-wasi', workspace: ws.id });
+      const persistedAfterClose = new TextDecoder().decode(await m2.readFile('counter.txt')).trim();
+      await m2.close();
+
+      return {
+        allSyncOk: probes.every((p) => p.opfsSyncAccessHandle && p.tiers.tier1Wasi.available),
+        hasProbeResidue: rootEntries.includes('.gam-probe'),
+        r1State: r1.state,
+        r2State: r2.state,
+        finalCounter,
+        spinState: spinReceipt.state,
+        persistedAfterClose,
+      };
+    });
+
+    expect(res.allSyncOk).toBe(true);
+    expect(res.hasProbeResidue).toBe(false);
+    expect(res.r1State).toBe('succeeded');
+    expect(res.r2State).toBe('succeeded');
+    expect(res.finalCounter).toBe('2');
+    expect(res.spinState).toBe('cancelled');
+    expect(res.persistedAfterClose).toBe('2');
+  });
 });

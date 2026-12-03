@@ -12,6 +12,7 @@ import {
   createBrowserStorageProvider,
   isLockHeld,
   randomHex,
+  tryAcquireExclusiveLock,
   type StorageProvider,
 } from './opfs.js';
 import { operationLockName, OperationStore } from './operations.js';
@@ -34,7 +35,7 @@ import {
   type ProcessResult,
 } from './types.js';
 import type { WorkerExecuteMessage, WorkerOutgoingMessage, WorkerRunnerKind } from './wasi/worker-entry.js';
-import { WorkspaceHandle, WorkspaceManager } from './workspace.js';
+import { WorkspaceHandle, workspaceIoLockName, WorkspaceManager } from './workspace.js';
 
 export interface CreateBrowserMachineConfig {
   backend: MachineBackendKind;
@@ -138,6 +139,33 @@ export class BrowserWasiMachine {
     return { ...this.machineInfo };
   }
 
+  private async withWorkspaceIoGuard<T>(fn: () => Promise<T>): Promise<T> {
+    const lease = await tryAcquireExclusiveLock(
+      this.storage.locks,
+      workspaceIoLockName(this.machineInfo.workspace),
+    );
+    if (!lease) {
+      throw new GamError(
+        'conflict',
+        `workspace ${this.machineInfo.workspace} is currently busy with an active operation`,
+      );
+    }
+    try {
+      return await fn();
+    } finally {
+      await lease.release();
+    }
+  }
+
+  private async waitForLockRelease(name: string, timeoutMs = 5000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const held = await isLockHeld(this.storage.locks, name);
+      if (!held) return;
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
   // --- Workspace File API ---
 
   list(path = '.'): Promise<Entry[]> {
@@ -147,7 +175,7 @@ export class BrowserWasiMachine {
 
   mkdirAll(path: string): Promise<void> {
     this.ensureRunning();
-    return this.workspaceHandle.mkdirAll(path);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.mkdirAll(path));
   }
 
   stat(path: string): Promise<Entry> {
@@ -162,12 +190,12 @@ export class BrowserWasiMachine {
 
   writeFile(path: string, data: Uint8Array | string): Promise<number> {
     this.ensureRunning();
-    return this.workspaceHandle.writeFile(path, data);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.writeFile(path, data));
   }
 
   remove(path: string): Promise<void> {
     this.ensureRunning();
-    return this.workspaceHandle.remove(path);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.remove(path));
   }
 
   exportSnapshot(): Promise<Map<string, Uint8Array>> {
@@ -177,7 +205,7 @@ export class BrowserWasiMachine {
 
   importSnapshot(files: Iterable<[string, Uint8Array | string]>): Promise<void> {
     this.ensureRunning();
-    return this.workspaceHandle.importSnapshot(files);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.importSnapshot(files));
   }
 
   // --- Durable Operation API ---
@@ -354,28 +382,25 @@ export class BrowserWasiMachine {
       return await this.ops.query(id);
     }
 
-    // Hard-terminate the Dedicated Worker (interrupts even tight WASM/JS infinite loops).
-    active.worker.terminate();
-    active.finished = true;
-    this.activeWorkers.delete(id);
-
-    // Wait for the browser to release the worker's Web Lock.
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const held = await isLockHeld(this.storage.locks, operationLockName(id));
-      if (!held) break;
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
-
-    // Atomically record observed cancellation unless the worker already wrote a terminal receipt.
-    return await this.ops.markTerminal(id, active.workerToken, {
-      state: 'cancelled',
-      finished_at: new Date().toISOString(),
-      exit_code: -1,
-      signal: 'WORKER_TERMINATE',
-      stdout_truncated: active.stdoutTruncated,
-      stderr_truncated: active.stderrTruncated,
-    });
+    // Hold per-operation state lock across worker termination, Web Lock release,
+    // and receipt persistence so concurrent query()/streamEvents() cannot write `unknown`.
+    return await this.ops.cancelWithLock(
+      id,
+      active.workerToken,
+      async () => {
+        active.worker.terminate();
+        active.finished = true;
+        this.activeWorkers.delete(id);
+        await this.waitForLockRelease(operationLockName(id), 5000);
+      },
+      {
+        finished_at: new Date().toISOString(),
+        exit_code: -1,
+        signal: 'WORKER_TERMINATE',
+        stdout_truncated: active.stdoutTruncated,
+        stderr_truncated: active.stderrTruncated,
+      },
+    );
   }
 
   async readOutput(
@@ -509,11 +534,10 @@ export class BrowserWasiMachine {
       return;
     }
     this.machineInfo = { ...this.machineInfo, state: 'stopped' };
-    for (const [id, active] of [...this.activeWorkers.entries()]) {
-      active.worker.terminate();
-      active.finished = true;
-      this.activeWorkers.delete(id);
+    for (const id of [...this.activeWorkers.keys()]) {
+      await this.cancelOperation(id).catch(() => {});
     }
+    await this.waitForLockRelease(workspaceIoLockName(this.machineInfo.workspace), 5000);
     await this.workspaceHandle.close();
   }
 }

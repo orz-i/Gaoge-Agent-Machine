@@ -82,22 +82,61 @@ export function evaluateCapabilities(env: CapabilityEnvironment): BrowserCapabil
   };
 }
 
+let inflightSyncProbe: Promise<boolean> | null = null;
+
 async function probeOpfsSyncAccessHandle(): Promise<boolean> {
   if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
     return false;
   }
+  if (inflightSyncProbe) {
+    return await inflightSyncProbe;
+  }
+  const run = runOpfsSyncProbeWorker();
+  inflightSyncProbe = run;
+  try {
+    return await run;
+  } finally {
+    if (inflightSyncProbe === run) {
+      inflightSyncProbe = null;
+    }
+  }
+}
+
+async function runOpfsSyncProbeWorker(): Promise<boolean> {
+  const probeFile = `sync-check-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   const code = `
-    self.onmessage = async () => {
-      try {
-        const root = await navigator.storage.getDirectory();
-        const dir = await root.getDirectoryHandle('.gam-probe', { create: true });
-        const fh = await dir.getFileHandle('sync-check', { create: true });
-        const ok = typeof fh.createSyncAccessHandle === 'function';
-        if (ok) {
-          const h = await fh.createSyncAccessHandle();
-          h.close();
+    self.onmessage = async (ev) => {
+      const fileName = String(ev.data || 'sync-check');
+      const runProbe = async () => {
+        let root = null;
+        let dir = null;
+        let handle = null;
+        let ok = false;
+        try {
+          root = await navigator.storage.getDirectory();
+          dir = await root.getDirectoryHandle('.gam-probe', { create: true });
+          const fh = await dir.getFileHandle(fileName, { create: true });
+          ok = typeof fh.createSyncAccessHandle === 'function';
+          if (ok) {
+            handle = await fh.createSyncAccessHandle();
+          }
+        } catch {
+          ok = false;
+        } finally {
+          try { handle?.close(); } catch {}
+          if (dir) {
+            await dir.removeEntry(fileName).catch(() => {});
+          }
+          if (root) {
+            await root.removeEntry('.gam-probe').catch(() => {});
+          }
         }
-        await dir.removeEntry('sync-check').catch(() => {});
+        return ok;
+      };
+      try {
+        const ok = navigator.locks && typeof navigator.locks.request === 'function'
+          ? await navigator.locks.request('gam-capability-probe', { mode: 'exclusive' }, runProbe)
+          : await runProbe();
         self.postMessage(ok);
       } catch {
         self.postMessage(false);
@@ -122,7 +161,7 @@ async function probeOpfsSyncAccessHandle(): Promise<boolean> {
         w.terminate();
         resolve(false);
       };
-      w.postMessage('probe');
+      w.postMessage(probeFile);
     });
   } finally {
     URL.revokeObjectURL(url);

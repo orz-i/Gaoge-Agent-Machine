@@ -24,7 +24,7 @@ import {
   type ProcessResult,
   type TerminalSize,
 } from '../types.js';
-import type { WorkspaceHandle } from '../workspace.js';
+import { workspaceIoLockName, type WorkspaceHandle } from '../workspace.js';
 import type { PosixProcessHandle, PosixRuntimeAdapter } from './adapter.js';
 import { BuiltInPosixAdapter } from './builtin-adapter.js';
 import { BrowserPosixTerminal } from './terminal.js';
@@ -58,6 +58,7 @@ interface ActivePosixProc {
   proc: PosixProcessHandle;
   workerToken: string;
   lock: LockLease;
+  ioLease: LockLease;
   cancelled: boolean;
   finished: boolean;
 }
@@ -152,6 +153,33 @@ export class BrowserPosixMachine {
     return { ...this.machineInfo };
   }
 
+  private async withWorkspaceIoGuard<T>(fn: () => Promise<T>): Promise<T> {
+    const lease = await tryAcquireExclusiveLock(
+      this.storage.locks,
+      workspaceIoLockName(this.machineInfo.workspace),
+    );
+    if (!lease) {
+      throw new GamError(
+        'conflict',
+        `workspace ${this.machineInfo.workspace} is currently busy with an active operation or terminal`,
+      );
+    }
+    try {
+      return await fn();
+    } finally {
+      await lease.release();
+    }
+  }
+
+  private async waitForLockRelease(name: string, timeoutMs = 5000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const held = await isLockHeld(this.storage.locks, name);
+      if (!held) return;
+      await new Promise<void>((r) => setTimeout(r, 10));
+    }
+  }
+
   // --- Workspace File API & Adapter Sync ---
 
   list(path = '.'): Promise<Entry[]> {
@@ -161,7 +189,7 @@ export class BrowserPosixMachine {
 
   mkdirAll(path: string): Promise<void> {
     this.ensureRunning();
-    return this.workspaceHandle.mkdirAll(path);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.mkdirAll(path));
   }
 
   stat(path: string): Promise<Entry> {
@@ -176,12 +204,12 @@ export class BrowserPosixMachine {
 
   writeFile(path: string, data: Uint8Array | string): Promise<number> {
     this.ensureRunning();
-    return this.workspaceHandle.writeFile(path, data);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.writeFile(path, data));
   }
 
   remove(path: string): Promise<void> {
     this.ensureRunning();
-    return this.workspaceHandle.remove(path);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.remove(path));
   }
 
   exportSnapshot(): Promise<Map<string, Uint8Array>> {
@@ -191,7 +219,7 @@ export class BrowserPosixMachine {
 
   importSnapshot(files: Iterable<[string, Uint8Array | string]>): Promise<void> {
     this.ensureRunning();
-    return this.workspaceHandle.importSnapshot(files);
+    return this.withWorkspaceIoGuard(() => this.workspaceHandle.importSnapshot(files));
   }
 
   async syncWorkspaceToRuntime(): Promise<void> {
@@ -241,26 +269,46 @@ export class BrowserPosixMachine {
       throw new GamError('invalid_path', 'terminal rows and cols must be positive integers');
     }
 
-    await this.resolveWasiModules();
-    await this.syncWorkspaceToRuntime();
+    const ioLease = await tryAcquireExclusiveLock(
+      this.storage.locks,
+      workspaceIoLockName(this.machineInfo.workspace),
+    );
+    if (!ioLease) {
+      throw new GamError(
+        'conflict',
+        `workspace ${this.machineInfo.workspace} is currently busy with an active operation or terminal`,
+      );
+    }
 
-    let terminal!: BrowserPosixTerminal;
-    const proc = await this.adapter.spawn({
-      command,
-      terminal: size,
-      onOutput: (_stream, chunk) => {
-        terminal?.emitOutput(chunk);
-      },
-    });
+    try {
+      await this.resolveWasiModules();
+      await this.syncWorkspaceToRuntime();
 
-    terminal = new BrowserPosixTerminal(proc, async () => {
-      this.activeTerminals.delete(terminal);
-      if (this.machineInfo.state === 'running') {
-        await this.flushWorkspaceFromRuntime().catch(() => {});
-      }
-    });
-    this.activeTerminals.add(terminal);
-    return terminal;
+      let terminal!: BrowserPosixTerminal;
+      const proc = await this.adapter.spawn({
+        command,
+        terminal: size,
+        onOutput: (_stream, chunk) => {
+          terminal?.emitOutput(chunk);
+        },
+      });
+
+      terminal = new BrowserPosixTerminal(proc, async () => {
+        this.activeTerminals.delete(terminal);
+        try {
+          if (this.machineInfo.state === 'running') {
+            await this.flushWorkspaceFromRuntime().catch(() => {});
+          }
+        } finally {
+          await ioLease.release();
+        }
+      });
+      this.activeTerminals.add(terminal);
+      return terminal;
+    } catch (err) {
+      await ioLease.release();
+      throw err;
+    }
   }
 
   // --- Durable Operations ---
@@ -268,24 +316,47 @@ export class BrowserPosixMachine {
   async submitOperation(id: string, req: OperationRequest): Promise<OperationReceipt> {
     this.ensureRunning();
     const wasiModules = await this.resolveWasiModules();
-
-    const reserved = await this.ops.reserve(
-      {
-        machineId: this.machineInfo.id,
-        generation: this.machineInfo.generation,
-        workspace: this.machineInfo.workspace,
-      },
-      id,
-      req,
-    );
-    if (reserved.deduplicated) {
-      return reserved.receipt;
-    }
+    const ctx = {
+      machineId: this.machineInfo.id,
+      generation: this.machineInfo.generation,
+      workspace: this.machineInfo.workspace,
+    };
 
     if (this.useWorker) {
+      const reserved = await this.ops.reserve(ctx, id, req);
+      if (reserved.deduplicated) {
+        return reserved.receipt;
+      }
       return await this.submitInWorker(id, reserved.workerToken, wasiModules);
     }
-    return await this.submitInAdapter(id, reserved.workerToken, req);
+
+    // In-thread adapter mode: check deduplication before acquiring workspace IO lock
+    // so conflicting concurrent submissions never leave orphan accepted receipts.
+    const existing = await this.ops.checkExisting(ctx, id, req);
+    if (existing) {
+      return existing;
+    }
+    const ioLease = await tryAcquireExclusiveLock(
+      this.storage.locks,
+      workspaceIoLockName(this.machineInfo.workspace),
+    );
+    if (!ioLease) {
+      throw new GamError(
+        'conflict',
+        `workspace ${this.machineInfo.workspace} is currently busy with an active operation or terminal`,
+      );
+    }
+    try {
+      const reserved = await this.ops.reserve(ctx, id, req);
+      if (reserved.deduplicated) {
+        await ioLease.release();
+        return reserved.receipt;
+      }
+      return await this.submitInAdapter(id, reserved.workerToken, req, ioLease);
+    } catch (err) {
+      await ioLease.release();
+      throw err;
+    }
   }
 
   private async submitInWorker(
@@ -409,9 +480,11 @@ export class BrowserPosixMachine {
     id: string,
     workerToken: string,
     req: OperationRequest,
+    ioLease: LockLease,
   ): Promise<OperationReceipt> {
     const lock = await tryAcquireExclusiveLock(this.storage.locks, operationLockName(id));
     if (!lock) {
+      await ioLease.release();
       throw new GamError('conflict', `operation lock ${id} is already held`);
     }
 
@@ -428,6 +501,7 @@ export class BrowserPosixMachine {
       proc,
       workerToken,
       lock,
+      ioLease,
       cancelled: false,
       finished: false,
     };
@@ -470,6 +544,7 @@ export class BrowserPosixMachine {
         active.finished = true;
         this.activeOps.delete(id);
         await lock.release();
+        await ioLease.release();
       }
     })();
 
@@ -485,36 +560,44 @@ export class BrowserPosixMachine {
     if (!active || active.finished) {
       return await this.ops.query(id);
     }
-    active.finished = true;
-    this.activeOps.delete(id);
 
     if (active.kind === 'worker') {
-      active.worker.terminate();
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        const held = await isLockHeld(this.storage.locks, operationLockName(id));
-        if (!held) break;
-        await new Promise<void>((r) => setTimeout(r, 10));
-      }
-      return await this.ops.markTerminal(id, active.workerToken, {
-        state: 'cancelled',
-        finished_at: new Date().toISOString(),
-        exit_code: -1,
-        signal: 'WORKER_TERMINATE',
-        stdout_truncated: active.stdoutTruncated,
-        stderr_truncated: active.stderrTruncated,
-      });
+      return await this.ops.cancelWithLock(
+        id,
+        active.workerToken,
+        async () => {
+          active.finished = true;
+          this.activeOps.delete(id);
+          active.worker.terminate();
+          await this.waitForLockRelease(operationLockName(id), 5000);
+        },
+        {
+          finished_at: new Date().toISOString(),
+          exit_code: -1,
+          signal: 'WORKER_TERMINATE',
+          stdout_truncated: active.stdoutTruncated,
+          stderr_truncated: active.stderrTruncated,
+        },
+      );
     }
 
-    active.cancelled = true;
-    active.proc.kill();
-    await active.lock.release();
-    return await this.ops.markTerminal(id, active.workerToken, {
-      state: 'cancelled',
-      finished_at: new Date().toISOString(),
-      exit_code: -1,
-      signal: 'SIGKILL',
-    });
+    return await this.ops.cancelWithLock(
+      id,
+      active.workerToken,
+      async () => {
+        active.cancelled = true;
+        active.finished = true;
+        this.activeOps.delete(id);
+        active.proc.kill();
+        await active.lock.release();
+        await active.ioLease.release();
+      },
+      {
+        finished_at: new Date().toISOString(),
+        exit_code: -1,
+        signal: 'SIGKILL',
+      },
+    );
   }
 
   async readOutput(
@@ -645,17 +728,11 @@ export class BrowserPosixMachine {
     }
     this.activeTerminals.clear();
 
-    for (const [id, active] of [...this.activeOps.entries()]) {
-      active.finished = true;
-      this.activeOps.delete(id);
-      if (active.kind === 'worker') {
-        active.worker.terminate();
-      } else {
-        active.cancelled = true;
-        active.proc.kill();
-        await active.lock.release();
-      }
+    for (const id of [...this.activeOps.keys()]) {
+      await this.cancelOperation(id).catch(() => {});
     }
+
+    await this.waitForLockRelease(workspaceIoLockName(this.machineInfo.workspace), 5000);
 
     if (!this.useWorker) {
       await this.flushWorkspaceFromRuntime().catch(() => {});

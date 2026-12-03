@@ -193,21 +193,26 @@ export class BrowserLinuxMachine {
       throw new GamError('conflict', 'close the active interactive terminal before submitting an operation');
     }
 
-    const reserved = await this.ops.reserve(
-      {
-        machineId: this.machineInfo.id,
-        generation: this.machineInfo.generation,
-        workspace: this.machineInfo.workspace,
-      },
-      id,
-      req,
-    );
-    if (reserved.deduplicated) {
-      return reserved.receipt;
+    const ctx = {
+      machineId: this.machineInfo.id,
+      generation: this.machineInfo.generation,
+      workspace: this.machineInfo.workspace,
+    };
+
+    // Check idempotent deduplication / request mismatch before checking busy serial console,
+    // and never persist an orphan `accepted` record when the console is already busy.
+    const existing = await this.ops.checkExisting(ctx, id, req);
+    if (existing) {
+      return existing;
     }
 
     if (this.activeOp && !this.activeOp.finished) {
       throw new GamError('conflict', `another operation (${this.activeOp.id}) is currently using the VM serial console`);
+    }
+
+    const reserved = await this.ops.reserve(ctx, id, req);
+    if (reserved.deduplicated) {
+      return reserved.receipt;
     }
 
     // Hold Web Lock before returning accepted (zero-race handoff invariant).
@@ -328,21 +333,24 @@ export class BrowserLinuxMachine {
       return await this.ops.query(id);
     }
 
-    active.cancelled = true;
-    active.finished = true;
-    active.unsubscribe();
-    this.activeOp = null;
-
-    this.engine.interrupt();
-    await active.lock.release();
-    active.cancelResolve();
-
-    return await this.ops.markTerminal(id, active.workerToken, {
-      state: 'cancelled',
-      finished_at: new Date().toISOString(),
-      exit_code: -1,
-      signal: 'SIGINT',
-    });
+    return await this.ops.cancelWithLock(
+      id,
+      active.workerToken,
+      async () => {
+        active.cancelled = true;
+        active.finished = true;
+        active.unsubscribe();
+        this.activeOp = null;
+        this.engine.interrupt();
+        await active.lock.release();
+        active.cancelResolve();
+      },
+      {
+        finished_at: new Date().toISOString(),
+        exit_code: -1,
+        signal: 'SIGINT',
+      },
+    );
   }
 
   readOutput(
@@ -427,14 +435,7 @@ export class BrowserLinuxMachine {
     }
 
     if (this.activeOp && !this.activeOp.finished) {
-      const op = this.activeOp;
-      op.cancelled = true;
-      op.finished = true;
-      op.unsubscribe();
-      this.activeOp = null;
-      this.engine.interrupt();
-      await op.lock.release();
-      op.cancelResolve();
+      await this.cancelOperation(this.activeOp.id).catch(() => {});
     }
 
     // Flush any pending guest workspace writes back to OPFS before tearing down the VM.

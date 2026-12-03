@@ -299,6 +299,8 @@ interface StepResult {
   stderr: Uint8Array;
   streamedStdout?: boolean;
   streamedStderr?: boolean;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
 }
 
 async function runSingleCommand(
@@ -386,6 +388,8 @@ async function runSingleCommand(
     stderr: res.stderr,
     streamedStdout: hasStdoutRedir ? false : res.streamedStdout,
     streamedStderr: res.streamedStderr,
+    stdoutTruncated: hasStdoutRedir ? false : res.stdoutTruncated,
+    stderrTruncated: res.stderrTruncated,
   };
 }
 
@@ -647,6 +651,8 @@ async function dispatchArgv(
           stderr: sub.stderr,
           streamedStdout: Boolean(liveOutput),
           streamedStderr: Boolean(liveOutput),
+          stdoutTruncated: sub.stdoutTruncated,
+          stderrTruncated: sub.stderrTruncated,
         };
       }
       case 'quickjs':
@@ -666,6 +672,8 @@ async function dispatchArgv(
           stderr: qRes.stderr,
           streamedStdout: Boolean(liveOutput),
           streamedStderr: Boolean(liveOutput),
+          stdoutTruncated: qRes.stdoutTruncated,
+          stderrTruncated: qRes.stderrTruncated,
         };
       }
       default: {
@@ -688,6 +696,8 @@ async function dispatchArgv(
           stderr: wRes.stderr,
           streamedStdout: Boolean(liveOutput),
           streamedStderr: Boolean(liveOutput),
+          stdoutTruncated: wRes.stdoutTruncated,
+          stderrTruncated: wRes.stderrTruncated,
         };
       }
     }
@@ -724,6 +734,35 @@ export async function executePosixShell(
 
   const stdoutCol = new StreamCollector();
   const stderrCol = new StreamCollector();
+  let liveOutBytes = 0;
+  let liveErrBytes = 0;
+  const emitBoundedLive = options.onOutput
+    ? (stream: OutputStreamName, chunk: Uint8Array) => {
+        if (chunk.byteLength === 0) return;
+        if (stream === 'stdout') {
+          const rem = MAX_OPERATION_OUTPUT - liveOutBytes;
+          if (rem <= 0) {
+            stdoutCol.truncated = true;
+            return;
+          }
+          const slice = chunk.byteLength > rem ? chunk.slice(0, rem) : chunk;
+          if (chunk.byteLength > rem) stdoutCol.truncated = true;
+          liveOutBytes += slice.byteLength;
+          options.onOutput?.('stdout', slice);
+        } else {
+          const rem = MAX_OPERATION_OUTPUT - liveErrBytes;
+          if (rem <= 0) {
+            stderrCol.truncated = true;
+            return;
+          }
+          const slice = chunk.byteLength > rem ? chunk.slice(0, rem) : chunk;
+          if (chunk.byteLength > rem) stderrCol.truncated = true;
+          liveErrBytes += slice.byteLength;
+          options.onOutput?.('stderr', slice);
+        }
+      }
+    : undefined;
+
   let lastExit = 0;
 
   // Evaluate statement-by-statement so `$?` and env updates propagate across `;`, `&&`, `||`.
@@ -746,27 +785,29 @@ export async function executePosixShell(
 
       for (let cIdx = 0; cIdx < item.pipeline.commands.length; cIdx++) {
         const isLast = cIdx === item.pipeline.commands.length - 1;
-        const stageLive = options.onOutput
+        const stageLive = emitBoundedLive
           ? (stream: OutputStreamName, chunk: Uint8Array) => {
               if (stream === 'stderr' || isLast) {
-                options.onOutput?.(stream, chunk);
+                emitBoundedLive(stream, chunk);
               }
             }
           : undefined;
         stepRes = await runSingleCommand(item.pipeline.commands[cIdx]!, pipeInput, state, stageLive);
+        if (stepRes.stderrTruncated) stderrCol.truncated = true;
         if (stepRes.stderr.byteLength > 0) {
           stderrCol.append(
             stepRes.stderr,
-            stepRes.streamedStderr ? undefined : (w) => options.onOutput?.('stderr', w),
+            stepRes.streamedStderr ? undefined : (w) => emitBoundedLive?.('stderr', w),
           );
         }
         pipeInput = stepRes.stdout;
       }
 
+      if (stepRes.stdoutTruncated) stdoutCol.truncated = true;
       if (stepRes.stdout.byteLength > 0) {
         stdoutCol.append(
           stepRes.stdout,
-          stepRes.streamedStdout ? undefined : (w) => options.onOutput?.('stdout', w),
+          stepRes.streamedStdout ? undefined : (w) => emitBoundedLive?.('stdout', w),
         );
       }
       lastExit = stepRes.exitCode;
@@ -812,6 +853,8 @@ export async function executePosixArgv(
   const stdoutCol = new StreamCollector();
   const stderrCol = new StreamCollector();
   const res = await dispatchArgv(argv, options.stdin ?? new Uint8Array(0), state, state.env, options.onOutput);
+  if (res.stdoutTruncated) stdoutCol.truncated = true;
+  if (res.stderrTruncated) stderrCol.truncated = true;
   if (res.stdout.byteLength > 0) {
     stdoutCol.append(
       res.stdout,

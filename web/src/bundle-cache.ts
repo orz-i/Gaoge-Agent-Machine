@@ -36,6 +36,7 @@ export type FetchLike = (input: string) => Promise<{
 export class BundleCache {
   private readonly storage: StorageProvider;
   private readonly fetcher: FetchLike;
+  private readonly inflight = new Map<string, Promise<ResolvedBundle>>();
 
   constructor(
     storage: StorageProvider = createBrowserStorageProvider(),
@@ -55,53 +56,77 @@ export class BundleCache {
     if (!SHA256_RE.test(expected)) {
       throw new GamError('invalid_id', `bundle ${spec.name} requires a 64-char lowercase hex SHA-256`);
     }
-    const fileName = `${expected}.wasm`;
 
-    // 1. Check OPFS cache and re-verify integrity.
+    const pending = this.inflight.get(expected);
+    if (pending) {
+      const resolved = await pending;
+      return { name: spec.name, sha256: resolved.sha256, bytes: resolved.bytes.slice(), fromCache: true };
+    }
+
+    const task = this.resolveLocked(spec, expected);
+    this.inflight.set(expected, task);
     try {
-      const dir = await this.cacheDir(false);
-      const fh = await dir.getFileHandle(fileName, { create: false });
-      const cached = await readFileBytes(fh);
-      const digest = await sha256Hex(cached);
-      if (digest === expected) {
-        return { name: spec.name, sha256: expected, bytes: cached, fromCache: true };
-      }
-      await dir.removeEntry(fileName).catch(() => {});
-    } catch (err) {
-      if (!isNotFoundError(err)) {
-        throw err;
+      return await task;
+    } finally {
+      if (this.inflight.get(expected) === task) {
+        this.inflight.delete(expected);
       }
     }
+  }
 
-    // 2. Load fresh bytes from inline payload or allowlisted URL.
-    let bytes: Uint8Array;
-    if (spec.bytes) {
-      bytes = spec.bytes;
-    } else if (spec.url) {
-      const resp = await this.fetcher(spec.url);
-      if (!resp.ok) {
-        throw new GamError(
-          'not_found',
-          `failed to fetch bundle ${spec.name} (${spec.url}): HTTP ${resp.status}`,
-        );
-      }
-      bytes = new Uint8Array(await resp.arrayBuffer());
-    } else {
-      throw new GamError('invalid_path', `bundle ${spec.name} must provide either url or bytes`);
-    }
+  private async resolveLocked(spec: BundleSpec, expected: string): Promise<ResolvedBundle> {
+    const fileName = `${expected}.wasm`;
+    return await this.storage.locks.request(
+      `gam-cache-bundle-${expected}`,
+      { mode: 'exclusive' },
+      async () => {
+        // 1. Check OPFS cache and re-verify integrity.
+        try {
+          const dir = await this.cacheDir(false);
+          const fh = await dir.getFileHandle(fileName, { create: false });
+          const cached = await readFileBytes(fh);
+          const digest = await sha256Hex(cached);
+          if (digest === expected) {
+            return { name: spec.name, sha256: expected, bytes: cached, fromCache: true };
+          }
+          await dir.removeEntry(fileName).catch(() => {});
+        } catch (err) {
+          if (!isNotFoundError(err)) {
+            throw err;
+          }
+        }
 
-    // 3. Enforce SHA-256 digest before persisting.
-    const actual = await sha256Hex(bytes);
-    if (actual !== expected) {
-      throw new GamError(
-        'integrity_mismatch',
-        `bundle ${spec.name} SHA-256 mismatch: expected ${expected}, got ${actual}`,
-      );
-    }
+        // 2. Load fresh bytes from inline payload or allowlisted URL.
+        let bytes: Uint8Array;
+        if (spec.bytes) {
+          bytes = spec.bytes;
+        } else if (spec.url) {
+          const resp = await this.fetcher(spec.url);
+          if (!resp.ok) {
+            throw new GamError(
+              'not_found',
+              `failed to fetch bundle ${spec.name} (${spec.url}): HTTP ${resp.status}`,
+            );
+          }
+          bytes = new Uint8Array(await resp.arrayBuffer());
+        } else {
+          throw new GamError('invalid_path', `bundle ${spec.name} must provide either url or bytes`);
+        }
 
-    const dir = await this.cacheDir(true);
-    await writeFileBytes(await dir.getFileHandle(fileName, { create: true }), bytes);
-    return { name: spec.name, sha256: expected, bytes, fromCache: false };
+        // 3. Enforce SHA-256 digest before persisting.
+        const actual = await sha256Hex(bytes);
+        if (actual !== expected) {
+          throw new GamError(
+            'integrity_mismatch',
+            `bundle ${spec.name} SHA-256 mismatch: expected ${expected}, got ${actual}`,
+          );
+        }
+
+        const dir = await this.cacheDir(true);
+        await writeFileBytes(await dir.getFileHandle(fileName, { create: true }), bytes);
+        return { name: spec.name, sha256: expected, bytes, fromCache: false };
+      },
+    );
   }
 
   async list(): Promise<string[]> {

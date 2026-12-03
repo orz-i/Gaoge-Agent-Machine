@@ -9,7 +9,7 @@ import {
 import { operationLockName, OperationStore, STATE_ROOT_SEGMENTS } from '../operations.js';
 import { MAX_OPERATION_OUTPUT, type OperationReceipt, type OutputStreamName } from '../types.js';
 import { flushVfsToOpfs, hydrateVfsFromOpfs } from '../wasi/vfs.js';
-import { WORKSPACES_ROOT_DIR } from '../workspace.js';
+import { WORKSPACES_ROOT_DIR, workspaceIoLockName } from '../workspace.js';
 import { executePosixArgv } from './shell.js';
 
 export interface PosixWorkerExecuteMessage {
@@ -93,23 +93,40 @@ async function handleExecute(msg: PosixWorkerExecuteMessage): Promise<void> {
         const stderrSync = await openSyncStream(opDir, 'stderr');
         let stdoutOffset = 0;
         let stderrOffset = 0;
+        let streamStdoutTruncated = false;
+        let streamStderrTruncated = false;
 
         const onOutput = (stream: OutputStreamName, chunk: Uint8Array): void => {
           if (chunk.byteLength === 0) return;
           if (stream === 'stdout') {
-            if (stdoutSync && stdoutOffset < MAX_OPERATION_OUTPUT) {
-              stdoutSync.write(chunk, { at: stdoutOffset });
+            const rem = MAX_OPERATION_OUTPUT - stdoutOffset;
+            if (rem <= 0) {
+              streamStdoutTruncated = true;
+              return;
+            }
+            const slice = chunk.byteLength > rem ? chunk.subarray(0, rem) : chunk;
+            if (chunk.byteLength > rem) streamStdoutTruncated = true;
+            if (stdoutSync) {
+              stdoutSync.write(slice, { at: stdoutOffset });
               stdoutSync.flush();
             }
-            stdoutOffset += chunk.byteLength;
+            stdoutOffset += slice.byteLength;
+            post({ type: 'output', stream, data: slice.slice() });
           } else {
-            if (stderrSync && stderrOffset < MAX_OPERATION_OUTPUT) {
-              stderrSync.write(chunk, { at: stderrOffset });
+            const rem = MAX_OPERATION_OUTPUT - stderrOffset;
+            if (rem <= 0) {
+              streamStderrTruncated = true;
+              return;
+            }
+            const slice = chunk.byteLength > rem ? chunk.subarray(0, rem) : chunk;
+            if (chunk.byteLength > rem) streamStderrTruncated = true;
+            if (stderrSync) {
+              stderrSync.write(slice, { at: stderrOffset });
               stderrSync.flush();
             }
-            stderrOffset += chunk.byteLength;
+            stderrOffset += slice.byteLength;
+            post({ type: 'output', stream, data: slice.slice() });
           }
-          post({ type: 'output', stream, data: chunk.slice() });
         };
 
         let exitCode = -1;
@@ -120,26 +137,34 @@ async function handleExecute(msg: PosixWorkerExecuteMessage): Promise<void> {
         let execError: string | undefined;
 
         try {
-          const vfs = await hydrateVfsFromOpfs(wsDir);
-          const res = await executePosixArgv(record.command.args, {
-            vfs,
-            cwd: record.command.dir,
-            env: record.command.env,
-            stdin: input,
-            wasiModules: msg.wasiModules,
-            maxMemoryPages: msg.maxMemoryPages,
-            quickJsMemoryLimitBytes: msg.quickJsMemoryLimitBytes,
-            onOutput,
-          });
-          exitCode = res.exitCode;
-          stdoutBytes = res.stdout;
-          stderrBytes = res.stderr;
-          stdoutTruncated = res.stdoutTruncated;
-          stderrTruncated = res.stderrTruncated;
-          await flushVfsToOpfs(vfs, wsDir);
+          await storage.locks.request(
+            workspaceIoLockName(msg.workspaceId),
+            { mode: 'exclusive' },
+            async () => {
+              const vfs = await hydrateVfsFromOpfs(wsDir);
+              const res = await executePosixArgv(record.command.args, {
+                vfs,
+                cwd: record.command.dir,
+                env: record.command.env,
+                stdin: input,
+                wasiModules: msg.wasiModules,
+                maxMemoryPages: msg.maxMemoryPages,
+                quickJsMemoryLimitBytes: msg.quickJsMemoryLimitBytes,
+                onOutput,
+              });
+              exitCode = res.exitCode;
+              stdoutBytes = res.stdout;
+              stderrBytes = res.stderr;
+              stdoutTruncated = res.stdoutTruncated || streamStdoutTruncated;
+              stderrTruncated = res.stderrTruncated || streamStderrTruncated;
+              await flushVfsToOpfs(vfs, wsDir);
+            },
+          );
         } catch (err) {
           execError = err instanceof Error ? err.message : String(err);
           exitCode = -1;
+          stdoutTruncated = stdoutTruncated || streamStdoutTruncated;
+          stderrTruncated = stderrTruncated || streamStderrTruncated;
         } finally {
           stdoutSync?.close();
           stderrSync?.close();

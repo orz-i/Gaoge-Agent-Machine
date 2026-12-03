@@ -36,6 +36,10 @@ export function operationLockName(id: string): string {
   return `gam-op-${id}`;
 }
 
+export function operationStateLockName(id: string): string {
+  return `gam-op-state-${id}`;
+}
+
 export interface StoredOperationRecord {
   command: {
     args: string[];
@@ -134,6 +138,60 @@ export class OperationStore {
     return await root.getDirectoryHandle(id, { create });
   }
 
+  private withStateLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    return this.storage.locks.request(operationStateLockName(id), { mode: 'exclusive' }, () => fn());
+  }
+
+  /**
+   * Read-only pre-check for idempotent deduplication or conflict without
+   * mutating OPFS when the operation ID does not yet exist.
+   */
+  async checkExisting(
+    ctx: ReserveContext,
+    rawId: string,
+    req: OperationRequest,
+  ): Promise<OperationReceipt | null> {
+    const id = validateOperationId(rawId);
+    const command = normalizeCommand(req.command);
+    const inputBytes = req.input ?? new Uint8Array(0);
+    if (inputBytes.byteLength > MAX_OPERATION_INPUT) {
+      throw new GamError(
+        'too_large',
+        `operation input exceeds ${MAX_OPERATION_INPUT} byte limit`,
+      );
+    }
+    const candidate: StoredOperationRecord = {
+      command,
+      input_base64: inputBytes.byteLength > 0 ? bytesToBase64(inputBytes) : '',
+      workspace: ctx.workspace,
+      machine_id: ctx.machineId,
+      generation: ctx.generation,
+      worker_token: '',
+    };
+
+    return await this.withStateLock(id, async () => {
+      try {
+        const existingDir = await this.opDir(id, false);
+        const reqHandle = await existingDir.getFileHandle('request.json', { create: false });
+        const existing = await readJsonFile<StoredOperationRecord>(reqHandle);
+        const currentReceipt = await this.queryLocked(id);
+        if (sameRecord(existing, candidate)) {
+          return currentReceipt;
+        }
+        throw new GamError(
+          'conflict',
+          `operation ID ${id} is already bound to another request or generation`,
+          { receipt: currentReceipt },
+        );
+      } catch (err) {
+        if (isNotFoundError(err)) {
+          return null;
+        }
+        throw err;
+      }
+    });
+  }
+
   async reserve(ctx: ReserveContext, rawId: string, req: OperationRequest): Promise<ReserveResult> {
     const id = validateOperationId(rawId);
     const command = normalizeCommand(req.command);
@@ -155,13 +213,13 @@ export class OperationStore {
       worker_token: workerToken,
     };
 
-    // Serialize reservation for this operation ID to prevent duplicate publish races.
-    return await this.storage.locks.request(`gam-op-reserve-${id}`, { mode: 'exclusive' }, async () => {
+    // Serialize reservation and all receipt state transitions for this operation ID.
+    return await this.withStateLock(id, async () => {
       try {
         const existingDir = await this.opDir(id, false);
         const reqHandle = await existingDir.getFileHandle('request.json', { create: false });
         const existing = await readJsonFile<StoredOperationRecord>(reqHandle);
-        const currentReceipt = await this.query(id);
+        const currentReceipt = await this.queryLocked(id);
         if (sameRecord(existing, candidate)) {
           return { deduplicated: true, receipt: currentReceipt, workerToken: existing.worker_token };
         }
@@ -211,33 +269,34 @@ export class OperationStore {
 
   async markRunning(rawId: string, workerToken: string, startedAt?: string): Promise<OperationReceipt> {
     const id = validateOperationId(rawId);
-    const dir = await this.opDir(id, false);
-    const record = await readJsonFile<StoredOperationRecord>(
-      await dir.getFileHandle('request.json', { create: false }),
-    );
-    if (record.worker_token !== workerToken) {
-      throw new GamError('conflict', 'operation worker reservation token mismatch');
-    }
-    const receiptHandle = await dir.getFileHandle('receipt.json', { create: false });
-    const receipt = await readJsonFile<OperationReceipt>(receiptHandle);
-    if (isTerminalReceipt(receipt)) {
-      return receipt;
-    }
-    const updated: OperationReceipt = {
-      ...receipt,
-      state: 'running',
-      started_at: startedAt ?? new Date().toISOString(),
-    };
-    await writeJsonFile(receiptHandle, updated);
-    return updated;
+    return await this.withStateLock(id, async () => {
+      const dir = await this.opDir(id, false);
+      const record = await readJsonFile<StoredOperationRecord>(
+        await dir.getFileHandle('request.json', { create: false }),
+      );
+      if (record.worker_token !== workerToken) {
+        throw new GamError('conflict', 'operation worker reservation token mismatch');
+      }
+      const receiptHandle = await dir.getFileHandle('receipt.json', { create: false });
+      const receipt = await readJsonFile<OperationReceipt>(receiptHandle);
+      if (isTerminalReceipt(receipt)) {
+        return receipt;
+      }
+      const updated: OperationReceipt = {
+        ...receipt,
+        state: 'running',
+        started_at: startedAt ?? new Date().toISOString(),
+      };
+      await writeJsonFile(receiptHandle, updated);
+      return updated;
+    });
   }
 
-  async markTerminal(
-    rawId: string,
+  private async markTerminalLocked(
+    id: string,
     workerToken: string,
     update: TerminalUpdate,
   ): Promise<OperationReceipt> {
-    const id = validateOperationId(rawId);
     const dir = await this.opDir(id, false);
     const record = await readJsonFile<StoredOperationRecord>(
       await dir.getFileHandle('request.json', { create: false }),
@@ -265,6 +324,42 @@ export class OperationStore {
     return updated;
   }
 
+  async markTerminal(
+    rawId: string,
+    workerToken: string,
+    update: TerminalUpdate,
+  ): Promise<OperationReceipt> {
+    const id = validateOperationId(rawId);
+    return await this.withStateLock(id, () => this.markTerminalLocked(id, workerToken, update));
+  }
+
+  /**
+   * Atomically terminates a live operation and records `cancelled` while holding
+   * the per-operation state lock so concurrent `query()` / `streamEvents()` calls
+   * can never observe the released execution lock and overwrite the receipt with `unknown`.
+   */
+  async cancelWithLock(
+    rawId: string,
+    workerToken: string,
+    terminateAndAwaitRelease: () => Promise<void>,
+    update: Omit<TerminalUpdate, 'state'>,
+  ): Promise<OperationReceipt> {
+    const id = validateOperationId(rawId);
+    return await this.withStateLock(id, async () => {
+      const dir = await this.opDir(id, false);
+      const receiptHandle = await dir.getFileHandle('receipt.json', { create: false });
+      const current = await readJsonFile<OperationReceipt>(receiptHandle);
+      if (isTerminalReceipt(current)) {
+        return current;
+      }
+      await terminateAndAwaitRelease();
+      return await this.markTerminalLocked(id, workerToken, {
+        ...update,
+        state: 'cancelled',
+      });
+    });
+  }
+
   async appendOutput(
     rawId: string,
     stream: OutputStreamName,
@@ -287,8 +382,7 @@ export class OperationStore {
     return { written: toWrite.byteLength, truncated };
   }
 
-  async query(rawId: string): Promise<OperationReceipt> {
-    const id = validateOperationId(rawId);
+  private async queryLocked(id: string): Promise<OperationReceipt> {
     let dir: DirectoryHandleLike;
     let receipt: OperationReceipt;
     try {
@@ -328,6 +422,11 @@ export class OperationStore {
     };
     await writeJsonFile(await dir.getFileHandle('receipt.json', { create: false }), unknownReceipt);
     return unknownReceipt;
+  }
+
+  async query(rawId: string): Promise<OperationReceipt> {
+    const id = validateOperationId(rawId);
+    return await this.withStateLock(id, () => this.queryLocked(id));
   }
 
   async readOutput(

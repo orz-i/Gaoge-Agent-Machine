@@ -21,6 +21,10 @@ export function workspaceLockName(id: string): string {
   return `gam-ws-${id}`;
 }
 
+export function workspaceIoLockName(id: string): string {
+  return `gam-ws-io-${id}`;
+}
+
 export class WorkspaceHandle {
   readonly id: string;
   private readonly dir: DirectoryHandleLike;

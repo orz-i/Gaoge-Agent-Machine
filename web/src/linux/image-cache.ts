@@ -43,6 +43,7 @@ export interface ResolvedLinuxManifest {
 export class LinuxImageCache {
   private readonly storage: StorageProvider;
   private readonly fetcher: FetchLike;
+  private readonly inflight = new Map<string, Promise<ResolvedImageAsset>>();
 
   constructor(
     storage: StorageProvider = createBrowserStorageProvider(),
@@ -62,49 +63,73 @@ export class LinuxImageCache {
     if (!SHA256_RE.test(expected)) {
       throw new GamError('invalid_id', `image asset ${spec.name} requires a 64-char lowercase hex SHA-256`);
     }
-    const fileName = `${expected}.bin`;
 
+    const pending = this.inflight.get(expected);
+    if (pending) {
+      const resolved = await pending;
+      return { name: spec.name, sha256: resolved.sha256, bytes: resolved.bytes.slice(), fromCache: true };
+    }
+
+    const task = this.resolveAssetLocked(spec, expected);
+    this.inflight.set(expected, task);
     try {
-      const dir = await this.cacheDir(false);
-      const fh = await dir.getFileHandle(fileName, { create: false });
-      const cached = await readFileBytes(fh);
-      if ((await sha256Hex(cached)) === expected) {
-        return { name: spec.name, sha256: expected, bytes: cached, fromCache: true };
-      }
-      await dir.removeEntry(fileName).catch(() => {});
-    } catch (err) {
-      if (!isNotFoundError(err)) {
-        throw err;
+      return await task;
+    } finally {
+      if (this.inflight.get(expected) === task) {
+        this.inflight.delete(expected);
       }
     }
+  }
 
-    let bytes: Uint8Array;
-    if (spec.bytes) {
-      bytes = spec.bytes;
-    } else if (spec.url) {
-      const resp = await this.fetcher(spec.url);
-      if (!resp.ok) {
-        throw new GamError(
-          'not_found',
-          `failed to fetch image asset ${spec.name} (${spec.url}): HTTP ${resp.status}`,
-        );
-      }
-      bytes = new Uint8Array(await resp.arrayBuffer());
-    } else {
-      throw new GamError('invalid_path', `image asset ${spec.name} requires url or bytes`);
-    }
+  private async resolveAssetLocked(spec: ImageAssetSpec, expected: string): Promise<ResolvedImageAsset> {
+    const fileName = `${expected}.bin`;
+    return await this.storage.locks.request(
+      `gam-cache-image-${expected}`,
+      { mode: 'exclusive' },
+      async () => {
+        try {
+          const dir = await this.cacheDir(false);
+          const fh = await dir.getFileHandle(fileName, { create: false });
+          const cached = await readFileBytes(fh);
+          if ((await sha256Hex(cached)) === expected) {
+            return { name: spec.name, sha256: expected, bytes: cached, fromCache: true };
+          }
+          await dir.removeEntry(fileName).catch(() => {});
+        } catch (err) {
+          if (!isNotFoundError(err)) {
+            throw err;
+          }
+        }
 
-    const actual = await sha256Hex(bytes);
-    if (actual !== expected) {
-      throw new GamError(
-        'integrity_mismatch',
-        `image asset ${spec.name} SHA-256 mismatch: expected ${expected}, got ${actual}`,
-      );
-    }
+        let bytes: Uint8Array;
+        if (spec.bytes) {
+          bytes = spec.bytes;
+        } else if (spec.url) {
+          const resp = await this.fetcher(spec.url);
+          if (!resp.ok) {
+            throw new GamError(
+              'not_found',
+              `failed to fetch image asset ${spec.name} (${spec.url}): HTTP ${resp.status}`,
+            );
+          }
+          bytes = new Uint8Array(await resp.arrayBuffer());
+        } else {
+          throw new GamError('invalid_path', `image asset ${spec.name} requires url or bytes`);
+        }
 
-    const dir = await this.cacheDir(true);
-    await writeFileBytes(await dir.getFileHandle(fileName, { create: true }), bytes);
-    return { name: spec.name, sha256: expected, bytes, fromCache: false };
+        const actual = await sha256Hex(bytes);
+        if (actual !== expected) {
+          throw new GamError(
+            'integrity_mismatch',
+            `image asset ${spec.name} SHA-256 mismatch: expected ${expected}, got ${actual}`,
+          );
+        }
+
+        const dir = await this.cacheDir(true);
+        await writeFileBytes(await dir.getFileHandle(fileName, { create: true }), bytes);
+        return { name: spec.name, sha256: expected, bytes, fromCache: false };
+      },
+    );
   }
 
   async resolveManifest(manifest: LinuxImageManifest): Promise<ResolvedLinuxManifest> {
