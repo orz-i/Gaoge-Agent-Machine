@@ -505,13 +505,30 @@ export class BrowserPosixMachine {
     }
 
     const startedAt = new Date().toISOString();
-    await this.ops.markRunning(id, workerToken, startedAt);
-    await this.syncWorkspaceToRuntime();
-
-    const proc = await this.adapter.spawn({
-      command: req.command,
-      stdin: req.input,
-    });
+    let proc: PosixProcessHandle;
+    try {
+      await this.ops.markRunning(id, workerToken, startedAt);
+      await this.syncWorkspaceToRuntime();
+      proc = await this.adapter.spawn({
+        command: req.command,
+        stdin: req.input,
+      });
+    } catch (err) {
+      // No supervisor owns this operation yet. Persist failure before releasing
+      // its liveness lock; the caller releases the workspace IO lease on error.
+      try {
+        await this.ops.markTerminal(id, workerToken, {
+          state: 'failed',
+          started_at: startedAt,
+          finished_at: new Date().toISOString(),
+          exit_code: -1,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        await lock.release();
+      }
+      throw err;
+    }
     const active: ActivePosixProc = {
       kind: 'adapter',
       proc,
