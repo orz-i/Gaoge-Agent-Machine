@@ -12,6 +12,31 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 describe('workspace shutdown persistence', () => {
+  for (const useWorker of [false, true]) {
+    it(`flushes an open POSIX terminal when the machine closes (useWorker=${useWorker})`, async () => {
+      const storage = createMemoryStorageProvider();
+      const wm = new WorkspaceManager(storage);
+      const ws = await wm.createWorkspace();
+      const handle = await wm.openWorkspace(ws.id);
+      const adapter = new BuiltInPosixAdapter();
+      await adapter.start(new Map());
+      const machine = new BrowserPosixMachine(handle, new OperationStore(storage), new BundleCache(storage), storage, adapter, { useWorker });
+      const term = await machine.openTerminal();
+      await new Promise<void>((resolve) => {
+        let output = '';
+        term.onData((chunk) => {
+          output += dec.decode(chunk);
+          if (output.includes('\r\nsaved\n/workspace $ ')) resolve();
+        });
+        term.write('echo saved > terminal.txt; cat terminal.txt\r');
+      });
+      await machine.close();
+      const reopened = await wm.openWorkspace(ws.id);
+      expect(dec.decode(await reopened.readFile('terminal.txt'))).toBe('saved\n');
+      await reopened.close();
+    });
+  }
+
   for (const backend of ['posix', 'linux'] as const) {
     it(`${backend}: preserves unsynced file API edits while flushing independent runtime edits`, async () => {
       const storage = createMemoryStorageProvider();

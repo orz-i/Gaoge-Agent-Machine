@@ -162,6 +162,31 @@ test.describe('GAM Browser Machine Tier 2 (browser-posix) & Full 3-Tier Relay', 
     expect(res.output).toContain('/workspace $');
   });
 
+  test('persists an open terminal when the default worker-backed machine closes', async ({ page }) => {
+    const saved = await page.evaluate(async () => {
+      const mgr = new window.__GAM__.BrowserMachineManager();
+      const ws = await mgr.workspaces.createWorkspace();
+      const machine = await mgr.createMachine({ backend: 'browser-posix', workspace: ws.id });
+      const term = await machine.openTerminal();
+      await new Promise<void>((resolve) => {
+        let output = '';
+        term.onData((chunk) => {
+          output += new TextDecoder().decode(chunk);
+          if (output.includes('\r\nsaved\n/workspace $ ')) resolve();
+        });
+        term.write('echo saved > terminal.txt; cat terminal.txt\r');
+      });
+      await machine.close();
+      const reopened = await mgr.workspaces.openWorkspace(ws.id);
+      try {
+        return new TextDecoder().decode(await reopened.readFile('terminal.txt'));
+      } finally {
+        await reopened.close();
+      }
+    });
+    expect(saved).toBe('saved\n');
+  });
+
   test('4. completes full 3-tier OPFS workspace relay: Tier 3 (linux) -> Tier 2 (posix) -> Tier 1 (wasi)', async ({ page }) => {
     const res = await page.evaluate(async () => {
       const mgr = new window.__GAM__.BrowserMachineManager();

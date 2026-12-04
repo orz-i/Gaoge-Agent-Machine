@@ -312,9 +312,9 @@ export class BrowserPosixMachine {
       terminal = new BrowserPosixTerminal(proc, async () => {
         this.activeTerminals.delete(terminal);
         try {
-          if (this.machineInfo.state === 'running') {
-            await this.flushWorkspaceFromRuntime().catch(() => {});
-          }
+          // Machine.close() marks the machine stopped before closing terminals,
+          // but their adapter is still alive and must persist its final edits.
+          await this.flushWorkspaceFromRuntime().catch(() => {});
         } finally {
           await ioLease.release();
         }
