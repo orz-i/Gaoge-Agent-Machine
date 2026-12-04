@@ -24,7 +24,7 @@ func TestWSLCGuestLifecycleFilesOperationsAndPTY(t *testing.T) {
 	defer cancel()
 
 	scope := "gam-wslc-it"
-	w, err := machine.OpenScopedWSLC(machine.WSLCOptions{WorkspaceVHDBytes: 64 << 20}, scope)
+	w, err := machine.OpenScopedWSLC(machine.WSLCOptions{WorkspaceVHDBytes: 64 << 20, AllowUnboundedPids: true}, scope)
 	if err != nil {
 		t.Fatalf("OpenScopedWSLC: %v", err)
 	}
@@ -121,12 +121,12 @@ func TestWSLCGuestLifecycleFilesOperationsAndPTY(t *testing.T) {
 		t.Fatalf("RemoveFile: %v", err)
 	}
 
-	// 2. Durable Operation: verify PR_SET_NO_NEW_PRIVS, CapEff=0, Seccomp=2, ulimit -u=128, --network none, non-zero exit, dedupe & conflict.
+	// 2. Durable Operation: verify PR_SET_NO_NEW_PRIVS, CapEff=0, Seccomp=2,
+	// --network none, non-zero exit, dedupe & conflict. PID isolation is explicitly unsupported.
 	secReq := machine.OperationRequest{
 		Command: machine.Command{
 			Args: []string{"/bin/sh", "-c", `
 grep -E "^(CapEff|NoNewPrivs|Seccomp):" /proc/self/status
-echo "ULIMIT=$(ulimit -u)"
 echo "ROUTES=$(ip route | wc -l)"
 printf "err-diag" >&2
 exit 7
@@ -157,7 +157,7 @@ exit 7
 		t.Fatalf("ReadOperationOutput stdout: %v", err)
 	}
 	outText := string(outChunk.Data)
-	for _, want := range []string{"CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "ULIMIT=128", "ROUTES=0"} {
+	for _, want := range []string{"CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "ROUTES=0"} {
 		if !strings.Contains(outText, want) {
 			t.Fatalf("security output missing %q:\n%s", want, outText)
 		}

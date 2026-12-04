@@ -23,6 +23,10 @@ const (
 	minVHDBytes     = 16 << 20 // 16 MiB minimum VHD size for usable ext4 formatting
 )
 
+// ErrWSLCPidsUnsupported reports that WSLC cannot provide the PID isolation
+// required by the container contract. RLIMIT_NPROC does not constrain UID 0.
+var ErrWSLCPidsUnsupported = errors.New("WSLC cannot enforce a PID limit for root workloads; use Docker or explicitly accept unbounded processes with AllowUnboundedPids (--wslc-allow-unbounded-pids)")
+
 // WSLCOptions configures a Windows WSL Containers (wslc.exe) backend.
 // WSLC runs each user's OCI Linux containers inside an isolated Hyper-V
 // session utility VM without requiring Docker Desktop.
@@ -32,8 +36,9 @@ const (
 //     /tmp and /dev/shm tmpfs, and --network none are enforced natively.
 //   - WSL2 kernels do not enforce cgroup memory.swap.max; swap limits are not
 //     enforced.
-//   - WSLC CLI has no --pids-limit flag; PidsLimit is enforced via
-//     --ulimit nproc=N:N (per-UID RLIMIT_NPROC rather than cgroup pids.max).
+//   - WSLC has no --pids-limit flag and root bypasses RLIMIT_NPROC. Workload
+//     execution fails closed unless AllowUnboundedPids explicitly accepts this
+//     limitation; an explicit ContainerConfig.PidsLimit is always rejected.
 //   - WSLC CLI has no --security-opt no-new-privileges flag; containers are
 //     created with GAM_GUEST_NO_NEW_PRIVS=1 so GAM guest-managed paths
 //     (SubmitOperation, StartTerminal, StartDesktop, and all HTTP/WS server
@@ -49,6 +54,10 @@ type WSLCOptions struct {
 	// WSLC's `vhd` volume driver with an OS-enforced hard disk quota in bytes
 	// (minimum 16 MiB). When zero, the default `guest` volume driver is used.
 	WorkspaceVHDBytes int64
+	// AllowUnboundedPids explicitly accepts that root workloads have no enforced
+	// process/thread limit. False rejects creation, start, and guest execution;
+	// inspection, stop, removal, and workspace management remain available.
+	AllowUnboundedPids bool
 }
 
 type wslcExecOutput struct {
@@ -183,10 +192,11 @@ func (r *osWSLCRunner) StartInteractive(ctx context.Context, args []string) (con
 // Containers CLI (wslc.exe) for the control plane and the GAM guest CLI over
 // `wslc exec -i` for files, durable operations, PTY terminals, and desktops.
 type WSLC struct {
-	runner            wslcRunner
-	session           string
-	scope             string
-	workspaceVHDBytes int64
+	runner             wslcRunner
+	session            string
+	scope              string
+	workspaceVHDBytes  int64
+	allowUnboundedPids bool
 }
 
 var _ ContainerBackend = (*WSLC)(nil)
@@ -222,15 +232,23 @@ func newWSLC(runner wslcRunner, opts WSLCOptions, scope string) (*WSLC, error) {
 		}
 	}
 	return &WSLC{
-		runner:            runner,
-		session:           session,
-		scope:             scope,
-		workspaceVHDBytes: opts.WorkspaceVHDBytes,
+		runner:             runner,
+		session:            session,
+		scope:              scope,
+		workspaceVHDBytes:  opts.WorkspaceVHDBytes,
+		allowUnboundedPids: opts.AllowUnboundedPids,
 	}, nil
 }
 
 // Close releases client state only; it does not stop containers or the WSLC session.
 func (w *WSLC) Close() error { return nil }
+
+func (w *WSLC) requireExecutionConsent() error {
+	if !w.allowUnboundedPids {
+		return ErrWSLCPidsUnsupported
+	}
+	return nil
+}
 
 func (w *WSLC) baseArgs(args ...string) []string {
 	if w.session == "" {
@@ -539,6 +557,12 @@ func (w *WSLC) inspectImage(ctx context.Context, ref string) (wslcImageInspect, 
 // image providing /bin/sh and sleep. Host bind mounts and image-declared
 // volumes are rejected; default network is disabled (--network none).
 func (w *WSLC) Create(ctx context.Context, cfg ContainerConfig) (ContainerInfo, error) {
+	if err := w.requireExecutionConsent(); err != nil {
+		return ContainerInfo{}, err
+	}
+	if cfg.PidsLimit != 0 {
+		return ContainerInfo{}, fmt.Errorf("%w: explicit PidsLimit=%d is unsupported even in compatibility mode", ErrWSLCPidsUnsupported, cfg.PidsLimit)
+	}
 	cfg, err := normalizeContainerConfig(cfg)
 	if err != nil {
 		return ContainerInfo{}, err
@@ -567,7 +591,6 @@ func (w *WSLC) Create(ctx context.Context, cfg ContainerConfig) (ContainerInfo, 
 		"--shm-size", formatBytesFlag(cfg.ShmSize),
 		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,noexec,size=%d,mode=1777", cfg.TmpfsSize),
 		"--cap-drop", "ALL",
-		"--ulimit", fmt.Sprintf("nproc=%d:%d", cfg.PidsLimit, cfg.PidsLimit),
 		"-v", cfg.Workspace + ":" + dockerWorkspacePath,
 		"-w", dockerWorkspacePath,
 		"-u", "0:0",
@@ -766,6 +789,9 @@ func (w *WSLC) ListMachines(ctx context.Context) ([]ContainerInfo, error) {
 }
 
 func (w *WSLC) Start(ctx context.Context, id string) error {
+	if err := w.requireExecutionConsent(); err != nil {
+		return err
+	}
 	c, err := w.inspectOwned(ctx, id)
 	if err != nil {
 		return err
@@ -795,6 +821,9 @@ func (w *WSLC) Remove(ctx context.Context, id string) error {
 // --- Execution & Shared GAM Guest Data Plane ---
 
 func (w *WSLC) inspectRunningID(ctx context.Context, id string) (string, error) {
+	if err := w.requireExecutionConsent(); err != nil {
+		return "", err
+	}
 	c, err := w.inspectOwned(ctx, id)
 	if err != nil {
 		return "", err
@@ -817,6 +846,9 @@ func (w *WSLC) Run(ctx context.Context, id string, req Command, streams Streams)
 		return ContainerResult{}, errors.New("command executable must not start with '-'")
 	}
 	if err := ctx.Err(); err != nil {
+		return ContainerResult{}, err
+	}
+	if err := w.requireExecutionConsent(); err != nil {
 		return ContainerResult{}, err
 	}
 	c, err := w.inspectOwned(ctx, id)
@@ -903,6 +935,9 @@ func (w *WSLC) hasGuestCapability(ctx context.Context, c wslcContainerInspect) b
 }
 
 func (w *WSLC) StartTerminal(ctx context.Context, id string, req Command, size TerminalSize) (*ContainerTerminal, error) {
+	if err := w.requireExecutionConsent(); err != nil {
+		return nil, err
+	}
 	if len(req.Args) == 0 || req.Args[0] == "" || size.Rows == 0 || size.Cols == 0 {
 		return nil, errors.New("command and positive terminal size required")
 	}
@@ -925,6 +960,9 @@ func (w *WSLC) StartTerminal(ctx context.Context, id string, req Command, size T
 }
 
 func (w *WSLC) StartDesktop(ctx context.Context, id string, opts DesktopOptions) (*Desktop, error) {
+	if err := w.requireExecutionConsent(); err != nil {
+		return nil, err
+	}
 	return startContainerDesktopWith(ctx, id, opts, func(ctx context.Context, id string) error {
 		c, err := w.inspectOwned(ctx, id)
 		if err != nil {

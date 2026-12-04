@@ -265,6 +265,6 @@ GAM-22～24 与 GAM-25～27 两条线可并行，也可与 M6 并行开发，但
 ### 12.2 诚实标注的内核与能力边界
 
 - WSL2 内核（实测 `6.18.58.1-1`）下容器内 `memory.swap.max=max`，不强制限制 swap；
-- WSLC CLI 无 `--pids-limit`，`PidsLimit` 通过 `--ulimit nproc=N:N`（按 UID 的 `RLIMIT_NPROC`）实施而非 cgroup `pids.max`；
+- 2026-12-04 更正：WSLC CLI 无 `--pids-limit`，且 UID 0 绕过 `RLIMIT_NPROC`；原 `ulimit=128` 观测不构成实际 PID 保护。默认拒绝创建、启动和执行；仅显式接受 `--wslc-allow-unbounded-pids` / `WSLCOptions.AllowUnboundedPids` 后启用无 PID 上限的兼容模式，始终拒绝显式 `PidsLimit` 请求；
 - WSLC 无 `--security-opt no-new-privileges` 与 `--init`，由 `GAM_GUEST_NO_NEW_PRIVS=1` 在 Guest Worker 进程级施加 `PR_SET_NO_NEW_PRIVS`（覆盖持久 Operation、交互式 PTY、Desktop 及全部 `gam serve` 接口；直连 `WSLC.Run` 不经由 `gam-guest`，`NoNewPrivs=0`）。
 - 独立复核后已修复真实 `wslc 3.0.5` `list --format json` NDJSON 字符串 `Labels` 反序列化缺陷、`wslcProcessTransport` 并发管道关闭竞态、前导 `-` 参数注入校验与非 scoped 卷归属复检，并补齐真机 `ListMachines` / `ListWorkspaces` / WebSocket PTY 与 `-race` 回归验证。

@@ -59,7 +59,7 @@ func withContainerClient(ctx context.Context, runtime, host string, wslcOpts mac
 	var backend machine.ContainerBackend
 	switch runtime {
 	case "", "docker":
-		if wslcOpts.Session != "" || wslcOpts.WorkspaceVHDBytes != 0 {
+		if wslcOpts.Session != "" || wslcOpts.WorkspaceVHDBytes != 0 || wslcOpts.AllowUnboundedPids {
 			return errors.New("WSLC flags require --runtime wslc")
 		}
 		backend, err = machine.OpenDocker(host)
@@ -90,6 +90,7 @@ func parseContainerOptions(action string, args []string, stderr io.Writer) (cont
 	flags.StringVar(&opts.host, "docker-host", "", "Docker Engine address (defaults to Docker environment)")
 	flags.StringVar(&opts.wslc.Session, "wslc-session", "", "optional WSLC session name (--runtime wslc)")
 	flags.Int64Var(&opts.wslc.WorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, "optional hard disk quota in bytes for WSLC VHD workspace")
+	flags.BoolVar(&opts.wslc.AllowUnboundedPids, "wslc-allow-unbounded-pids", false, "explicitly accept that WSLC root workloads have no enforced process limit")
 	flags.StringVar(&opts.id, "id", "", "GAM machine ID")
 	flags.StringVar(&opts.config.Image, "image", "", "preloaded Linux image")
 	flags.StringVar(&opts.config.Workspace, "workspace", "", "GAM workspace volume name")

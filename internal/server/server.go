@@ -117,7 +117,7 @@ func validateConfig(cfg Config) error {
 func validateContainerRuntimeConfig(cfg Config) error {
 	switch cfg.ContainerRuntime {
 	case "", "docker":
-		if cfg.WSLCOptions.Executable != "" || cfg.WSLCOptions.Session != "" || cfg.WSLCOptions.WorkspaceVHDBytes != 0 {
+		if cfg.WSLCOptions.Executable != "" || cfg.WSLCOptions.Session != "" || cfg.WSLCOptions.WorkspaceVHDBytes != 0 || cfg.WSLCOptions.AllowUnboundedPids {
 			return errors.New("WSLC options require ContainerRuntime=wslc")
 		}
 		return nil
@@ -127,6 +127,9 @@ func validateContainerRuntimeConfig(cfg Config) error {
 		}
 		if cfg.DockerHost != "" {
 			return errors.New("DockerHost cannot be used with ContainerRuntime=wslc")
+		}
+		if !cfg.WSLCOptions.AllowUnboundedPids {
+			return machine.ErrWSLCPidsUnsupported
 		}
 		return nil
 	default:

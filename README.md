@@ -115,6 +115,13 @@ printf hello | /tmp/gam container write --id "$id" result
 
 ### Windows WSL Containers (`--runtime wslc`)
 
+**PID isolation warning:** WSLC cannot enforce a process/thread limit for GAM's
+root workloads (`RLIMIT_NPROC` exempts UID 0). Creation, start, and guest execution
+are denied by default. Only trusted workloads may opt into unbounded processes
+with `--wslc-allow-unbounded-pids` (`WSLCOptions.AllowUnboundedPids` in Go).
+An explicit `--pids` / `PidsLimit` is rejected even with this opt-in; use Docker
+when an enforced PID limit is required. Inspection and cleanup do not need opt-in.
+
 On Windows 11 with `wslc.exe` (`>= 2.9.3`), build a Linux `gam` binary into a
 GAM guest image via `wslc build`, then pass `--runtime wslc` to `gam container`
 (and optionally `--wslc-session <name>` and `--wslc-workspace-vhd-bytes <bytes>`
@@ -133,11 +140,11 @@ Remove-Item -Recurse -Force $ctx
 
 # Create a 64 MiB VHD hard-quota workspace and run a WSLC Machine:
 $ws = (& "$bin\gam.exe" container workspace-create --runtime wslc --wslc-workspace-vhd-bytes 67108864).Trim()
-$info = & "$bin\gam.exe" container create --runtime wslc --image gaoge-agent-machine:wslc-dev --workspace $ws | ConvertFrom-Json
-& "$bin\gam.exe" container start --runtime wslc --id $info.id
-'hello' | & "$bin\gam.exe" container write --runtime wslc --id $info.id result
-& "$bin\gam.exe" container op-submit --runtime wslc --id $info.id --operation-id job1 -- /bin/sh -c 'cat result'
-& "$bin\gam.exe" container op-query --runtime wslc --id $info.id --operation-id job1
+$info = & "$bin\gam.exe" container create --runtime wslc --wslc-allow-unbounded-pids --image gaoge-agent-machine:wslc-dev --workspace $ws | ConvertFrom-Json
+& "$bin\gam.exe" container start --runtime wslc --wslc-allow-unbounded-pids --id $info.id
+'hello' | & "$bin\gam.exe" container write --runtime wslc --wslc-allow-unbounded-pids --id $info.id result
+& "$bin\gam.exe" container op-submit --runtime wslc --wslc-allow-unbounded-pids --id $info.id --operation-id job1 -- /bin/sh -c 'cat result'
+& "$bin\gam.exe" container op-query --runtime wslc --wslc-allow-unbounded-pids --id $info.id --operation-id job1
 & "$bin\gam.exe" container stop --runtime wslc --id $info.id
 & "$bin\gam.exe" container rm --runtime wslc --id $info.id
 & "$bin\gam.exe" container workspace-rm --runtime wslc --workspace $ws
@@ -163,7 +170,7 @@ Backend-specific resource and kernel differences:
 - **Windows WSLC (`wslc 3.0.5.0` / WSL2 kernel `6.18.58.1-1`):**
   - Supports OS-enforced workspace hard disk quotas via `--wslc-workspace-vhd-bytes` (`vhd` volume driver).
   - WSL2 kernel leaves `memory.swap.max=max` (swap is not capped by cgroup).
-  - WSLC CLI has no `--pids-limit`; `PidsLimit` is enforced via per-UID `--ulimit nproc=N:N`.
+  - WSLC CLI has no `--pids-limit`, and root bypasses `RLIMIT_NPROC`. Execution is denied unless `--wslc-allow-unbounded-pids` explicitly accepts **no PID limit**. Explicit `PidsLimit` requests are always rejected, not silently ignored.
   - WSLC CLI has no `--security-opt no-new-privileges` or `--init`; GAM sets `GAM_GUEST_NO_NEW_PRIVS=1` so guest workers atomically apply Linux `PR_SET_NO_NEW_PRIVS` across all OS threads before spawning workloads (covering durable operations, PTY terminals, desktops, and all `gam serve` endpoints). Direct `WSLC.Run` (`gam container run --runtime wslc`) bypasses `gam-guest` and therefore runs with `NoNewPrivs=0`. See [docs/WSL_WSLC_EVALUATION.md](docs/WSL_WSLC_EVALUATION.md).
 
 ## Durable operations
@@ -190,7 +197,7 @@ offset, and a completeness flag. State retention is managed by the operator.
 gam operation submit --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1 -- /bin/sh -c 'printf hello'
 gam operation query --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1
 gam operation output --state-dir /tmp/gam-state --workspace /tmp/gam-demo --id job1
-# Container (add --runtime wslc on Windows WSLC): use an existing running GAM guest.
+# Container (Windows WSLC requires --runtime wslc --wslc-allow-unbounded-pids): use an existing running GAM guest.
 gam container op-submit --id "$id" --operation-id job1 -- /bin/sh -c 'printf hello'
 gam container op-query --id "$id" --operation-id job1
 gam container op-output --id "$id" --operation-id job1 --offset 0
@@ -219,7 +226,7 @@ mkdir -p "$HOME/.config/gam" "$HOME/gam-workspace"
 To enable container Machines, rebuild the GAM guest and add `--docker-scope personal --image gaoge-agent-machine:dev` to the service command:
 
 - **Docker Engine (default):** `--container-runtime docker` (optional) with the desired Docker endpoint in `DOCKER_HOST` or `--docker-host`.
-- **Windows WSLC:** `--container-runtime wslc --docker-scope personal --image gaoge-agent-machine:wslc-dev` (optionally `--wslc-session <name>` and `--wslc-workspace-vhd-bytes 67108864`).
+- **Windows WSLC, trusted workloads without PID isolation only:** `--container-runtime wslc --wslc-allow-unbounded-pids --docker-scope personal --image gaoge-agent-machine:wslc-dev` (optionally `--wslc-session <name>` and `--wslc-workspace-vhd-bytes 67108864`). Without explicit acceptance of unbounded processes, server startup fails.
 
 Use a stable scope when restarting the service. Only allowlisted images and
 resources belonging to that scope are exposed. The Go Client is in `client/`;
@@ -324,7 +331,7 @@ Container Machines on Windows support two runtimes:
    and add the following flags to `gam serve`:
 
    ```powershell
-   #   --container-runtime wslc --docker-scope personal --image gaoge-agent-machine:wslc-dev `
+   #   --container-runtime wslc --wslc-allow-unbounded-pids --docker-scope personal --image gaoge-agent-machine:wslc-dev `
    #   --wslc-workspace-vhd-bytes 67108864
    ```
 

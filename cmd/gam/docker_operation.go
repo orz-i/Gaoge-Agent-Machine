@@ -33,6 +33,7 @@ func parseContainerOperationOptions(action string, args []string, stderr io.Writ
 	flags.StringVar(&opts.runtime, "runtime", "docker", "container runtime: docker (default) or wslc")
 	flags.StringVar(&opts.host, "docker-host", "", "Docker Engine address")
 	flags.StringVar(&opts.wslc.Session, "wslc-session", "", "optional WSLC session name (--runtime wslc)")
+	flags.BoolVar(&opts.wslc.AllowUnboundedPids, "wslc-allow-unbounded-pids", false, "explicitly accept that WSLC root workloads have no enforced process limit")
 	flags.StringVar(&opts.machineID, "id", "", "GAM machine ID")
 	flags.StringVar(&opts.id, "operation-id", "", "stable operation ID")
 	flags.StringVar(&opts.dir, "dir", ".", "relative working directory")

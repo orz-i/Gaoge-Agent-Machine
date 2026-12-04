@@ -257,7 +257,7 @@ func TestWSLCControlPlanePolicyAndWorkspaces(t *testing.T) {
 		},
 	}
 
-	w, err := newWSLC(runner, WSLCOptions{Session: "gam-test", WorkspaceVHDBytes: 64 << 20}, "scope1")
+	w, err := newWSLC(runner, WSLCOptions{Session: "gam-test", WorkspaceVHDBytes: 64 << 20, AllowUnboundedPids: true}, "scope1")
 	if err != nil {
 		t.Fatalf("newWSLC: %v", err)
 	}
@@ -297,10 +297,13 @@ func TestWSLCControlPlanePolicyAndWorkspaces(t *testing.T) {
 			break
 		}
 	}
-	for _, want := range []string{"--session", "gam-test", "--network", "none", "--cap-drop", "ALL", "--ulimit", "nproc=128:128", GuestNoNewPrivsEnv + "=1", imgID} {
+	for _, want := range []string{"--session", "gam-test", "--network", "none", "--cap-drop", "ALL", GuestNoNewPrivsEnv + "=1", imgID} {
 		if !slices.Contains(createCall, want) {
 			t.Fatalf("create args %v missing %q", createCall, want)
 		}
+	}
+	if slices.Contains(createCall, "--ulimit") || slices.Contains(createCall, "--pids-limit") {
+		t.Fatalf("must not advertise an unenforced PID limit: %v", createCall)
 	}
 
 	// Missing volume maps localized error to os.ErrNotExist.
@@ -396,6 +399,43 @@ func TestWSLCControlPlanePolicyAndWorkspaces(t *testing.T) {
 	}
 	if err := w.RemoveWorkspace(ctx, ws); err != nil {
 		t.Fatalf("RemoveWorkspace: %v", err)
+	}
+}
+
+func TestWSLCRequiresExplicitConsentForUnboundedPids(t *testing.T) {
+	t.Parallel()
+	runner := &fakeWSLCRunner{}
+	w, err := newWSLC(runner, WSLCOptions{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, createErr := w.Create(ctx, ContainerConfig{Image: "gam:guest", Workspace: "gam-workspace-test"})
+	startErr := w.Start(ctx, strings.Repeat("a", 64))
+	_, runErr := w.Run(ctx, strings.Repeat("a", 64), Command{Args: []string{"true"}}, Streams{})
+	_, terminalErr := w.StartTerminal(ctx, strings.Repeat("a", 64), Command{Args: []string{"sh"}}, TerminalSize{Rows: 24, Cols: 80})
+	_, desktopErr := w.StartDesktop(ctx, strings.Repeat("a", 64), DesktopOptions{})
+	_, operationErr := w.SubmitOperation(ctx, strings.Repeat("a", 64), "op-consent", OperationRequest{Command: Command{Args: []string{"true"}}})
+	for action, err := range map[string]error{
+		"create": createErr, "start": startErr, "run": runErr,
+		"terminal": terminalErr, "desktop": desktopErr, "operation": operationErr,
+	} {
+		if !errors.Is(err, ErrWSLCPidsUnsupported) {
+			t.Errorf("%s: expected explicit PID risk consent requirement, got %v", action, err)
+		}
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("unsafe execution must fail before CLI dispatch: %v", runner.calls)
+	}
+	compat, err := newWSLC(runner, WSLCOptions{AllowUnboundedPids: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compat.Create(ctx, ContainerConfig{Image: "gam:guest", Workspace: "gam-workspace-test", PidsLimit: 16}); !errors.Is(err, ErrWSLCPidsUnsupported) {
+		t.Fatalf("explicit PidsLimit must never be silently ignored, got %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("unsupported explicit PID limit reached CLI: %v", runner.calls)
 	}
 }
 

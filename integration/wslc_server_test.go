@@ -32,7 +32,7 @@ func TestServerWSLCContainerLifecycleAndRestartRecovery(t *testing.T) {
 		ContainerRuntime: "wslc",
 		DockerScope:      "gam-wslc-srv-it",
 		AllowedImages:    []string{image},
-		WSLCOptions:      machine.WSLCOptions{WorkspaceVHDBytes: 64 << 20},
+		WSLCOptions:      machine.WSLCOptions{WorkspaceVHDBytes: 64 << 20, AllowUnboundedPids: true},
 	}
 
 	srv1, err := server.New(cfg)

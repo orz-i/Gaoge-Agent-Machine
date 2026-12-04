@@ -7,6 +7,14 @@
 
 ---
 
+## 2026-12-04 安全更正
+
+原记录仅核对 `ulimit -u=128`，未证明进程数实际受到限制。GAM 使用 UID 0，
+绕过 `RLIMIT_NPROC`，即使 `--cap-drop ALL` 也不能将其视为 PID 隔离。
+现实现默认拒绝创建、启动及执行工作负载；仅显式设置 `AllowUnboundedPids` /
+`--wslc-allow-unbounded-pids` 后允许无 PID 上限的兼容模式，且始终拒绝显式 `PidsLimit` 请求。
+以下原生观测值是历史记录，不代表本次更正已在 Windows 上重新验收。
+
 ## 1. 核心结论
 
 1. **WSL（`wsl.exe` 发行版）：不建议新增“Windows 宿主驱动 WSL 发行版”的独立后端。**
@@ -21,7 +29,7 @@
    - 本机实测证实 `wslc.exe exec -i` 对 65,547 字节含 NUL / LF / CRLF / Ctrl-Z（`0x1a`）/ 高位字节的原始二进制流 **SHA-256 100% 字节保真**，且精确透传退出码与分离的 stdout/stderr。
    - 复用 `gam-guest`（经 `wslc.exe exec -i` 通信）可彻底绕开 WSLC 无公开 Docker HTTP Socket、无 `ExecResize` API、杀死 `wslc.exe` 客户端会留孤儿进程等全部短板，且保持 Go 侧 **零 CGO、零 WinRT/C# 混编、零新增第三方依赖**。
 5. **必须诚实披露三项内核/参数级安全差异并做对应缓解：**
-   - 实测 WSL2 内核 `6.18.58.1-1` 下容器内 `memory.swap.max=max`（不支持 cgroup swap 限制，且会话存在 `swap.vhdx`）与 `pids.max=max`（WSLC CLI 无 `--pids-limit`，需改用 `--ulimit nproc` 兜底）；
+   - 实测 WSL2 内核 `6.18.58.1-1` 下容器内 `memory.swap.max=max`（不支持 cgroup swap 限制，且会话存在 `swap.vhdx`）与 `pids.max=max`（WSLC CLI 无 `--pids-limit`，UID 0 又不受 `RLIMIT_NPROC` 约束；默认失败关闭，不以 `nproc` 冒充 PID 保护）；
    - `NoNewPrivs` 默认为 `0`（WSLC CLI 无 `--security-opt no-new-privileges`），已通过在 `gam-guest` 启动子进程前显式调用 `prctl(PR_SET_NO_NEW_PRIVS, 1)` 补齐（覆盖所有 Guest 托管路径：持久 Operation、交互式 PTY、Desktop 与全部 `gam serve` HTTP/WebSocket 入口；直连 CLI `WSLC.Run` / `gam container run --runtime wslc` 不经由 `gam-guest`，仍为 `NoNewPrivs=0`）；
    - `wslc create` 无 `--init` 参数，需由容器内极简 init 或 `gam-guest` 负责僵尸进程回收。
 
@@ -95,7 +103,7 @@ wslc create --name gam-probe-c1 -l org.gaoge.gam.resource=machine-v1 \
 | `/sys/fs/cgroup/memory.max` | `268435456`（256 MiB） | **达标**（硬内存上限真实生效） |
 | `/sys/fs/cgroup/memory.swap.max` | `max` | **差异**：WSL2 内核不支持 cgroup swap 限制 |
 | `/sys/fs/cgroup/pids.max` | `max` | **差异**：WSLC CLI 无 `--pids-limit` |
-| `ulimit -u` | `128` | **部分缓解**：`--ulimit nproc=128:128` 生效（按 UID 计数，非 cgroup 级） |
+| `ulimit -u` | `128` | **仅数值设置成功**：UID 0 不受 `RLIMIT_NPROC` 约束，不能证明进程数受到限制（2026-12-04 更正） |
 | `/proc/self/status` Capabilities | `CapInh/Prm/Eff/Bnd/Amb` 全为 `0000000000000000` | **达标**（`--cap-drop ALL` 完全生效） |
 | `/proc/self/status` `Seccomp` | `2`（filter 模式） | **达标**（默认启用 Seccomp 策略） |
 | `/proc/self/status` `NoNewPrivs` | `0` | **差异**：无 `--security-opt`，需由 `gam-guest` 进程级补齐 |
@@ -122,7 +130,7 @@ wslc create --name gam-probe-c1 -l org.gaoge.gam.resource=machine-v1 \
 | 持久化 Workspace 磁盘配额 | 暂不支持硬配额 | **支持 `-d vhd -o SizeBytes=...` 硬配额**（可选，默认可兼容 `guest` 或定容 `vhd`） | 需在配置中明确默认大小或 opt-in 开关 |
 | CPU / Memory / tmpfs / shm | 完整 cgroup v2 | 完整支持 `--cpus` / `-m` / `--tmpfs` / `--shm-size` | 与 `normalizeContainerConfig` 共享校验 |
 | MemorySwap 限制 | `MemorySwap == Memory`（禁 swap） | WSL2 内核 `memory.swap.max=max`（不可限） | **诚实声明边界**：不能假装禁用了 swap；在 `wslc` 后端文档与能力说明中显式标注 |
-| PIDs 限制 | cgroup `pids.max` | `--ulimit nproc=N:N`（按 UID 生效） | 启用 `--ulimit nproc`，并如实标注其为 RLIMIT_NPROC 而非 cgroup `pids.max` |
+| PIDs 限制 | cgroup `pids.max` | UID 0 下无有效 PID 上限 | 默认拒绝工作负载执行；仅显式接受 `--wslc-allow-unbounded-pids` 后启用兼容模式，始终拒绝显式 `PidsLimit`；需要 PID 隔离时使用 Docker |
 | `NoNewPrivs` 与僵尸回收 | `no-new-privileges:true` + `Init: true` | WSLC CLI 无对应 flag | 由 `gam-guest` 启动子进程前调用 `PR_SET_NO_NEW_PRIVS` + 极简 PID 1 / `gam-guest` 回收子进程 |
 | 文件 API / 持久 Operation / PTY / Desktop | `gam-guest` 经 Docker Exec Attach 流 | **`gam-guest` 经 `wslc.exe exec -i` 二进制流** | 100% 复用现有 `gam-guest` 协议与测试契约 |
 

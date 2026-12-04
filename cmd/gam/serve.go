@@ -98,6 +98,7 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	flags.StringVar(&opts.config.DockerHost, "docker-host", "", "operator-selected Docker Engine address")
 	flags.StringVar(&opts.config.WSLCOptions.Session, "wslc-session", "", "optional WSLC session name (--container-runtime=wslc)")
 	flags.Int64Var(&opts.config.WSLCOptions.WorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, "optional hard disk quota in bytes for WSLC VHD workspaces (0: guest driver)")
+	flags.BoolVar(&opts.config.WSLCOptions.AllowUnboundedPids, "wslc-allow-unbounded-pids", false, "explicitly accept that WSLC root workloads have no enforced process limit")
 	flags.BoolVar(&opts.config.AllowBridge, "allow-bridge", false, "allow explicit container bridge networking")
 	var images, browserOrigins imageFlags
 	flags.Var(&images, "image", "allowed preloaded container image (repeatable)")
@@ -112,7 +113,7 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	if opts.config.Workspace == "" && opts.config.StateDir != "" {
 		return opts, errors.New("--state-dir requires --workspace")
 	}
-	hasWSLCFlags := opts.config.ContainerRuntime == "wslc" || opts.config.WSLCOptions.Session != "" || opts.config.WSLCOptions.WorkspaceVHDBytes != 0
+	hasWSLCFlags := opts.config.ContainerRuntime == "wslc" || opts.config.WSLCOptions.Session != "" || opts.config.WSLCOptions.WorkspaceVHDBytes != 0 || opts.config.WSLCOptions.AllowUnboundedPids
 	if opts.config.DockerScope == "" && (opts.config.DockerHost != "" || len(images) > 0 || opts.config.AllowBridge || hasWSLCFlags) {
 		return opts, errors.New("docker flags require --docker-scope")
 	}

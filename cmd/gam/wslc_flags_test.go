@@ -21,6 +21,9 @@ func TestContainerAndServeWSLCFlagValidation(t *testing.T) {
 	if err := runContainer(context.Background(), []string{"workspace-create", "--runtime", "bogus"}, nil, &bytes.Buffer{}, &stderr); err == nil || !strings.Contains(err.Error(), "unknown container runtime") {
 		t.Fatalf("expected unknown runtime error, got %v", err)
 	}
+	if err := runContainer(context.Background(), []string{"workspace-create", "--wslc-allow-unbounded-pids"}, nil, &bytes.Buffer{}, &stderr); err == nil || !strings.Contains(err.Error(), "--runtime wslc") {
+		t.Fatalf("expected WSLC-only consent flag rejection, got %v", err)
+	}
 
 	// Serve: --container-runtime wslc requires --docker-scope.
 	if _, err := parseServeOptions([]string{"--container-runtime", "wslc"}, &stderr); err == nil || !strings.Contains(err.Error(), "--docker-scope") {
@@ -31,12 +34,13 @@ func TestContainerAndServeWSLCFlagValidation(t *testing.T) {
 		"--docker-scope", "wslc-scope",
 		"--wslc-session", "gam",
 		"--wslc-workspace-vhd-bytes", "67108864",
+		"--wslc-allow-unbounded-pids",
 		"--image", "gam:guest",
 	}, &stderr)
 	if err != nil {
 		t.Fatalf("parseServeOptions wslc: %v", err)
 	}
-	if opts.config.ContainerRuntime != "wslc" || opts.config.WSLCOptions.Session != "gam" || opts.config.WSLCOptions.WorkspaceVHDBytes != 67108864 {
+	if opts.config.ContainerRuntime != "wslc" || opts.config.WSLCOptions.Session != "gam" || opts.config.WSLCOptions.WorkspaceVHDBytes != 67108864 || !opts.config.WSLCOptions.AllowUnboundedPids {
 		t.Fatalf("unexpected parsed serve config: %+v", opts.config)
 	}
 }
