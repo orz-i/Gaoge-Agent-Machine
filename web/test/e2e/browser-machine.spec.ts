@@ -449,4 +449,53 @@ test.describe('GAM Browser Machine (Phase 0 + Tier 1 real-browser acceptance)', 
     expect(res.spinState).toBe('cancelled');
     expect(res.persistedAfterClose).toBe('2');
   });
+
+  test('7. hard-bounds WASI memory.grow in Tier 1 and POSIX Workers before any guest execution', async ({ page }) => {
+    await page.goto('/coi.html');
+    await page.waitForFunction(() => Boolean(window.__GAM__));
+    const results = await page.evaluate(async () => {
+      const mgr = new window.__GAM__.BrowserMachineManager();
+      const build = window.__GAM__.fixtures.buildWasiMemoryGrowModule;
+      const bytes = {
+        unbounded: build(),
+        declared: build({ maximumPages: 10 }),
+        startup: build({ startSection: true }),
+        initial: build({ initialPages: 4, growths: [] }),
+      };
+      const modules: Record<string, { name: string; bytes: Uint8Array; sha256: string }> = {};
+      for (const [name, data] of Object.entries(bytes)) {
+        modules[name] = { name: `${name}.wasm`, bytes: data, sha256: await window.__GAM__.sha256Hex(data) };
+      }
+      const results = [];
+      for (const backend of ['browser-wasi', 'browser-posix'] as const) {
+        const ws = await mgr.workspaces.createWorkspace();
+        const machine = await mgr.createMachine({ backend, workspace: ws.id, modules, maxMemoryPages: 1 });
+        const bounded = [];
+        for (const name of ['unbounded', 'declared', 'startup']) {
+          const result = await machine.run({ command: { args: [name] } });
+          bounded.push({ state: result.receipt.state, exitCode: result.result.exit_code });
+        }
+        const excessive = await machine.run({ command: { args: ['initial'] } });
+        const error = excessive.receipt.error ?? new TextDecoder().decode(excessive.stderr);
+        await machine.close();
+        const cached = await mgr.bundles.resolve(modules.unbounded!);
+        results.push({
+          backend, bounded, excessiveState: excessive.receipt.state, error,
+          originalHashPreserved: await window.__GAM__.sha256Hex(cached.bytes) === modules.unbounded!.sha256,
+        });
+      }
+      return results;
+    });
+    expect(results).toHaveLength(2);
+    for (const result of results) {
+      expect(result.bounded, result.backend).toEqual([
+        { state: 'succeeded', exitCode: 0 },
+        { state: 'succeeded', exitCode: 0 },
+        { state: 'succeeded', exitCode: 0 },
+      ]);
+      expect(result.excessiveState, result.backend).toBe('failed');
+      expect(result.error, result.backend).toContain('exceeds limit');
+      expect(result.originalHashPreserved, result.backend).toBe(true);
+    }
+  });
 });

@@ -1,4 +1,5 @@
 import { MAX_OPERATION_OUTPUT, type OutputStreamName } from '../types.js';
+import { compileWasiModule } from './memory-limit.js';
 import {
   ERRNO_BADF,
   ERRNO_INVAL,
@@ -52,6 +53,7 @@ export interface WasiRunOptions {
   cwd?: string;
   stdin?: Uint8Array;
   vfs: SandboxVfs;
+  /** Hard wasm32 linear-memory cap (64 KiB pages), applied before instantiation. */
   maxMemoryPages?: number;
   onOutput?: (stream: OutputStreamName, chunk: Uint8Array) => void;
 }
@@ -682,9 +684,7 @@ export async function runWasiPreview1(
     },
   };
 
-  const wasmCopy = new Uint8Array(wasmBytes.byteLength);
-  wasmCopy.set(wasmBytes);
-  const compiled = await WebAssembly.compile(wasmCopy.buffer);
+  const compiled = await compileWasiModule(wasmBytes, options.maxMemoryPages);
   const instance = await WebAssembly.instantiate(compiled, {
     wasi_snapshot_preview1: wasiImports,
   });

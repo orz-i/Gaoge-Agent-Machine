@@ -13,6 +13,7 @@ import {
   buildWasiEchoModule,
   buildWasiFileWriteModule,
   buildWasiInfiniteLoopModule,
+  buildWasiMemoryGrowModule,
 } from '../test/fixtures/wasi-fixtures.js';
 
 declare global {
@@ -31,6 +32,7 @@ declare global {
         buildWasiEchoModule: typeof buildWasiEchoModule;
         buildWasiFileWriteModule: typeof buildWasiFileWriteModule;
         buildWasiInfiniteLoopModule: typeof buildWasiInfiniteLoopModule;
+        buildWasiMemoryGrowModule: typeof buildWasiMemoryGrowModule;
       };
       clearAllOpfs: () => Promise<void>;
     };
@@ -58,6 +60,7 @@ window.__GAM__ = {
     buildWasiEchoModule,
     buildWasiFileWriteModule,
     buildWasiInfiniteLoopModule,
+    buildWasiMemoryGrowModule,
   },
   clearAllOpfs,
 };

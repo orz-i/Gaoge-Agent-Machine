@@ -134,6 +134,56 @@ export function buildWasiEchoModule(message: string, exitCode = 0, memoryPages =
   return buildWasm([typeSec, importSec, funcSec, memSec, exportSec, codeSec, dataSec]);
 }
 
+/** No host calls: assert memory.grow results inside Wasm, including its start section. */
+export function buildWasiMemoryGrowModule(options: {
+  initialPages?: number;
+  maximumPages?: number;
+  growths?: { pages: number; expectedPreviousPages: number }[];
+  startSection?: boolean;
+  memoryCount?: number;
+  memoryFlags?: number;
+  importedMemory?: boolean;
+} = {}): Uint8Array {
+  const flags = options.memoryFlags ?? (options.maximumPages === undefined ? 0 : 1);
+  const limits = [
+    ...uleb(flags),
+    ...uleb(options.initialPages ?? 1),
+    ...((flags & 1) !== 0 ? uleb(options.maximumPages ?? 1) : []),
+  ];
+  const sections = [section(1, vec([funcType([], [])]))];
+  if (options.importedMemory) {
+    sections.push(section(2, vec([[...str('env'), ...str('memory'), 0x02, ...limits]])));
+  }
+  sections.push(section(3, vec(options.startSection ? [[0], [0]] : [[0]])));
+  if (!options.importedMemory) {
+    sections.push(section(5, vec(Array.from({ length: options.memoryCount ?? 1 }, () => limits))));
+  }
+  sections.push(section(7, vec([
+    exportItem('memory', 0x02, 0),
+    exportItem('_start', 0x00, options.startSection ? 1 : 0),
+  ])));
+  if (options.startSection) sections.push(section(8, [0]));
+  const body = [0x00]; // 0 locals
+  for (const growth of options.growths ?? [{ pages: 3, expectedPreviousPages: -1 }]) {
+    body.push(
+      ...i32Const(growth.pages),
+      0x40, 0x00, // memory.grow 0
+      ...i32Const(growth.expectedPreviousPages),
+      0x47, // i32.ne
+      0x04, 0x40, // if (result != expected)
+      0x00, // unreachable
+      0x0b, // end if
+    );
+  }
+  body.push(0x0b);
+  const bodies = [[...uleb(body.length), ...body]];
+  if (options.startSection) bodies.push([0x02, 0x00, 0x0b]); // empty _start
+  sections.push(section(10, vec(bodies)));
+  // Preserve unrelated sections, including multi-byte lengths, during rewriting.
+  sections.push(section(0, [...str('memory-limit-fixture'), ...new Array<number>(150).fill(0)]));
+  return buildWasm(sections);
+}
+
 /**
  * Emits a WASI P1 module that writes `banner` to stdout then spins forever (`loop br 0`).
  * Used to verify true `worker.terminate()` hard cancellation and reload `unknown` semantics.

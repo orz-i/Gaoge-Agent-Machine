@@ -38,6 +38,15 @@ share:
 | Tier 2 | `browser-posix` | Yes | Pluggable `PosixRuntimeAdapter` (`BuiltInPosixAdapter` POSIX shell + WASI/QuickJS pipelines, `WasmerPosixAdapter`, zero-commercial-dependency `WebContainerPosixAdapter`) + `BrowserPosixTerminal` |
 | Tier 3 | `browser-linux` | Yes | Pluggable `LinuxVmEngine` (`V86LinuxEngine` with Virtio-9P sync, `Container2WasmEngine`) + `BrowserLinuxTerminal` (`@xterm/xterm`) |
 
+The built-in WASI P1 runner enforces `maxMemoryPages` (64 KiB per page) before
+instantiation by adding or tightening the module's memory maximum. The engine
+then rejects `memory.grow` beyond that cap with `-1`, including in Wasm start
+sections; an excessive initial size is rejected before allocation. Smaller
+module-declared maxima are preserved. With a configured limit, only a single
+module-defined, unshared wasm32 memory is supported; imported, shared, memory64,
+and multi-memory declarations fail closed. This limits linear memory, not total
+browser/Worker memory or the separate QuickJS/Pyodide heaps.
+
 ## Wire contract alignment
 
 Types and limits in [`src/types.ts`](src/types.ts) (`MAX_UPLOAD_BYTES`,
