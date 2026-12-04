@@ -35,6 +35,7 @@ interface ActiveLinuxOperation {
   cancelled: boolean;
   finished: boolean;
   cancelResolve: () => void;
+  done: Promise<void>;
 }
 
 export interface BrowserLinuxMachineOptions {
@@ -57,6 +58,8 @@ export class BrowserLinuxMachine {
   private activeOp: ActiveLinuxOperation | null = null;
   private activeTerminal: BrowserLinuxTerminal | null = null;
   private readonly pendingWorkspaceChanges = new PendingWorkspaceChanges();
+  private submissionTail: Promise<void> = Promise.resolve();
+  private pendingSubmissions = 0;
 
   constructor(
     workspaceHandle: WorkspaceHandle,
@@ -180,7 +183,7 @@ export class BrowserLinuxMachine {
     if (this.activeTerminal) {
       throw new GamError('conflict', 'an interactive terminal session is already active on this machine');
     }
-    if (this.activeOp && !this.activeOp.finished) {
+    if (this.pendingSubmissions > 0 || this.activeOp) {
       throw new GamError('conflict', 'cannot open interactive terminal while a serial operation is active');
     }
     const term = new BrowserLinuxTerminal(
@@ -206,6 +209,24 @@ export class BrowserLinuxMachine {
 
   async submitOperation(id: string, req: OperationRequest): Promise<OperationReceipt> {
     this.ensureRunning();
+    // Reserve the startup gate synchronously, before any OPFS await. Concurrent
+    // retries queue behind the handoff so deduplication never probes a worker
+    // that has not acquired its execution lock yet.
+    const previous = this.submissionTail;
+    let release!: () => void;
+    this.submissionTail = new Promise<void>((resolve) => { release = resolve; });
+    this.pendingSubmissions++;
+    try {
+      await previous;
+      this.ensureRunning();
+      return await this.submitOperationLocked(id, req);
+    } finally {
+      this.pendingSubmissions--;
+      release();
+    }
+  }
+
+  private async submitOperationLocked(id: string, req: OperationRequest): Promise<OperationReceipt> {
     if (this.activeTerminal) {
       throw new GamError('conflict', 'close the active interactive terminal before submitting an operation');
     }
@@ -223,7 +244,7 @@ export class BrowserLinuxMachine {
       return existing;
     }
 
-    if (this.activeOp && !this.activeOp.finished) {
+    if (this.activeOp) {
       throw new GamError('conflict', `another operation (${this.activeOp.id}) is currently using the VM serial console`);
     }
 
@@ -241,38 +262,43 @@ export class BrowserLinuxMachine {
     const sentinel = randomHex(16);
     const parser = new SerialFrameParser(sentinel);
     const startedAt = new Date().toISOString();
-    await this.ops.markRunning(id, reserved.workerToken, startedAt);
-
     let resolveDone!: () => void;
     const donePromise = new Promise<void>((r) => {
       resolveDone = r;
     });
 
-    let active!: ActiveLinuxOperation;
-    const unsubscribe = this.engine.onSerialOutput((chunk) => {
-      if (active.cancelled || active.finished) return;
-      const parsed = parser.feed(chunk);
-      if (parsed) {
-        active.finished = true;
-        unsubscribe();
-        void this.completeOperation(active, startedAt, parsed).finally(() => resolveDone());
-      }
-    });
-
-    active = {
-      id,
-      workerToken: reserved.workerToken,
-      lock,
-      unsubscribe,
-      cancelled: false,
-      finished: false,
-      cancelResolve: resolveDone,
-    };
-    this.activeOp = active;
-
-    // Hydrate OPFS workspace into guest 9pfs and dispatch framed command.
+    let active: ActiveLinuxOperation | undefined;
     try {
+      await this.ops.markRunning(id, reserved.workerToken, startedAt);
+      const unsubscribe = this.engine.onSerialOutput((chunk) => {
+        if (!active || active.cancelled || active.finished) return;
+        const parsed = parser.feed(chunk);
+        if (parsed) {
+          active.finished = true;
+          unsubscribe();
+          // A storage failure leaves an honest unknown receipt once the
+          // execution lock is released; do not leak an unhandled rejection.
+          void this.completeOperation(active, startedAt, parsed)
+            .catch(() => {})
+            .finally(resolveDone);
+        }
+      });
+      active = {
+        id,
+        workerToken: reserved.workerToken,
+        lock,
+        unsubscribe,
+        cancelled: false,
+        finished: false,
+        cancelResolve: resolveDone,
+        done: donePromise,
+      };
+      this.activeOp = active;
+
+      // Hydrate OPFS workspace into guest 9pfs and dispatch framed command.
       await this.syncWorkspaceToGuest();
+      if (active.cancelled) return await this.ops.query(id);
+      this.ensureRunning();
       const script = buildSerialCommandScript({
         sentinel,
         command: req.command,
@@ -281,22 +307,25 @@ export class BrowserLinuxMachine {
       });
       this.engine.sendSerial(script);
     } catch (err) {
-      active.finished = true;
-      unsubscribe();
-      this.activeOp = null;
-      await this.ops.markTerminal(id, reserved.workerToken, {
-        state: 'failed',
-        started_at: startedAt,
-        finished_at: new Date().toISOString(),
-        exit_code: -1,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      await lock.release();
-      resolveDone();
+      if (active) {
+        active.finished = true;
+        active.unsubscribe();
+      }
+      try {
+        await this.ops.markTerminal(id, reserved.workerToken, {
+          state: 'failed',
+          started_at: startedAt,
+          finished_at: new Date().toISOString(),
+          exit_code: -1,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (this.activeOp === active) this.activeOp = null;
+        await lock.release();
+        resolveDone();
+      }
     }
 
-    // Keep reference to avoid unhandled rejections; callers query/stream independently.
-    void donePromise;
     return await this.ops.query(id);
   }
 
@@ -322,21 +351,22 @@ export class BrowserLinuxMachine {
     } catch (err) {
       flushErr = err instanceof Error ? err.message : String(err);
     } finally {
-      if (!active.cancelled) {
-        await this.ops.markTerminal(active.id, active.workerToken, {
-          state: flushErr === undefined && parsed.exitCode === 0 ? 'succeeded' : 'failed',
-          started_at: startedAt,
-          finished_at: new Date().toISOString(),
-          exit_code: flushErr === undefined ? parsed.exitCode : -1,
-          error: flushErr,
-          stdout_truncated: stdoutTruncated,
-          stderr_truncated: stderrTruncated,
-        });
+      try {
+        if (!active.cancelled) {
+          await this.ops.markTerminal(active.id, active.workerToken, {
+            state: flushErr === undefined && parsed.exitCode === 0 ? 'succeeded' : 'failed',
+            started_at: startedAt,
+            finished_at: new Date().toISOString(),
+            exit_code: flushErr === undefined ? parsed.exitCode : -1,
+            error: flushErr,
+            stdout_truncated: stdoutTruncated,
+            stderr_truncated: stderrTruncated,
+          });
+        }
+      } finally {
+        if (this.activeOp === active) this.activeOp = null;
+        await active.lock.release();
       }
-      if (this.activeOp === active) {
-        this.activeOp = null;
-      }
-      await active.lock.release();
     }
   }
 
@@ -350,24 +380,43 @@ export class BrowserLinuxMachine {
       return await this.ops.query(id);
     }
 
-    return await this.ops.cancelWithLock(
-      id,
-      active.workerToken,
-      async () => {
-        active.cancelled = true;
-        active.finished = true;
-        active.unsubscribe();
-        this.activeOp = null;
-        this.engine.interrupt();
+    // Claim cancellation before awaiting storage, so serial completion cannot
+    // start a competing workspace flush while cancellation releases its lock.
+    active.cancelled = true;
+    active.finished = true;
+    let interrupted = false;
+    const terminate = async (): Promise<void> => {
+      try {
+        if (!interrupted) {
+          interrupted = true;
+          active.unsubscribe();
+          this.engine.interrupt();
+        }
+      } finally {
         await active.lock.release();
+      }
+    };
+    try {
+      return await this.ops.cancelWithLock(
+        id,
+        active.workerToken,
+        terminate,
+        {
+          finished_at: new Date().toISOString(),
+          exit_code: -1,
+          signal: 'SIGINT',
+        },
+      );
+    } finally {
+      // Storage can fail before cancelWithLock invokes terminate. Never leave
+      // the serial console or close() waiting on an abandoned live operation.
+      try {
+        await terminate();
+      } finally {
+        if (this.activeOp === active) this.activeOp = null;
         active.cancelResolve();
-      },
-      {
-        finished_at: new Date().toISOString(),
-        exit_code: -1,
-        signal: 'SIGINT',
-      },
-    );
+      }
+    }
   }
 
   readOutput(
@@ -445,14 +494,19 @@ export class BrowserLinuxMachine {
       return;
     }
     this.machineInfo = { ...this.machineInfo, state: 'stopped' };
+    // Let in-flight startup unwind before cancellation/destruction; queued
+    // submissions recheck the stopped state and cannot dispatch new commands.
+    await this.submissionTail;
 
     if (this.activeTerminal) {
       await this.activeTerminal.close();
       this.activeTerminal = null;
     }
 
-    if (this.activeOp && !this.activeOp.finished) {
-      await this.cancelOperation(this.activeOp.id).catch(() => {});
+    const active = this.activeOp;
+    if (active) {
+      if (!active.finished) await this.cancelOperation(active.id).catch(() => {});
+      await active.done;
     }
 
     // Flush any pending guest workspace writes back to OPFS before tearing down the VM.

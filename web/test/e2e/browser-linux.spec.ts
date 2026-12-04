@@ -137,6 +137,7 @@ test.describe('GAM Browser Machine Tier 3 (browser-linux real-browser acceptance
       const listeners = new Set<(c: Uint8Array) => void>();
       let hangNext = false;
       let interrupts = 0;
+      let commandsSent = 0;
 
       const emit = (s: string) => {
         const b = new TextEncoder().encode(s);
@@ -156,6 +157,7 @@ test.describe('GAM Browser Machine Tier 3 (browser-linux real-browser acceptance
             return;
           }
           const sentinel = m[1]!;
+          commandsSent++;
           queueMicrotask(() => {
             emit(`GAM_START:${sentinel}\r\n`);
             if (hangNext) return;
@@ -205,9 +207,20 @@ test.describe('GAM Browser Machine Tier 3 (browser-linux real-browser acceptance
       xtermAttach.dispose();
       await term.close();
 
-      // Cancel a hanging op.
+      // Concurrent submissions must admit only one serial owner, without
+      // persisting an orphan receipt for the rejected request.
       hangNext = true;
-      await machine.submitOperation('linux-cancel', { command: { args: ['sleep', '999'] } });
+      const submissions = await Promise.allSettled([
+        machine.submitOperation('linux-cancel', { command: { args: ['sleep', '999'] } }),
+        machine.submitOperation('linux-conflict', { command: { args: ['sleep', '999'] } }),
+      ]);
+      const conflict = submissions[1];
+      let missingReceiptCode = '';
+      try {
+        await machine.queryOperation('linux-conflict');
+      } catch (err) {
+        missingReceiptCode = window.__GAM__.isGamError(err) ? err.code : 'other';
+      }
       const cancelled = await machine.cancelOperation('linux-cancel');
 
       // Start another hanging op to be interrupted by page.reload().
@@ -221,6 +234,11 @@ test.describe('GAM Browser Machine Tier 3 (browser-linux real-browser acceptance
         ptyEcho: ptyReceived.join(''),
         cancelledState: cancelled.state,
         interrupts,
+        commandsSent,
+        admitted: submissions.filter((r) => r.status === 'fulfilled').length,
+        conflictCode: conflict?.status === 'rejected' && window.__GAM__.isGamError(conflict.reason)
+          ? conflict.reason.code : '',
+        missingReceiptCode,
         beforeReloadState: beforeReload.state,
       };
     });
@@ -231,6 +249,10 @@ test.describe('GAM Browser Machine Tier 3 (browser-linux real-browser acceptance
     expect(preReload.ptyEcho).toContain('tty:pwd\n');
     expect(preReload.cancelledState).toBe('cancelled');
     expect(preReload.interrupts).toBe(1);
+    expect(preReload.admitted).toBe(1);
+    expect(preReload.commandsSent).toBe(3);
+    expect(preReload.conflictCode).toBe('conflict');
+    expect(preReload.missingReceiptCode).toBe('not_found');
     expect(preReload.beforeReloadState).toBe('running');
 
     // Reload page mid-operation: browser drops JS context & Web Lock -> unknown, no replay.
