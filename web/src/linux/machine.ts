@@ -22,7 +22,7 @@ import {
   type ProcessResult,
   type TerminalSize,
 } from '../types.js';
-import type { WorkspaceHandle } from '../workspace.js';
+import { PendingWorkspaceChanges, type WorkspaceHandle } from '../workspace.js';
 import type { LinuxVmEngine } from './engine.js';
 import { buildSerialCommandScript, SerialFrameParser } from './serial-protocol.js';
 import { BrowserLinuxTerminal, type LinuxTerminalOptions } from './terminal.js';
@@ -56,6 +56,7 @@ export class BrowserLinuxMachine {
   private machineInfo: MachineInfo;
   private activeOp: ActiveLinuxOperation | null = null;
   private activeTerminal: BrowserLinuxTerminal | null = null;
+  private readonly pendingWorkspaceChanges = new PendingWorkspaceChanges();
 
   constructor(
     workspaceHandle: WorkspaceHandle,
@@ -120,11 +121,13 @@ export class BrowserLinuxMachine {
 
   writeFile(path: string, data: Uint8Array | string): Promise<number> {
     this.ensureRunning();
+    this.pendingWorkspaceChanges.mark(path);
     return this.workspaceHandle.writeFile(path, data);
   }
 
   remove(path: string): Promise<void> {
     this.ensureRunning();
+    this.pendingWorkspaceChanges.mark(path);
     return this.workspaceHandle.remove(path);
   }
 
@@ -133,15 +136,20 @@ export class BrowserLinuxMachine {
     return this.workspaceHandle.exportSnapshot();
   }
 
-  importSnapshot(files: Iterable<[string, Uint8Array | string]>): Promise<void> {
+  async importSnapshot(files: Iterable<[string, Uint8Array | string]>): Promise<void> {
     this.ensureRunning();
-    return this.workspaceHandle.importSnapshot(files);
+    for (const [path, data] of files) {
+      this.pendingWorkspaceChanges.mark(path);
+      await this.workspaceHandle.writeFile(path, data);
+    }
   }
 
   async syncWorkspaceToGuest(): Promise<void> {
     this.ensureRunning();
+    const checkpoint = this.pendingWorkspaceChanges.checkpoint();
     const snapshot = await this.workspaceHandle.exportSnapshot();
     await this.engine.syncFromWorkspace(snapshot);
+    this.pendingWorkspaceChanges.acknowledge(checkpoint);
   }
 
   async flushWorkspaceFromGuest(): Promise<void> {
@@ -150,13 +158,15 @@ export class BrowserLinuxMachine {
 
     // Remove OPFS files deleted inside the Linux guest.
     for (const rel of currentOpfs.keys()) {
-      if (!guestFiles.has(rel)) {
+      if (!guestFiles.has(rel) && !this.pendingWorkspaceChanges.protects(rel)) {
         await this.workspaceHandle.remove(rel).catch(() => {});
       }
     }
     // Persist created/modified guest files into OPFS.
     for (const [rel, data] of guestFiles.entries()) {
-      await this.workspaceHandle.writeFile(rel, data);
+      if (!this.pendingWorkspaceChanges.protects(rel)) {
+        await this.workspaceHandle.writeFile(rel, data);
+      }
     }
   }
 

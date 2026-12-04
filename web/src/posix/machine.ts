@@ -24,7 +24,7 @@ import {
   type ProcessResult,
   type TerminalSize,
 } from '../types.js';
-import { workspaceIoLockName, type WorkspaceHandle } from '../workspace.js';
+import { PendingWorkspaceChanges, workspaceIoLockName, type WorkspaceHandle } from '../workspace.js';
 import type { PosixProcessHandle, PosixRuntimeAdapter } from './adapter.js';
 import { BuiltInPosixAdapter } from './builtin-adapter.js';
 import { BrowserPosixTerminal } from './terminal.js';
@@ -108,6 +108,7 @@ export class BrowserPosixMachine {
   private readonly workerFactory: () => Worker;
   private readonly activeOps = new Map<string, ActivePosixOp>();
   private readonly activeTerminals = new Set<BrowserPosixTerminal>();
+  private readonly pendingWorkspaceChanges = new PendingWorkspaceChanges();
   private machineInfo: MachineInfo;
 
   constructor(
@@ -204,12 +205,18 @@ export class BrowserPosixMachine {
 
   writeFile(path: string, data: Uint8Array | string): Promise<number> {
     this.ensureRunning();
-    return this.withWorkspaceIoGuard(() => this.workspaceHandle.writeFile(path, data));
+    return this.withWorkspaceIoGuard(() => {
+      this.pendingWorkspaceChanges.mark(path);
+      return this.workspaceHandle.writeFile(path, data);
+    });
   }
 
   remove(path: string): Promise<void> {
     this.ensureRunning();
-    return this.withWorkspaceIoGuard(() => this.workspaceHandle.remove(path));
+    return this.withWorkspaceIoGuard(() => {
+      this.pendingWorkspaceChanges.mark(path);
+      return this.workspaceHandle.remove(path);
+    });
   }
 
   exportSnapshot(): Promise<Map<string, Uint8Array>> {
@@ -219,25 +226,34 @@ export class BrowserPosixMachine {
 
   importSnapshot(files: Iterable<[string, Uint8Array | string]>): Promise<void> {
     this.ensureRunning();
-    return this.withWorkspaceIoGuard(() => this.workspaceHandle.importSnapshot(files));
+    return this.withWorkspaceIoGuard(async () => {
+      for (const [path, data] of files) {
+        this.pendingWorkspaceChanges.mark(path);
+        await this.workspaceHandle.writeFile(path, data);
+      }
+    });
   }
 
   async syncWorkspaceToRuntime(): Promise<void> {
     this.ensureRunning();
+    const checkpoint = this.pendingWorkspaceChanges.checkpoint();
     const snapshot = await this.workspaceHandle.exportSnapshot();
     await this.adapter.syncFromWorkspace(snapshot);
+    this.pendingWorkspaceChanges.acknowledge(checkpoint);
   }
 
   async flushWorkspaceFromRuntime(): Promise<void> {
     const runtimeFiles = await this.adapter.syncToWorkspace();
     const currentOpfs = await this.workspaceHandle.exportSnapshot();
     for (const rel of currentOpfs.keys()) {
-      if (!runtimeFiles.has(rel)) {
+      if (!runtimeFiles.has(rel) && !this.pendingWorkspaceChanges.protects(rel)) {
         await this.workspaceHandle.remove(rel).catch(() => {});
       }
     }
     for (const [rel, data] of runtimeFiles.entries()) {
-      await this.workspaceHandle.writeFile(rel, data);
+      if (!this.pendingWorkspaceChanges.protects(rel)) {
+        await this.workspaceHandle.writeFile(rel, data);
+      }
     }
   }
 

@@ -25,6 +25,36 @@ export function workspaceIoLockName(id: string): string {
   return `gam-ws-io-${id}`;
 }
 
+/** OPFS edits not yet hydrated into a runtime must survive its stale snapshots. */
+export class PendingWorkspaceChanges {
+  private revision = 0;
+  private readonly paths = new Map<string, number>();
+
+  mark(path: string): void {
+    this.paths.set(splitRelativePath(path).join('/'), ++this.revision);
+  }
+
+  checkpoint(): number {
+    return this.revision;
+  }
+
+  acknowledge(checkpoint: number): void {
+    for (const [path, revision] of this.paths) {
+      if (revision <= checkpoint) this.paths.delete(path);
+    }
+  }
+
+  protects(path: string): boolean {
+    for (const changed of this.paths.keys()) {
+      if (
+        changed === '' || changed === path ||
+        path.startsWith(`${changed}/`) || changed.startsWith(`${path}/`)
+      ) return true;
+    }
+    return false;
+  }
+}
+
 export class WorkspaceHandle {
   readonly id: string;
   private readonly dir: DirectoryHandleLike;
