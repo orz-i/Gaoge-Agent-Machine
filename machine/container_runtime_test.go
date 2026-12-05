@@ -6,7 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http/httputil"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +106,26 @@ func TestContainerSharedGuestHelpers(t *testing.T) {
 	chunk, err := guestReadOperationOutputWith(ctx, inspectRunning, run, "cid", "op-1", "stdout", 0, 64)
 	if err != nil || string(chunk.Data) != "hi" || !chunk.Complete {
 		t.Fatalf("guestReadOperationOutputWith = %+v, %v", chunk, err)
+	}
+}
+
+func TestGuestUploadStreamsMoreThan64MiB(t *testing.T) {
+	const size = 70 << 20
+	zero := 0
+	run := func(_ context.Context, _ string, req Command, streams Streams) (ContainerResult, error) {
+		if !slices.Contains(req.Args, "--chunked") || !slices.Contains(req.Args, strconv.FormatInt(size, 10)) {
+			return ContainerResult{}, errors.New("guest upload arguments missing configured limit or chunked mode")
+		}
+		decoded := httputil.NewChunkedReader(streams.Stdin)
+		n, err := io.Copy(io.Discard, decoded)
+		if err != nil || n != size {
+			return ContainerResult{}, fmt.Errorf("consume upload stream: %d, %w", n, err)
+		}
+		return ContainerResult{ExitCode: &zero}, nil
+	}
+	n, err := guestUploadWithLimit(context.Background(), run, "cid", "large", &syntheticReader{remaining: size}, size)
+	if err != nil || n != size {
+		t.Fatalf("guest streaming upload = %d, %v", n, err)
 	}
 }
 

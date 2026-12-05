@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 type faultResponseWriter struct {
@@ -70,6 +72,10 @@ func closeServerTestResource(t *testing.T, resource io.Closer) {
 }
 
 func newLocalTestServer(t *testing.T) *Server {
+	return newLocalTestServerWithUploadLimit(t, 0)
+}
+
+func newLocalTestServerWithUploadLimit(t *testing.T, maxUploadBytes int64) *Server {
 	t.Helper()
 	worker, err := os.Executable()
 	if err != nil {
@@ -79,12 +85,53 @@ func newLocalTestServer(t *testing.T) *Server {
 	if err := platform.MkdirAllPrivate(stateDir); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Token: strings.Repeat("t", 32), Workspace: t.TempDir(), StateDir: stateDir, WorkerPath: worker})
+	s, err := New(Config{Token: strings.Repeat("t", 32), Workspace: t.TempDir(), StateDir: stateDir, WorkerPath: worker, MaxUploadBytes: maxUploadBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeServerTestResource(t, s) })
 	return s
+}
+
+func TestUploadUsesConfiguredLimit(t *testing.T) {
+	s := newLocalTestServerWithUploadLimit(t, 5)
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+		code   string
+	}{
+		{name: "at limit", body: "12345", status: http.StatusOK},
+		{name: "over limit", body: "123456", status: http.StatusRequestEntityTooLarge, code: "too_large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPut, "/v1/machines/local/file?path=upload", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+strings.Repeat("t", 32))
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("upload status %d, want %d: %s", w.Code, tc.status, w.Body.String())
+			}
+			if tc.code != "" {
+				var response struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Code != tc.code {
+					t.Fatalf("upload error response = %s, %v", w.Body.String(), err)
+				}
+			}
+		})
+	}
+	if s.maxUploadBytes != 5 {
+		t.Fatalf("configured upload limit = %d, want 5", s.maxUploadBytes)
+	}
+}
+
+func TestUploadDefaultLimit(t *testing.T) {
+	s := newLocalTestServer(t)
+	if s.maxUploadBytes != machine.MaxUploadBytes {
+		t.Fatalf("default upload limit = %d, want %d", s.maxUploadBytes, machine.MaxUploadBytes)
+	}
 }
 
 func TestJSONResponseFailureDoesNotWriteAnotherResponse(t *testing.T) {
@@ -179,6 +226,8 @@ func TestNewRejectsInvalidConfiguration(t *testing.T) {
 		{name: "short token", change: func(c *Config) { c.Token = "short" }, want: "token must"},
 		{name: "token whitespace", change: func(c *Config) { c.Token += " " }, want: "token must"},
 		{name: "no backend", change: func(c *Config) { c.Workspace = "" }, want: "at least one backend"},
+		{name: "negative upload limit", change: func(c *Config) { c.MaxUploadBytes = -1 }, want: "MaxUploadBytes"},
+		{name: "upload limit above ceiling", change: func(c *Config) { c.MaxUploadBytes = machine.MaxUploadCeilingBytes + 1 }, want: "MaxUploadBytes"},
 		{name: "no allowlist", change: func(c *Config) { c.DockerScope = "scope" }, want: "explicit image allowlist"},
 		{name: "empty image", change: func(c *Config) { c.AllowedImages = []string{""} }, want: "empty allowed image"},
 		{name: "browser without origins", change: func(c *Config) { c.BrowserExecutable = "browser" }, want: "explicit navigation origins"},

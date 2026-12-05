@@ -57,6 +57,13 @@ func TestDockerAPIVersionNegotiation(t *testing.T) {
 	}
 }
 
+func TestPrepareContainerExecKeepsStdinBoundedAtOperationLimit(t *testing.T) {
+	_, input, err := prepareContainerExec(Command{Args: []string{"/bin/cat"}}, &syntheticReader{remaining: MaxOperationInput + 1})
+	if !errors.Is(err, ErrUploadLimit) || input != nil {
+		t.Fatalf("oversized command stdin = %d bytes, %v; want bounded error", len(input), err)
+	}
+}
+
 func TestDockerExecAttachFailureIsNotReplayed(t *testing.T) {
 	for _, terminal := range []bool{false, true} {
 		name := "run"

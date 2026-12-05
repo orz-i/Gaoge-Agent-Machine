@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 func TestListenLoopback(t *testing.T) {
@@ -28,6 +29,38 @@ func TestListenLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeTestResource(t, ln)
+}
+
+func TestServeMaxUploadBytesFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		arg  string
+		want int64
+		bad  bool
+	}{
+		{name: "default", want: machine.MaxUploadBytes},
+		{name: "custom", arg: "--max-upload-bytes=12345", want: 12345},
+		{name: "zero selects default", arg: "--max-upload-bytes=0", want: 0},
+		{name: "negative", arg: "--max-upload-bytes=-1", bad: true},
+		{name: "above ceiling", arg: "--max-upload-bytes=536870913", bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{}
+			if tc.arg != "" {
+				args = append(args, tc.arg)
+			}
+			opts, err := parseServeOptions(args, io.Discard)
+			if tc.bad {
+				if err == nil {
+					t.Fatal("invalid upload limit accepted")
+				}
+				return
+			}
+			if err != nil || opts.config.MaxUploadBytes != tc.want {
+				t.Fatalf("parsed limit = %d, %v; want %d", opts.config.MaxUploadBytes, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestServeShutdownClosesListener(t *testing.T) {

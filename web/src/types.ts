@@ -2,7 +2,7 @@
  * GAM v1 Browser Machine contracts aligned with Go Core (api/v1 & machine/).
  */
 
-export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // 64 MiB
+export const MAX_UPLOAD_BYTES = 256 * 1024 * 1024; // 256 MiB
 export const MAX_OPERATION_INPUT = 8 * 1024 * 1024; // 8 MiB
 export const MAX_OPERATION_OUTPUT = 8 * 1024 * 1024; // 8 MiB per stream
 export const MAX_OUTPUT_CHUNK = 1 * 1024 * 1024; // 1 MiB

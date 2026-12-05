@@ -34,6 +34,7 @@ type ContainerBackend interface {
 	MkdirAll(ctx context.Context, id, name string) error
 	RemoveFile(ctx context.Context, id, name string) error
 	Upload(ctx context.Context, id, name string, src io.Reader) (int64, error)
+	UploadWithLimit(ctx context.Context, id, name string, src io.Reader, limit int64) (int64, error)
 	Download(ctx context.Context, id, name string, dst io.Writer) (int64, error)
 	SubmitOperation(ctx context.Context, machineID, id string, req OperationRequest) (OperationReceipt, error)
 	QueryOperation(ctx context.Context, machineID, id string) (OperationReceipt, error)
@@ -77,12 +78,14 @@ func ownsContainerResource(labels map[string]string, scope, kind string) bool {
 	return labels[dockerOwnerLabel] == kind && (scope == "" || labels[dockerScopeLabel] == scope)
 }
 
-func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name string, stdin io.Reader, stdout io.Writer) error {
+func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name string, stdin io.Reader, stdout io.Writer, args ...string) error {
 	if _, err := localPath(name); err != nil {
 		return err
 	}
 	var stderr bytes.Buffer
-	result, err := run(ctx, id, Command{Args: []string{guestCLI, action, "--workspace", dockerWorkspacePath, "--", name}},
+	argv := append([]string{guestCLI, action, "--workspace", dockerWorkspacePath}, args...)
+	argv = append(argv, "--", name)
+	result, err := run(ctx, id, Command{Args: argv},
 		Streams{Stdin: stdin, Stdout: stdout, Stderr: &stderr})
 	if err != nil {
 		return err
@@ -91,6 +94,9 @@ func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name strin
 		return ErrOutcomeUnknown
 	}
 	if *result.ExitCode != 0 {
+		if action == "write" && bytes.Contains(stderr.Bytes(), []byte(ErrUploadLimit.Error())) {
+			return fmt.Errorf("%w: %s", ErrUploadLimit, stderr.String())
+		}
 		return fmt.Errorf("guest %s exited %d: %s", action, *result.ExitCode, stderr.String())
 	}
 	return nil
@@ -109,8 +115,24 @@ func guestListWith(ctx context.Context, run guestRunFunc, id, name string) ([]En
 }
 
 func guestUploadWith(ctx context.Context, run guestRunFunc, id, name string, src io.Reader) (int64, error) {
+	return guestUploadWithLimit(ctx, run, id, name, src, MaxUploadBytes)
+}
+
+func guestUploadWithLimit(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, limit int64) (int64, error) {
+	limit, err := uploadLimit(limit)
+	if err != nil {
+		return 0, err
+	}
 	count := new(byteCounter)
-	err := guestFileWith(ctx, run, id, "write", name, countingReader{src, count}, nil)
+	stream := &uploadStreamReader{src: countingReader{io.LimitReader(src, limit+1), count}}
+	err = guestFileWith(ctx, run, id, "write", name, stream, nil,
+		"--max-upload-bytes", strconv.FormatInt(limit, 10), "--chunked")
+	if stream.err != nil && stream.err != io.EOF {
+		err = errors.Join(err, stream.err)
+	}
+	if count.n > limit {
+		err = errors.Join(err, ErrUploadLimit)
+	}
 	return count.n, err
 }
 

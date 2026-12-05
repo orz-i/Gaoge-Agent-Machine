@@ -842,6 +842,21 @@ func (w *WSLC) Run(ctx context.Context, id string, req Command, streams Streams)
 	if err != nil {
 		return ContainerResult{}, err
 	}
+	if streams.Stdin != nil {
+		streams.Stdin = bytes.NewReader(input)
+	}
+	return w.runContainerCommand(ctx, id, req, workdir, streams)
+}
+
+func (w *WSLC) runGuest(ctx context.Context, id string, req Command, streams Streams) (ContainerResult, error) {
+	workdir, err := containerWorkdir(req)
+	if err != nil {
+		return ContainerResult{}, err
+	}
+	return w.runContainerCommand(ctx, id, req, workdir, streams)
+}
+
+func (w *WSLC) runContainerCommand(ctx context.Context, id string, req Command, workdir string, streams Streams) (ContainerResult, error) {
 	if strings.HasPrefix(req.Args[0], "-") {
 		return ContainerResult{}, errors.New("command executable must not start with '-'")
 	}
@@ -860,10 +875,8 @@ func (w *WSLC) Run(ctx context.Context, id string, req Command, streams Streams)
 	}
 
 	args := []string{"exec", "-w", workdir}
-	var stdin io.Reader
 	if streams.Stdin != nil {
 		args = append(args, "-i")
-		stdin = bytes.NewReader(input)
 	}
 	args = append(args, c.ID)
 	args = append(args, req.Args...)
@@ -876,7 +889,7 @@ func (w *WSLC) Run(ctx context.Context, id string, req Command, streams Streams)
 		stderr = io.Discard
 	}
 
-	code, err := w.runner.Run(ctx, w.baseArgs(args...), stdin, stdout, stderr)
+	code, err := w.runner.Run(ctx, w.baseArgs(args...), streams.Stdin, stdout, stderr)
 	if err != nil {
 		return ContainerResult{}, fmt.Errorf("%w: wslc exec: %w", ErrOutcomeUnknown, err)
 	}
@@ -899,7 +912,12 @@ func (w *WSLC) RemoveFile(ctx context.Context, id, name string) error {
 }
 
 func (w *WSLC) Upload(ctx context.Context, id, name string, src io.Reader) (int64, error) {
-	return guestUploadWith(ctx, w.Run, id, name, src)
+	return w.UploadWithLimit(ctx, id, name, src, MaxUploadBytes)
+}
+
+// UploadWithLimit streams an upload with the same bound on host and guest.
+func (w *WSLC) UploadWithLimit(ctx context.Context, id, name string, src io.Reader, limit int64) (int64, error) {
+	return guestUploadWithLimit(ctx, w.runGuest, id, name, src, limit)
 }
 
 func (w *WSLC) Download(ctx context.Context, id, name string, dst io.Writer) (int64, error) {
@@ -907,7 +925,7 @@ func (w *WSLC) Download(ctx context.Context, id, name string, dst io.Writer) (in
 }
 
 func (w *WSLC) SubmitOperation(ctx context.Context, machineID, id string, req OperationRequest) (OperationReceipt, error) {
-	return guestSubmitOperationWith(ctx, w.inspectRunningID, w.Run, machineID, id, req)
+	return guestSubmitOperationWith(ctx, w.inspectRunningID, w.runGuest, machineID, id, req)
 }
 
 func (w *WSLC) QueryOperation(ctx context.Context, machineID, id string) (OperationReceipt, error) {

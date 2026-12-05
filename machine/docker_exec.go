@@ -33,6 +33,23 @@ func (d *Docker) Run(ctx context.Context, id string, req Command, streams Stream
 	if err != nil {
 		return ContainerResult{}, err
 	}
+	if streams.Stdin != nil {
+		streams.Stdin = bytes.NewReader(input)
+	}
+	return d.runContainerCommand(ctx, id, req, workdir, streams)
+}
+
+// runGuest streams internally constructed guest requests. File streams carry
+// explicit completion framing; operation requests are normalized before here.
+func (d *Docker) runGuest(ctx context.Context, id string, req Command, streams Streams) (ContainerResult, error) {
+	workdir, err := containerWorkdir(req)
+	if err != nil {
+		return ContainerResult{}, err
+	}
+	return d.runContainerCommand(ctx, id, req, workdir, streams)
+}
+
+func (d *Docker) runContainerCommand(ctx context.Context, id string, req Command, workdir string, streams Streams) (ContainerResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ContainerResult{}, err
 	}
@@ -50,12 +67,12 @@ func (d *Docker) Run(ctx context.Context, id string, req Command, streams Stream
 	if err != nil {
 		return ContainerResult{}, fmt.Errorf("create container exec: %w", err)
 	}
-	return d.runContainerExec(ctx, c.ID, r.ID, input, streams)
+	return d.runContainerExec(ctx, c.ID, r.ID, streams)
 }
 
-func prepareContainerExec(req Command, stdin io.Reader) (string, []byte, error) {
+func containerWorkdir(req Command) (string, error) {
 	if len(req.Args) == 0 || req.Args[0] == "" {
-		return "", nil, errors.New("command argv is required")
+		return "", errors.New("command argv is required")
 	}
 	dir := req.Dir
 	if dir == "" {
@@ -63,23 +80,30 @@ func prepareContainerExec(req Command, stdin io.Reader) (string, []byte, error) 
 	}
 	clean := path.Clean(dir)
 	if path.IsAbs(dir) || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", nil, ErrInvalidPath
+		return "", ErrInvalidPath
+	}
+	return path.Join(dockerWorkspacePath, clean), nil
+}
+
+func prepareContainerExec(req Command, stdin io.Reader) (string, []byte, error) {
+	workdir, err := containerWorkdir(req)
+	if err != nil {
+		return "", nil, err
 	}
 	var input []byte
 	if stdin != nil {
-		var err error
-		input, err = io.ReadAll(io.LimitReader(stdin, MaxUploadBytes+1))
+		input, err = io.ReadAll(io.LimitReader(stdin, MaxOperationInput+1))
 		if err != nil {
 			return "", nil, err
 		}
-		if int64(len(input)) > MaxUploadBytes {
+		if len(input) > MaxOperationInput {
 			return "", nil, ErrUploadLimit
 		}
 	}
-	return path.Join(dockerWorkspacePath, clean), input, nil
+	return workdir, input, nil
 }
 
-func (d *Docker) runContainerExec(ctx context.Context, machineID, execID string, input []byte, streams Streams) (result ContainerResult, err error) {
+func (d *Docker) runContainerExec(ctx context.Context, machineID, execID string, streams Streams) (result ContainerResult, err error) {
 	result = ContainerResult{ID: execID}
 	unknown := func(err error) (ContainerResult, error) {
 		return result, fmt.Errorf("%w: exec %s: %w", ErrOutcomeUnknown, execID, err)
@@ -96,7 +120,7 @@ func (d *Docker) runContainerExec(ctx context.Context, machineID, execID string,
 	if streams.Stdin != nil {
 		inputDone = make(chan error, 1)
 		go func() {
-			_, err := io.Copy(attach.Conn, bytes.NewReader(input))
+			_, err := io.Copy(attach.Conn, streams.Stdin)
 			closeErr := attach.CloseWrite()
 			inputDone <- errors.Join(err, closeErr)
 		}()

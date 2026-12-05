@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http/httputil"
 	"os"
 	"os/signal"
 	"syscall"
@@ -87,6 +88,12 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	workspace := flags.String("workspace", "", "existing trusted local workspace")
 	dir := flags.String("dir", ".", "command directory within workspace")
 	timeout := flags.Duration("timeout", 0, "command timeout (0 means none)")
+	var maxUploadBytes int64
+	var chunked bool
+	if args[0] == "write" {
+		flags.Int64Var(&maxUploadBytes, "max-upload-bytes", machine.MaxUploadBytes, "file upload limit in bytes (maximum: 512 MiB)")
+		flags.BoolVar(&chunked, "chunked", false, "decode a framed guest upload (guest internal)")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -119,6 +126,13 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			defer cancel()
 		}
 		return runLocalProcess(ctx, m, args[0], machine.Command{Args: flags.Args(), Dir: *dir}, machine.Streams{Stdin: stdin, Stdout: stdout, Stderr: stderr})
+	}
+	if args[0] == "write" {
+		if chunked {
+			stdin = httputil.NewChunkedReader(stdin)
+		}
+		_, err := m.UploadWithLimit(flags.Arg(0), stdin, maxUploadBytes)
+		return err
 	}
 	return runLocalFile(m, args[0], flags.Arg(0), stdin, stdout)
 }

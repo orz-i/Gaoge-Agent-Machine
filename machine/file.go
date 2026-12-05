@@ -13,7 +13,10 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-const MaxUploadBytes int64 = 64 << 20
+const (
+	MaxUploadBytes        int64 = 256 << 20
+	MaxUploadCeilingBytes int64 = 512 << 20
+)
 
 var (
 	ErrInvalidPath = errors.New("path must be relative to the workspace")
@@ -132,6 +135,26 @@ func (m *Local) Download(name string, dst io.Writer) (n int64, err error) {
 // The parent directory must already exist. Failed uploads leave the old file
 // untouched. New files are private to the executing OS user.
 func (m *Local) Upload(name string, src io.Reader) (n int64, err error) {
+	return m.UploadWithLimit(name, src, MaxUploadBytes)
+}
+
+func uploadLimit(limit int64) (int64, error) {
+	if limit < 0 || limit > MaxUploadCeilingBytes {
+		return 0, fmt.Errorf("max upload bytes must be between 1 and %d (0 uses the default)", MaxUploadCeilingBytes)
+	}
+	if limit == 0 {
+		limit = MaxUploadBytes
+	}
+	return limit, nil
+}
+
+// UploadWithLimit applies a per-upload limit without changing Upload's default.
+// Zero selects MaxUploadBytes; positive limits cannot exceed MaxUploadCeilingBytes.
+func (m *Local) UploadWithLimit(name string, src io.Reader, limit int64) (n int64, err error) {
+	limit, err = uploadLimit(limit)
+	if err != nil {
+		return 0, err
+	}
 	name, err = localPath(name)
 	if err != nil {
 		return 0, err
@@ -156,8 +179,8 @@ func (m *Local) Upload(name string, src io.Reader) (n int64, err error) {
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	n, err = io.Copy(f, io.LimitReader(machineReader{m: m, r: src}, MaxUploadBytes+1))
-	if n > MaxUploadBytes {
+	n, err = io.Copy(f, io.LimitReader(machineReader{m: m, r: src}, limit+1))
+	if n > limit {
 		err = errors.Join(err, ErrUploadLimit)
 	}
 	if err == nil {

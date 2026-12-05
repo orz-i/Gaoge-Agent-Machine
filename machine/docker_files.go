@@ -55,7 +55,12 @@ func (w countingWriter) Write(p []byte) (int, error) {
 // publishes it atomically. The count is the number of bytes consumed, not
 // evidence of publication when the outcome is unknown.
 func (d *Docker) Upload(ctx context.Context, id, name string, src io.Reader) (int64, error) {
-	return guestUploadWith(ctx, d.Run, id, name, src)
+	return d.UploadWithLimit(ctx, id, name, src, MaxUploadBytes)
+}
+
+// UploadWithLimit streams an upload with the same bound on host and guest.
+func (d *Docker) UploadWithLimit(ctx context.Context, id, name string, src io.Reader, limit int64) (int64, error) {
+	return guestUploadWithLimit(ctx, d.runGuest, id, name, src, limit)
 }
 
 func (d *Docker) Download(ctx context.Context, id, name string, dst io.Writer) (int64, error) {

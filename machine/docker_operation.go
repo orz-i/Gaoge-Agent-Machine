@@ -34,7 +34,7 @@ func decodeReceipt(data []byte, err error) (OperationReceipt, error) {
 }
 
 func (d *Docker) SubmitOperation(ctx context.Context, machineID, id string, req OperationRequest) (OperationReceipt, error) {
-	return guestSubmitOperationWith(ctx, d.inspectRunningID, d.Run, machineID, id, req)
+	return guestSubmitOperationWith(ctx, d.inspectRunningID, d.runGuest, machineID, id, req)
 }
 
 func (d *Docker) QueryOperation(ctx context.Context, machineID, id string) (OperationReceipt, error) {

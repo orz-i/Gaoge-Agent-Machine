@@ -42,6 +42,7 @@ type Config struct {
 	Workspace         string
 	StateDir          string
 	WorkerPath        string
+	MaxUploadBytes    int64  // 0 selects machine.MaxUploadBytes; maximum is machine.MaxUploadCeilingBytes.
 	ContainerRuntime  string // "", "docker" (default), or "wslc" (Windows WSL Containers)
 	DockerScope       string // explicit operator-configured, persistent resource scope
 	DockerHost        string
@@ -59,6 +60,7 @@ type Server struct {
 	docker            machine.ContainerBackend
 	images            map[string]bool
 	allowBridge       bool
+	maxUploadBytes    int64
 	ctx               context.Context
 	cancel            context.CancelFunc
 	mux               *http.ServeMux
@@ -78,6 +80,10 @@ func New(cfg Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
+	s.maxUploadBytes = cfg.MaxUploadBytes
+	if s.maxUploadBytes == 0 {
+		s.maxUploadBytes = machine.MaxUploadBytes
+	}
 	s.computers = make(map[string]*computerSession)
 	s.browserExecutable = cfg.BrowserExecutable
 	s.browserOrigins = make(map[string]bool)
@@ -93,6 +99,9 @@ func New(cfg Config) (*Server, error) {
 }
 
 func validateConfig(cfg Config) error {
+	if cfg.MaxUploadBytes < 0 || cfg.MaxUploadBytes > machine.MaxUploadCeilingBytes {
+		return fmt.Errorf("MaxUploadBytes must be between 1 and %d (0 uses the default)", machine.MaxUploadCeilingBytes)
+	}
 	if len(cfg.Token) < 32 || strings.ContainsAny(cfg.Token, " \t\r\n") {
 		return errors.New("token must be at least 32 non-whitespace characters")
 	}
@@ -535,7 +544,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body := http.MaxBytesReader(w, r.Body, machine.MaxUploadBytes)
+	body := http.MaxBytesReader(w, r.Body, s.maxUploadBytes)
 	defer func() {
 		if err := body.Close(); err != nil {
 			log.Printf("GAM: close upload body: %v", err)
@@ -544,9 +553,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	var n int64
 	var err error
 	if m.Backend == "local" {
-		n, err = s.local.Upload(pathParam(r), body)
+		n, err = s.local.UploadWithLimit(pathParam(r), body, s.maxUploadBytes)
 	} else {
-		n, err = s.docker.Upload(r.Context(), m.ID, pathParam(r), body)
+		n, err = s.docker.UploadWithLimit(r.Context(), m.ID, pathParam(r), body, s.maxUploadBytes)
 	}
 	if err != nil {
 		respondError(w, err, nil)

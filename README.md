@@ -251,7 +251,7 @@ for browser-hosted agent workloads. It is intentionally separate from the Go
 six-target binary matrix (not Go `js/wasm`, no reverse tunnel to `gam serve`,
 and no browser CORS exposure on the HTTP server).
 
-All three browser tiers share an OPFS Workspace (path containment, 64 MiB file
+All three browser tiers share an OPFS Workspace (path containment, 256 MiB file
 limit, cross-tier `navigator.locks` exclusive write lock), an OPFS Operation
 Store (`worker_token`, 8 MiB per-stream truncation, Web Locks liveness, and
 strict `unknown` without auto-replay after tab reload), and a SHA-256

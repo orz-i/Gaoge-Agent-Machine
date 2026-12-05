@@ -25,7 +25,7 @@ share:
 - Read-only capability probing (`probeCapabilities` for COI/SAB, OPFS,
   `FileSystemSyncAccessHandle`, Web Locks, and WebAssembly features).
 - **OPFS Workspace** (`WorkspaceManager` / `WorkspaceHandle`): path-traversal
-  containment, 64 MiB single-file limit, and cross-tier `navigator.locks`
+  containment, 256 MiB single-file limit, and cross-tier `navigator.locks`
   exclusive write locks.
 - **OPFS Operation Store** (`OperationStore`): separate state directory outside
   the workspace, `worker_token` fencing, 8 MiB per-stream output truncation, and

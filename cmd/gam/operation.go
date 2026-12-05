@@ -18,6 +18,10 @@ import (
 
 const operationUsage = "usage: gam operation {submit,query,cancel,output} --state-dir DIR --workspace DIR --id ID [flags] [-- COMMAND ...]"
 
+// Allow the base64 encoding of 8 MiB stdin plus command metadata. This bound
+// stays independent of the file upload limit.
+const maxOperationRequestBytes = 12 << 20
+
 type operationOptions struct {
 	config      machine.OperationConfig
 	id          string
@@ -37,11 +41,11 @@ func operationRequest(flags *flag.FlagSet, dir string, input, requestJSON bool, 
 		if flags.NArg() != 0 || input {
 			return req, errors.New("request JSON cannot be combined with argv or --stdin")
 		}
-		data, err := io.ReadAll(io.LimitReader(stdin, machine.MaxUploadBytes+1))
+		data, err := io.ReadAll(io.LimitReader(stdin, maxOperationRequestBytes+1))
 		if err != nil {
 			return req, err
 		}
-		if int64(len(data)) > machine.MaxUploadBytes {
+		if len(data) > maxOperationRequestBytes {
 			return req, machine.ErrUploadLimit
 		}
 		err = json.Unmarshal(data, &req)

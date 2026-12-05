@@ -88,7 +88,7 @@
 |---|---|---|---|
 | Machine 生命周期 | 逻辑绑定（Local）或 Docker 容器生命周期 | 内存控制器 + OPFS 元数据，显式区分 `creating/running/stopped/deleting/deleted/error` | `generation` 绑定当前实例/页面会话；页面重载后不伪装旧运行态仍存活 |
 | Workspace | `os.Root` 宿主目录 / Docker 命名卷 | **OPFS**（`/gam-workspaces/<id>`）；可选 Chromium `showDirectoryPicker` 导入导出 | 全主流桌面/移动浏览器支持 OPFS；销毁 Machine 不删除 Workspace；无硬磁盘配额，需调用 `navigator.storage.persist()` 降低驱逐风险 |
-| 文件边界与限制 | 相对路径校验、64 MiB 上传上限（`machine/file.go`） | 纯相对路径规范化、拒绝 `..` 与非法名、64 MiB 单次上传上限 | OPFS 同步高速句柄 `FileSystemSyncAccessHandle` 仅限 Dedicated Worker 且同文件排他打开，需经统一 Storage Coordinator 调度避免 `NoModificationAllowedError` |
+| 文件边界与限制 | 相对路径校验、256 MiB 上传上限（`machine/file.go`） | 纯相对路径规范化、拒绝 `..` 与非法名、256 MiB 单次上传上限 | OPFS 同步高速句柄 `FileSystemSyncAccessHandle` 仅限 Dedicated Worker 且同文件排他打开，需经统一 Storage Coordinator 调度避免 `NoModificationAllowedError` |
 | 进程隔离与取消 | 进程组 `SIGKILL` / Job Object `TerminateJobObject` | 独占 **Dedicated Web Worker** + **`worker.terminate()`** | 浏览器内核级硬终止，可立即打断 WASM/JS 死循环并回收线性内存 |
 | Operation 存活锁 | `flock` / `LockFileEx` | **Web Locks API（`navigator.locks`）** | 全浏览器 Baseline 支持；Worker 崩溃、被终止或页面关闭时浏览器自动释放锁，`Query` 以 `ifAvailable: true` 无阻塞探锁 |
 | Operation 持久化与恢复 | 私有状态目录（Workspace 之外）+ `worker_token` | OPFS `/gam-state/operations/<id>`（Workspace 之外）+ `worker_token` + 8 MiB/stream 输出截断 | 无终态回执且锁空闲 ⇒ 严格报 `unknown`，绝不自动重放；关闭全部同源页面后进行中的任务必然进入 `unknown` |
@@ -138,7 +138,7 @@
 
 | 阶段 | 工作范围 | 工程估算 | 说明 |
 |---|---|---:|---|
-| 阶段 0：共享底座与契约基线 | Capability Probe、OPFS Workspace（路径安全/排他锁/64 MiB 限制/导入导出）、Operation Store（Web Locks/8 MiB 截断/offset 流/`unknown` 恢复）、Bundle SHA-256 缓存、Playwright 浏览器测试框架 | **2–3 人周** | 建立三层共用的 GAM 契约测试基线 |
+| 阶段 0：共享底座与契约基线 | Capability Probe、OPFS Workspace（路径安全/排他锁/256 MiB 限制/导入导出）、Operation Store（Web Locks/8 MiB 截断/offset 流/`unknown` 恢复）、Bundle SHA-256 缓存、Playwright 浏览器测试框架 | **2–3 人周** | 建立三层共用的 GAM 契约测试基线 |
 | 阶段 1：Tier 1（`browser-wasi`） | Dedicated Worker 执行器与 `worker.terminate()` 硬取消、WASI P1 ↔ OPFS 同步桥接、集成 QuickJS-WASI + Pyodide + 核心 WASI CLI 工具 | **2–3 人周** | 无 COI 环境可用，优先验证高频轻沙箱价值 |
 | 阶段 2：Tier 3（`browser-linux` 开源基准） | 接入 `v86`（Alpine + 9pfs）或 `container2wasm`、OPFS 镜像缓存、Workspace 挂载与显式 flush、`xterm.js` 串口 PTY、性能/内存基准测试 | **3–5 人周** | 产出开源 Linux VM 的真实耗时与 OOM 数据，作为是否采购 CheerpX 的量化依据 |
 | 阶段 3：Tier 2（`browser-posix`） | 按许可决策接入 Wasmer JS（WASIX）或商业适配器（WebContainers/BrowserPod）、OPFS ↔ 内存 VFS 同步桥、PTY 对齐 | **2–4 人周** | 若纯开源且由 Tier 3 承接 Node，可压缩范围 |
@@ -153,7 +153,7 @@
 进入全面产品化前，建议至少用真实浏览器（Playwright 驱动 Chromium、Firefox、Safari，不用 Node.js 替代）完成以下 6 项硬门槛验收：
 
 1. **能力探测与降级：** 在开启与未开启 COOP/COEP 两种 HTTP 响应头下，验证探测结果准确；无 COI 时 Tier 2/3 返回结构化不支持错误，Tier 1 仍可正常创建与执行。
-2. **Workspace 边界与跨层锁：** 验证相对路径穿越（`..`、绝对路径、非法字符）与超 64 MiB 上传被拒；验证同一 Workspace 被一个可写 Machine 持有时，第二个 Machine 挂载被排他锁拒绝；释放后不同层级可接力读写同一产物文件。
+2. **Workspace 边界与跨层锁：** 验证相对路径穿越（`..`、绝对路径、非法字符）与超 256 MiB 上传被拒；验证同一 Workspace 被一个可写 Machine 持有时，第二个 Machine 挂载被排他锁拒绝；释放后不同层级可接力读写同一产物文件。
 3. **硬取消与 Operation 语义：** 在 Tier 1 中注入 WASM 死循环并通过 `Cancel` 验证 `worker.terminate()` 在可控延迟内终止并记录 `cancelled`；验证相同 ID 相同请求去重、不同请求返回冲突、双流超过 8 MiB 截断与 offset 分片续读。
 4. **异常中断与 `unknown` 不重放：** 在任务执行中途分别强制杀死 Worker 与刷新页面，验证 Web Lock 自动释放、再次 `Query` 返回 `unknown`、且不会自动重放产生二次副作用。
 5. **Tier 2/3 真实负载与性能基线：** 实测真实 Linux Shell / Node 构建或脚本负载的首次冷启动（含下载校验）、二次缓存启动、CPU 执行倍率、峰值内存与 OPFS 回写耗时，确认是否满足目标交互体验。

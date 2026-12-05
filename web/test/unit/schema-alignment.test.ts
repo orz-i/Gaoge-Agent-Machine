@@ -39,6 +39,7 @@ describe('GAM v1 JSON Schema alignment (Go <-> Browser TypeScript)', () => {
   const schema = JSON.parse(readFileSync(schemaPath, 'utf8')) as GamSchema;
 
   it('matches canonical byte limits declared in api/v1/schema.json', () => {
+    expect(schema['x-gam-limits'].max_upload_bytes).toBe(268435456);
     expect(MAX_UPLOAD_BYTES).toBe(schema['x-gam-limits'].max_upload_bytes);
     expect(MAX_OPERATION_INPUT).toBe(schema['x-gam-limits'].max_operation_input_bytes);
     expect(MAX_OPERATION_OUTPUT).toBe(schema['x-gam-limits'].max_operation_output_bytes);

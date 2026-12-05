@@ -14,6 +14,7 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 type imageFlags []string
@@ -93,6 +94,7 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	flags.StringVar(&opts.tokenFile, "token-file", "", "private file containing operator bearer token")
 	flags.StringVar(&opts.config.Workspace, "workspace", "", "explicitly trusted local workspace")
 	flags.StringVar(&opts.config.StateDir, "state-dir", "", "private local operation state outside workspace")
+	flags.Int64Var(&opts.config.MaxUploadBytes, "max-upload-bytes", machine.MaxUploadBytes, "file upload limit in bytes (0: 256 MiB default; maximum: 512 MiB)")
 	flags.StringVar(&opts.config.ContainerRuntime, "container-runtime", "docker", "container backend: docker (default) or wslc (Windows WSL Containers)")
 	flags.StringVar(&opts.config.DockerScope, "docker-scope", "", "enable container backend with an explicit persistent resource scope")
 	flags.StringVar(&opts.config.DockerHost, "docker-host", "", "operator-selected Docker Engine address")
@@ -109,6 +111,9 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	}
 	if flags.NArg() != 0 {
 		return opts, errors.New("unexpected positional arguments")
+	}
+	if opts.config.MaxUploadBytes < 0 || opts.config.MaxUploadBytes > machine.MaxUploadCeilingBytes {
+		return opts, fmt.Errorf("--max-upload-bytes must be between 1 and %d (0 uses the default)", machine.MaxUploadCeilingBytes)
 	}
 	if opts.config.Workspace == "" && opts.config.StateDir != "" {
 		return opts, errors.New("--state-dir requires --workspace")

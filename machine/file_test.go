@@ -193,3 +193,58 @@ func TestUploadPreservesOldFileOnFailure(t *testing.T) {
 		t.Fatalf("temp leak: %+v %v", entries, err)
 	}
 }
+
+func TestUploadWithLimit(t *testing.T) {
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeOwnedTestResource(t, m)
+	if _, err := m.Upload("file", strings.NewReader("original")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := m.UploadWithLimit("file", strings.NewReader("123456"), 5); n != 6 || !errors.Is(err, ErrUploadLimit) {
+		t.Fatalf("oversized upload = %d, %v; want limit error", n, err)
+	}
+	var got bytes.Buffer
+	if _, err := m.Download("file", &got); err != nil || got.String() != "original" {
+		t.Fatalf("oversized upload replaced old file: %q, %v", got.String(), err)
+	}
+	if n, err := m.UploadWithLimit("file", strings.NewReader("12345"), 5); n != 5 || err != nil {
+		t.Fatalf("upload at configured limit = %d, %v", n, err)
+	}
+}
+
+type syntheticReader struct{ remaining int64 }
+
+func (r *syntheticReader) Read(p []byte) (int, error) {
+	if r.remaining == 0 {
+		return 0, io.EOF
+	}
+	n := len(p)
+	if int64(n) > r.remaining {
+		n = int(r.remaining)
+	}
+	for i := range p[:n] {
+		p[i] = 0x5a
+	}
+	r.remaining -= int64(n)
+	return n, nil
+}
+
+func TestUploadStreamsMoreThan64MiB(t *testing.T) {
+	const size = 70 << 20
+	m, err := OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeOwnedTestResource(t, m)
+	n, err := m.Upload("large", &syntheticReader{remaining: size})
+	if err != nil || n != size {
+		t.Fatalf("70 MiB streaming upload = %d, %v", n, err)
+	}
+	entries, err := m.List(".")
+	if err != nil || len(entries) != 1 || entries[0].Size != size {
+		t.Fatalf("uploaded file entry = %+v, %v", entries, err)
+	}
+}

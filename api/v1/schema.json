@@ -4,7 +4,7 @@
   "title": "GAM Machine Protocol v1",
   "description": "Canonical JSON wire contracts shared by the GAM Go Machine Service, Go Client, and In-Browser Machine runtimes.",
   "x-gam-limits": {
-    "max_upload_bytes": 67108864,
+    "max_upload_bytes": 268435456,
     "max_operation_input_bytes": 8388608,
     "max_operation_output_bytes": 8388608,
     "max_output_chunk_bytes": 1048576

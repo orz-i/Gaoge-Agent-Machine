@@ -10,7 +10,7 @@ Canonical wire types reside in the Go package `api/v1` (stdlib-only: `embed`, `t
 
 The canonical machine-readable schema is checked in at [`api/v1/schema.json`](../api/v1/schema.json) and exposed programmatically via `v1.SchemaJSON()`. Shared protocol limits (`x-gam-limits`):
 
-- File upload limit: 64 MiB (`67108864` bytes)
+- File upload limit: 256 MiB (`268435456` bytes) by default, configurable up to 512 MiB (`536870912` bytes)
 - Operation stdin input limit: 8 MiB (`8388608` bytes)
 - Operation retained output limit: 8 MiB per stream (`stdout` / `stderr`)
 - Single output chunk limit: 1 MiB (`1048576` bytes)
@@ -32,7 +32,7 @@ All routes below are relative to `/v1`. Non-2xx errors contain `code`, `message`
 | GET, PUT, DELETE | /machines/{id}/file?path=relative | Download / upload / remove |
 | POST | /machines/{id}/directories?path=relative | Create directories |
 
-Uploads are bounded by the 64 MiB File API. Download streams bytes; the Go Client checks the `Gam-Error` trailer for failure after the response started. Generic Linux images can run using the direct CLI (`gam container run`); service file, operation, terminal, and desktop functionality requires a compatible GAM guest image. Rebuild older guest images before using PTY or WSLC `NoNewPrivs` hardening.
+Uploads stream with a 256 MiB default limit. Set `gam serve --max-upload-bytes N` (or `server.Config.MaxUploadBytes`) to select a limit from 1 through 536870912 bytes (512 MiB); zero selects the default, and negative or larger values fail startup. The limit applies to local and container uploads; operation stdin remains limited to 8 MiB. Failed uploads preserve the existing file, and oversized uploads return HTTP 413 with code `too_large`. Download streams bytes; the Go Client checks the `Gam-Error` trailer for failure after the response started. Generic Linux images can run using the direct CLI (`gam container run`); service file, operation, terminal, and desktop functionality requires a compatible GAM guest image. Rebuild older guest images before using the updated upload protocol, PTY or WSLC `NoNewPrivs` hardening.
 
 ## Durable operations
 

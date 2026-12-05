@@ -238,7 +238,7 @@ GAM-22～24 与 GAM-25～27 两条线可并行，也可与 M6 并行开发，但
 
 | 阶段 | 交付内容 | 验证结果（2026-12-02） |
 |---|---|---|
-| 阶段 0：共享底座 | 只读能力探测（COI/SAB/OPFS/SyncAccessHandle/Web Locks/Wasm 特性）、OPFS Workspace（路径防穿越、64 MiB 上限、跨层 `navigator.locks` 排他锁）、Operation Store（OPFS 独立状态目录、`worker_token`、8 MiB 截断、Web Locks 存活与 `unknown` 不重放）、SHA-256 `BundleCache` | 单元测试与真实 Microsoft Edge Playwright E2E 通过 |
+| 阶段 0：共享底座 | 只读能力探测（COI/SAB/OPFS/SyncAccessHandle/Web Locks/Wasm 特性）、OPFS Workspace（路径防穿越、256 MiB 上限、跨层 `navigator.locks` 排他锁）、Operation Store（OPFS 独立状态目录、`worker_token`、8 MiB 截断、Web Locks 存活与 `unknown` 不重放）、SHA-256 `BundleCache` | 单元测试与真实 Microsoft Edge Playwright E2E 通过 |
 | 阶段 1：Tier 1（`browser-wasi`） | 无 COI 可用；Dedicated Worker + `worker.terminate()` 硬取消、WASI Preview 1 同步 VFS 宿主（OPFS `SyncAccessHandle` 实时刷盘）、内置 QuickJS-WASM 与显式配置 Pyodide 适配 | 实测 WASI P1、QuickJS-WASM 与实编 Go 1.27.4 `wasip1/wasm` 二进制读写 OPFS、死循环硬取消与 `page.reload()` 报 `unknown` 均通过 |
 | 阶段 2：Tier 3（`browser-linux`） | COI/SAB 门禁、OPFS 镜像 SHA-256 缓存（`LinuxImageCache`）、可插拔 `LinuxVmEngine`、开源 `V86LinuxEngine`（`v86@0.5.494` `wasm_fn` + Virtio-9P 双向同步）与 `Container2WasmEngine`、`BrowserLinuxTerminal`（`@xterm/xterm` 挂接） | 实装 1.9 MB `v86.wasm` OPFS 缓存与真实 9pfs 往返同步、xterm DOM 挂接、取消、刷新 `unknown` 与 Tier 3 → Tier 1 跨层工作区接力通过 |
 | 阶段 3：Tier 2（`browser-posix`） | COI/SAB 门禁、可插拔 `PosixRuntimeAdapter`（纯开源内置 POSIX Shell + WASI/QuickJS 管道、Wasmer WASIX 适配、零商业依赖 WebContainer 结构化适配）、Dedicated Worker 实时流式刷盘与硬取消、`BrowserPosixTerminal` | 实测 POSIX 管道编排 WASI + QuickJS、死循环硬取消、xterm PTY 回写 OPFS、`page.reload()` 报 `unknown`，以及 **Tier 3 → Tier 2 → Tier 1 全三层 OPFS 工作区接力**通过 |
