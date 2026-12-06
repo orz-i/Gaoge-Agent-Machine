@@ -36,6 +36,7 @@ type Info struct {
 // caller's OS identity and is NOT a sandbox.
 type Local struct {
 	mu       sync.RWMutex
+	patchMu  sync.Mutex
 	info     Info
 	root     *os.Root
 	ctx      context.Context

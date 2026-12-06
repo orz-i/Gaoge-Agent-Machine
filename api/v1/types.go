@@ -24,6 +24,40 @@ type Entry struct {
 	Size      int64  `json:"size"`
 }
 
+// SearchFilesRequest selects substring matches in bounded workspace text files.
+type SearchFilesRequest struct {
+	Query      string `json:"query"`
+	Glob       string `json:"glob,omitempty"`
+	Path       string `json:"path,omitempty"`
+	IgnoreCase bool   `json:"ignore_case,omitempty"`
+	MaxResults int    `json:"max_results,omitempty"`
+}
+
+type SearchFileMatch struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
+type SearchFilesResponse struct {
+	Matches   []SearchFileMatch `json:"matches"`
+	Truncated bool              `json:"truncated"`
+}
+
+// PatchFileRequest replaces an exact, unambiguous substring unless ReplaceAll is set.
+type PatchFileRequest struct {
+	Path       string `json:"path"`
+	OldText    string `json:"old_text"`
+	NewText    string `json:"new_text"`
+	ReplaceAll bool   `json:"replace_all,omitempty"`
+}
+
+type PatchFileResponse struct {
+	Path         string `json:"path"`
+	Replacements int    `json:"replacements"`
+	Bytes        int64  `json:"bytes"`
+}
+
 // Command is an argument vector, not an implicit shell expression. Dir is
 // relative to the bound workspace.
 type Command struct {

@@ -1,0 +1,413 @@
+package tunnel
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gorilla/websocket"
+)
+
+const (
+	MaxChunkBytes     = 64 << 10
+	maxStreams        = 64
+	maxQueuedChunks   = 128 // At most 8 MiB waiting for each request's pipe reader.
+	bodyQueueWait     = 100 * time.Millisecond
+	writeTimeout      = 15 * time.Second
+	pongTimeout       = 60 * time.Second
+	pingInterval      = 20 * time.Second
+	maxReconnectDelay = 30 * time.Second
+)
+
+type Config struct {
+	Credentials       Credentials
+	Handler           http.Handler
+	LocalServerToken  string
+	AllowInsecureHTTP bool
+	OnDisconnect      func(error)
+}
+
+// Run reconnects until cancellation. A broken connection cancels all its
+// streams; requests are never replayed on the next connection.
+func Run(ctx context.Context, cfg Config) error {
+	endpoint, err := cfg.Credentials.websocketURL(cfg.AllowInsecureHTTP)
+	if err != nil {
+		return err
+	}
+	if cfg.Handler == nil || len(cfg.LocalServerToken) < 32 || strings.ContainsAny(cfg.LocalServerToken, " \t\r\n") {
+		return errors.New("tunnel requires a handler and private local server token")
+	}
+	headers := http.Header{
+		"Authorization": {"Bearer " + cfg.Credentials.TunnelToken},
+		"X-GAM-Node-ID": {cfg.Credentials.NodePublicID},
+	}
+	dialer := *websocket.DefaultDialer
+	dialer.HandshakeTimeout = 10 * time.Second
+	delay := time.Second
+	for ctx.Err() == nil {
+		started := time.Now()
+		conn, resp, dialErr := dialer.DialContext(ctx, endpoint, headers)
+		if dialErr != nil {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			err = fmt.Errorf("connect tunnel: %w", dialErr)
+		} else {
+			err = serveConnection(ctx, conn, cfg)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if cfg.OnDisconnect != nil {
+			cfg.OnDisconnect(err)
+		}
+		if time.Since(started) >= pongTimeout {
+			delay = time.Second
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		delay = min(delay*2, maxReconnectDelay)
+	}
+	return nil
+}
+
+type controlFrame struct {
+	Type     string      `json:"type"`
+	StreamID string      `json:"streamID"`
+	Method   string      `json:"method,omitempty"`
+	Path     string      `json:"path,omitempty"`
+	Headers  http.Header `json:"headers,omitempty"`
+}
+
+type responseStart struct {
+	Type     string      `json:"type"`
+	StreamID string      `json:"streamID"`
+	Status   int         `json:"status"`
+	Headers  http.Header `json:"headers"`
+}
+
+type responseEnd struct {
+	Type     string      `json:"type"`
+	StreamID string      `json:"streamID"`
+	Trailers http.Header `json:"trailers"`
+	Error    string      `json:"error"`
+}
+
+type connection struct {
+	conn    *websocket.Conn
+	cfg     Config
+	ctx     context.Context
+	cancel  context.CancelFunc
+	writeMu sync.Mutex
+	mu      sync.Mutex
+	streams map[string]*requestStream
+	wg      sync.WaitGroup
+}
+
+func serveConnection(ctx context.Context, conn *websocket.Conn, cfg Config) error {
+	ctx, cancel := context.WithCancel(ctx)
+	s := &connection{conn: conn, cfg: cfg, ctx: ctx, cancel: cancel, streams: make(map[string]*requestStream)}
+	defer func() {
+		cancel()
+		_ = conn.Close()
+		s.mu.Lock()
+		for _, stream := range s.streams {
+			stream.abort(context.Canceled)
+		}
+		s.mu.Unlock()
+		s.wg.Wait()
+	}()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	conn.SetReadLimit(1 << 20)
+	if err := conn.SetReadDeadline(time.Now().Add(pongTimeout)); err != nil {
+		return err
+	}
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(pongTimeout)) })
+	conn.SetPingHandler(func(data string) error { return s.writeControl(websocket.PongMessage, []byte(data)) })
+	conn.SetCloseHandler(func(code int, text string) error {
+		_ = s.writeControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""))
+		return &websocket.CloseError{Code: code, Text: text}
+	})
+	s.wg.Go(func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := s.writeControl(websocket.PingMessage, nil); err != nil {
+					return
+				}
+			}
+		}
+	})
+	for {
+		kind, data, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		switch kind {
+		case websocket.TextMessage:
+			var f controlFrame
+			if err := json.Unmarshal(data, &f); err != nil || !validStreamID(f.StreamID) {
+				return errors.New("invalid tunnel control frame")
+			}
+			switch f.Type {
+			case "req_start":
+				if err := s.start(f); err != nil {
+					return err
+				}
+			case "req_end":
+				if stream := s.stream(f.StreamID); stream != nil {
+					stream.endBody()
+				}
+			case "req_cancel":
+				if stream := s.stream(f.StreamID); stream != nil {
+					stream.abort(context.Canceled)
+				}
+			default:
+				return errors.New("unknown tunnel control frame")
+			}
+		case websocket.BinaryMessage:
+			id, chunk, err := decodeChunk(data, 1)
+			if err != nil {
+				return err
+			}
+			if stream := s.stream(id); stream != nil {
+				stream.feed(chunk)
+			}
+		default:
+			return errors.New("invalid tunnel WebSocket message")
+		}
+	}
+}
+
+func validStreamID(id string) bool { return len(id) > 0 && len(id) <= 65535 && utf8.ValidString(id) }
+
+func decodeChunk(data []byte, kind byte) (string, []byte, error) {
+	if len(data) < 3 || data[0] != kind {
+		return "", nil, errors.New("invalid tunnel chunk kind")
+	}
+	n := int(binary.BigEndian.Uint16(data[1:3]))
+	if n == 0 || len(data) < 3+n || len(data)-(3+n) > MaxChunkBytes || !utf8.Valid(data[3:3+n]) {
+		return "", nil, errors.New("invalid tunnel chunk length or stream ID")
+	}
+	return string(data[3 : 3+n]), data[3+n:], nil
+}
+
+func (s *connection) write(kind int, data []byte, deadline time.Time) error {
+	s.writeMu.Lock()
+	if deadline.IsZero() || deadline.After(time.Now().Add(writeTimeout)) {
+		deadline = time.Now().Add(writeTimeout)
+	}
+	err := s.ctx.Err()
+	if err == nil {
+		err = s.conn.SetWriteDeadline(deadline)
+	}
+	if err == nil {
+		err = s.conn.WriteMessage(kind, data)
+	}
+	s.writeMu.Unlock()
+	if err != nil {
+		s.cancel()
+		_ = s.conn.Close()
+	}
+	return err
+}
+
+func (s *connection) writeControl(kind int, data []byte) error {
+	s.writeMu.Lock()
+	err := s.conn.WriteControl(kind, data, time.Now().Add(writeTimeout))
+	s.writeMu.Unlock()
+	if err != nil {
+		s.cancel()
+		_ = s.conn.Close()
+	}
+	return err
+}
+
+func (s *connection) send(value any, deadline time.Time) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return s.write(websocket.TextMessage, data, deadline)
+}
+
+func (s *connection) stream(id string) *requestStream {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.streams[id]
+}
+
+type requestStream struct {
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	reader  *io.PipeReader
+	writer  *io.PipeWriter
+	chunks  chan []byte
+	inputMu sync.Mutex
+	ended   bool
+}
+
+func (s *requestStream) abort(err error) {
+	s.cancel(err)
+	_ = s.reader.CloseWithError(err)
+	_ = s.writer.CloseWithError(err)
+}
+
+func (s *requestStream) feed(chunk []byte) {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	if s.ended || s.ctx.Err() != nil || len(chunk) == 0 {
+		return
+	}
+	select {
+	case s.chunks <- chunk:
+		return
+	default:
+	}
+	// Let a consuming handler apply brief backpressure during a disk/scheduler
+	// stall. Bound that wait so a non-consuming stream cannot stop the reader
+	// from receiving cancellation, Ping/Pong, or another stream's request.
+	timer := time.NewTimer(bodyQueueWait)
+	defer timer.Stop()
+	select {
+	case s.chunks <- chunk:
+	case <-s.ctx.Done():
+	case <-timer.C:
+		s.abort(errors.New("tunnel request body buffer exceeded"))
+	}
+}
+
+func (s *requestStream) endBody() {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	if !s.ended {
+		s.ended = true
+		close(s.chunks)
+	}
+}
+
+func (s *requestStream) pump() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case chunk, ok := <-s.chunks:
+			if !ok {
+				_ = s.writer.Close()
+				return
+			}
+			if _, err := s.writer.Write(chunk); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *connection) start(f controlFrame) error {
+	s.mu.Lock()
+	if s.streams[f.StreamID] != nil {
+		s.mu.Unlock()
+		return errors.New("duplicate tunnel stream ID")
+	}
+	full := len(s.streams) >= maxStreams
+	s.mu.Unlock()
+	ctx, cancel := context.WithCancelCause(s.ctx)
+	reader, writer := io.Pipe()
+	stream := &requestStream{ctx: ctx, cancel: cancel, reader: reader, writer: writer, chunks: make(chan []byte, maxQueuedChunks)}
+	req, err := tunnelRequest(ctx, f, reader, s.cfg.LocalServerToken)
+	if err != nil || full {
+		stream.abort(context.Canceled)
+		status, message := http.StatusBadRequest, "invalid tunnel HTTP request"
+		if full {
+			status, message = http.StatusServiceUnavailable, "too many tunnel streams"
+		}
+		w := newResponseWriter(s, f.StreamID, ctx)
+		w.WriteHeader(status)
+		w.finish(message)
+		return w.err
+	}
+	s.mu.Lock()
+	s.streams[f.StreamID] = stream
+	s.mu.Unlock()
+	s.wg.Go(stream.pump)
+	s.wg.Go(func() {
+		w := newResponseWriter(s, f.StreamID, ctx)
+		defer func() {
+			message := ""
+			if recovered := recover(); recovered != nil {
+				// A panic may include request data or credentials. Preserve
+				// the transport error without publishing the panic value.
+				message = "tunnel HTTP handler panicked"
+				if !w.started {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			} else if cause := context.Cause(ctx); cause != nil {
+				message = cause.Error()
+			}
+			w.finish(message)
+			stream.abort(context.Canceled)
+			s.mu.Lock()
+			delete(s.streams, f.StreamID)
+			s.mu.Unlock()
+		}()
+		s.cfg.Handler.ServeHTTP(w, req)
+	})
+	return nil
+}
+
+func tunnelRequest(ctx context.Context, f controlFrame, body io.ReadCloser, token string) (*http.Request, error) {
+	switch f.Method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete:
+	default:
+		return nil, errors.New("unsupported tunnel HTTP method")
+	}
+	u, err := url.ParseRequestURI(f.Path)
+	isHealth := f.Method == http.MethodGet && u != nil && u.Path == "/healthz" && u.RawQuery == ""
+	if err != nil || u.IsAbs() || u.Host != "" || (!strings.HasPrefix(u.Path, "/v1/") && !isHealth) || strings.HasPrefix(f.Path, "//") {
+		return nil, errors.New("tunnel request must use a /v1/ or /healthz path")
+	}
+	req, err := http.NewRequestWithContext(ctx, f.Method, "http://gam.internal"+f.Path, body)
+	if err != nil {
+		return nil, err
+	}
+	for key, values := range f.Headers {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	// This token belongs only to the in-process handler and never crosses the
+	// tunnel. Canonicalizing before Set also replaces noncanonical auth keys.
+	req.Header.Set("Authorization", "Bearer "+token)
+	for _, key := range []string{"Connection", "Upgrade", "Proxy-Authorization", "Proxy-Connection", "Transfer-Encoding"} {
+		req.Header.Del(key)
+	}
+	req.ContentLength = -1
+	if raw := req.Header.Get("Content-Length"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			return nil, errors.New("invalid tunnel content length")
+		}
+		req.ContentLength = n
+	}
+	req.RequestURI = f.Path
+	return req, nil
+}

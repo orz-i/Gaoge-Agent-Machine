@@ -7,7 +7,10 @@
     "max_upload_bytes": 268435456,
     "max_operation_input_bytes": 8388608,
     "max_operation_output_bytes": 8388608,
-    "max_output_chunk_bytes": 1048576
+    "max_output_chunk_bytes": 1048576,
+    "max_search_file_bytes": 1048576,
+    "max_patch_file_bytes": 4194304,
+    "max_search_line_bytes": 512
   },
   "$defs": {
     "State": {
@@ -27,6 +30,58 @@
         "directory": { "type": "boolean" },
         "mode": { "type": "string" },
         "size": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SearchFilesRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "glob": { "type": "string", "description": "Slash-separated filename or workspace-relative path glob." },
+        "path": { "type": "string" },
+        "ignore_case": { "type": "boolean" },
+        "max_results": { "type": "integer", "minimum": 0, "maximum": 200, "default": 50, "description": "Zero uses the default; larger values are capped at 200." }
+      }
+    },
+    "SearchFileMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "line", "text"],
+      "properties": {
+        "path": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "text": { "type": "string", "maxLength": 512, "description": "One matching line, limited to 512 UTF-8 bytes." }
+      }
+    },
+    "SearchFilesResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["matches", "truncated"],
+      "properties": {
+        "matches": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/SearchFileMatch" } },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "PatchFileRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "old_text", "new_text"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "old_text": { "type": "string", "minLength": 1 },
+        "new_text": { "type": "string" },
+        "replace_all": { "type": "boolean" }
+      }
+    },
+    "PatchFileResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "replacements", "bytes"],
+      "properties": {
+        "path": { "type": "string" },
+        "replacements": { "type": "integer", "minimum": 1 },
+        "bytes": { "type": "integer", "minimum": 0 }
       }
     },
     "Command": {

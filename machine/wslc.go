@@ -924,6 +924,14 @@ func (w *WSLC) Download(ctx context.Context, id, name string, dst io.Writer) (in
 	return guestDownloadWith(ctx, w.Run, id, name, dst)
 }
 
+func (w *WSLC) SearchFiles(ctx context.Context, id string, req SearchFilesRequest) (SearchFilesResponse, error) {
+	return guestSearchFilesWith(ctx, w.runGuest, id, req)
+}
+
+func (w *WSLC) PatchFile(ctx context.Context, id string, req PatchFileRequest) (PatchFileResponse, error) {
+	return guestPatchFileWith(ctx, w.runGuest, id, req)
+}
+
 func (w *WSLC) SubmitOperation(ctx context.Context, machineID, id string, req OperationRequest) (OperationReceipt, error) {
 	return guestSubmitOperationWith(ctx, w.inspectRunningID, w.runGuest, machineID, id, req)
 }

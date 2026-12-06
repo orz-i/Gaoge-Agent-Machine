@@ -181,6 +181,18 @@ func (c *Client) List(ctx context.Context, id, path string) ([]machine.Entry, er
 	return r, err
 }
 
+func (c *Client) SearchFiles(ctx context.Context, id string, req v1.SearchFilesRequest) (v1.SearchFilesResponse, error) {
+	var r v1.SearchFilesResponse
+	err := c.json(ctx, "POST", mp(id)+"/files/search", req, &r)
+	return r, err
+}
+
+func (c *Client) PatchFile(ctx context.Context, id string, req v1.PatchFileRequest) (v1.PatchFileResponse, error) {
+	var r v1.PatchFileResponse
+	err := c.json(ctx, "POST", mp(id)+"/files/patch", req, &r)
+	return r, err
+}
+
 func (c *Client) MkdirAll(ctx context.Context, id, path string) error {
 	return c.json(ctx, "POST", qp(mp(id)+"/directories", url.Values{"path": {path}}), nil, nil)
 }

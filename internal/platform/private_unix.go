@@ -4,6 +4,12 @@ package platform
 
 import "os"
 
+// CreatePrivateFile exclusively creates a file private to the current user,
+// even when its parent directory is shared.
+func CreatePrivateFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
 // MkdirAllPrivate creates path and any missing parents accessible only to
 // the current user (0700). Existing directories are left unchanged.
 func MkdirAllPrivate(path string) error {

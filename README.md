@@ -73,6 +73,17 @@ go run ./cmd/gam read --workspace /tmp/gam-demo result
 go run ./cmd/gam tty --workspace /tmp/gam-demo -- /bin/sh
 ```
 
+For a home PC or NAS behind NAT, pair with Gaoge over one outbound encrypted
+WebSocket, then restart with the saved private credentials:
+
+```sh
+gam connect --server https://gaoge.example --pair ONE_TIME_TOKEN --workspace /trusted/workspace --state-dir /private/gam-state
+gam connect --workspace /trusted/workspace --state-dir /private/gam-state
+```
+
+See [the tunnel and file coding API contracts](docs/API.md) for credentials,
+streaming, search/patch limits, and guest image compatibility.
+
 ## Container Machine
 
 GAM supports two Linux OCI container backends behind the shared `machine.ContainerBackend` contract:

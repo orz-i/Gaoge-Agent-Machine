@@ -117,8 +117,28 @@ func TestWSLCGuestLifecycleFilesOperationsAndPTY(t *testing.T) {
 	if _, err := w.List(ctx, info.ID, "../etc"); !errors.Is(err, machine.ErrInvalidPath) {
 		t.Fatalf("expected ErrInvalidPath, got %v", err)
 	}
+	if _, err := w.PatchFile(ctx, info.ID, machine.PatchFileRequest{Path: "nested/dir/blob.bin", OldText: "wslc"}); !errors.Is(err, machine.ErrInvalidFileRequest) {
+		t.Fatalf("binary patch: %v", err)
+	}
 	if err := w.RemoveFile(ctx, info.ID, "nested/dir/blob.bin"); err != nil {
 		t.Fatalf("RemoveFile: %v", err)
+	}
+	if _, err := w.Upload(ctx, info.ID, "nested/dir/code.go", strings.NewReader("hello old old\n")); err != nil {
+		t.Fatal(err)
+	}
+	search, err := w.SearchFiles(ctx, info.ID, machine.SearchFilesRequest{Query: "OLD", IgnoreCase: true, Path: "nested", Glob: "*.go"})
+	if err != nil || len(search.Matches) != 1 || search.Matches[0].Path != "nested/dir/code.go" {
+		t.Fatalf("SearchFiles: %+v %v", search, err)
+	}
+	if _, err := w.PatchFile(ctx, info.ID, machine.PatchFileRequest{Path: "nested/dir/code.go", OldText: "old"}); !errors.Is(err, machine.ErrConflict) {
+		t.Fatalf("ambiguous PatchFile: %v", err)
+	}
+	patch, err := w.PatchFile(ctx, info.ID, machine.PatchFileRequest{Path: "nested/dir/code.go", OldText: "old", NewText: "new", ReplaceAll: true})
+	if err != nil || patch.Replacements != 2 || patch.Bytes != 14 {
+		t.Fatalf("PatchFile: %+v %v", patch, err)
+	}
+	if err := w.RemoveFile(ctx, info.ID, "nested/dir/code.go"); err != nil {
+		t.Fatal(err)
 	}
 
 	// 2. Durable Operation: verify PR_SET_NO_NEW_PRIVS, CapEff=0, Seccomp=2,

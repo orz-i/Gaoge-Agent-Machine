@@ -271,16 +271,18 @@ func respondError(w http.ResponseWriter, err error, receipt *machine.OperationRe
 		fail(w, 403, "denied", err, nil)
 	case errors.Is(err, errDisabled):
 		fail(w, 409, "disabled", err, nil)
-	case errors.Is(err, machine.ErrOperationConflict):
+	case errors.Is(err, machine.ErrOperationConflict), errors.Is(err, machine.ErrConflict):
 		fail(w, 409, "conflict", err, receipt)
 	case errors.Is(err, machine.ErrOperationUnknown), errors.Is(err, machine.ErrOutcomeUnknown):
 		fail(w, 503, "outcome_unknown", err, receipt)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		fail(w, 504, "timeout", err, receipt)
-	case errors.Is(err, machine.ErrUploadLimit):
+	case errors.Is(err, machine.ErrUploadLimit), errors.Is(err, machine.ErrFileTooLarge):
 		fail(w, 413, "too_large", err, nil)
 	case errors.Is(err, machine.ErrInvalidPath):
 		fail(w, 400, "invalid_path", err, nil)
+	case errors.Is(err, machine.ErrInvalidFileRequest):
+		fail(w, 400, "invalid_request", err, nil)
 	case errors.Is(err, machine.ErrInvalidOperationID):
 		fail(w, 400, "invalid_id", err, nil)
 	default:
@@ -324,6 +326,8 @@ func (s *Server) routes() {
 	h("POST /v1/workspaces", s.createWorkspace)
 	h("DELETE /v1/workspaces/{workspace}", s.removeWorkspace)
 	h("GET /v1/machines/{machine}/files", s.listFiles)
+	h("POST /v1/machines/{machine}/files/search", s.searchFiles)
+	h("POST /v1/machines/{machine}/files/patch", s.patchFile)
 	h("GET /v1/machines/{machine}/file", s.download)
 	h("PUT /v1/machines/{machine}/file", s.upload)
 	h("DELETE /v1/machines/{machine}/file", s.removeFile)

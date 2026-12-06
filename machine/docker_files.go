@@ -66,3 +66,11 @@ func (d *Docker) UploadWithLimit(ctx context.Context, id, name string, src io.Re
 func (d *Docker) Download(ctx context.Context, id, name string, dst io.Writer) (int64, error) {
 	return guestDownloadWith(ctx, d.Run, id, name, dst)
 }
+
+func (d *Docker) SearchFiles(ctx context.Context, id string, req SearchFilesRequest) (SearchFilesResponse, error) {
+	return guestSearchFilesWith(ctx, d.runGuest, id, req)
+}
+
+func (d *Docker) PatchFile(ctx context.Context, id string, req PatchFileRequest) (PatchFileResponse, error) {
+	return guestPatchFileWith(ctx, d.runGuest, id, req)
+}

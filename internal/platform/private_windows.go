@@ -70,6 +70,31 @@ func privateSDDL(user *windows.SID) string {
 	return fmt.Sprintf("O:%sD:P(A;OICI;FA;;;%s)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", user, user)
 }
 
+// CreatePrivateFile sets a protected owner DACL at creation, before any
+// credential bytes are written, regardless of the parent's inherited ACL.
+func CreatePrivateFile(path string) (*os.File, error) {
+	user, err := currentUser()
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString(privateSDDL(user))
+	if err != nil {
+		return nil, err
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "create private file", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
 // MkdirAllPrivate creates path and any missing parents accessible only to
 // the current user. Existing directories are left unchanged.
 func MkdirAllPrivate(path string) error {

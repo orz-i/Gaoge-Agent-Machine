@@ -36,6 +36,8 @@ type ContainerBackend interface {
 	Upload(ctx context.Context, id, name string, src io.Reader) (int64, error)
 	UploadWithLimit(ctx context.Context, id, name string, src io.Reader, limit int64) (int64, error)
 	Download(ctx context.Context, id, name string, dst io.Writer) (int64, error)
+	SearchFiles(ctx context.Context, id string, req SearchFilesRequest) (SearchFilesResponse, error)
+	PatchFile(ctx context.Context, id string, req PatchFileRequest) (PatchFileResponse, error)
 	SubmitOperation(ctx context.Context, machineID, id string, req OperationRequest) (OperationReceipt, error)
 	QueryOperation(ctx context.Context, machineID, id string) (OperationReceipt, error)
 	CancelOperation(ctx context.Context, machineID, id string) (OperationReceipt, error)
@@ -94,6 +96,9 @@ func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name strin
 		return ErrOutcomeUnknown
 	}
 	if *result.ExitCode != 0 {
+		if action == "search-files" || action == "patch-file" {
+			return decodeGuestCodingError(stderr.Bytes())
+		}
 		if action == "write" && bytes.Contains(stderr.Bytes(), []byte(ErrUploadLimit.Error())) {
 			return fmt.Errorf("%w: %s", ErrUploadLimit, stderr.String())
 		}

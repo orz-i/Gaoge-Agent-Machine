@@ -84,6 +84,11 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 	// Verify every exported wire struct matches its schema.json property set exactly.
 	structs := []interface{}{
 		v1.Entry{},
+		v1.SearchFilesRequest{},
+		v1.SearchFileMatch{},
+		v1.SearchFilesResponse{},
+		v1.PatchFileRequest{},
+		v1.PatchFileResponse{},
 		v1.Command{},
 		v1.ProcessResult{},
 		v1.TerminalSize{},
@@ -130,6 +135,11 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 	exitZero := 0
 	samples := []interface{}{
 		v1.Entry{Name: "a.txt", Directory: false, Mode: "-rw-r--r--", Size: 12},
+		v1.SearchFilesRequest{Query: "hello", Glob: "*.go", Path: "src", IgnoreCase: true, MaxResults: 10},
+		v1.SearchFileMatch{Path: "src/main.go", Line: 1, Text: "hello"},
+		v1.SearchFilesResponse{Matches: []v1.SearchFileMatch{}, Truncated: false},
+		v1.PatchFileRequest{Path: "a.txt", OldText: "hello", NewText: "", ReplaceAll: true},
+		v1.PatchFileResponse{Path: "a.txt", Replacements: 1, Bytes: 0},
 		v1.Command{Args: []string{"echo", "hi"}, Dir: "sub"},
 		v1.TerminalSize{Rows: 24, Cols: 80},
 		v1.ProcessResult{StartedAt: now, FinishedAt: now, ExitCode: 0, Cancelled: false},

@@ -29,10 +29,16 @@ All routes below are relative to `/v1`. Non-2xx errors contain `code`, `message`
 | GET, POST | /workspaces | List or allocate a scoped container workspace (`guest` or WSLC `vhd` hard-quota volume) |
 | DELETE | /workspaces/{id} | Remove unused scoped container workspace |
 | GET | /machines/{id}/files?path=. | Directory entries (`[]v1.Entry`) |
+| POST | /machines/{id}/files/search | `v1.SearchFilesRequest` / `v1.SearchFilesResponse` |
+| POST | /machines/{id}/files/patch | `v1.PatchFileRequest` / `v1.PatchFileResponse` |
 | GET, PUT, DELETE | /machines/{id}/file?path=relative | Download / upload / remove |
 | POST | /machines/{id}/directories?path=relative | Create directories |
 
 Uploads stream with a 256 MiB default limit. Set `gam serve --max-upload-bytes N` (or `server.Config.MaxUploadBytes`) to select a limit from 1 through 536870912 bytes (512 MiB); zero selects the default, and negative or larger values fail startup. The limit applies to local and container uploads; operation stdin remains limited to 8 MiB. Failed uploads preserve the existing file, and oversized uploads return HTTP 413 with code `too_large`. Download streams bytes; the Go Client checks the `Gam-Error` trailer for failure after the response started. Generic Linux images can run using the direct CLI (`gam container run`); service file, operation, terminal, and desktop functionality requires a compatible GAM guest image. Rebuild older guest images before using the updated upload protocol, PTY or WSLC `NoNewPrivs` hardening.
+
+Search accepts `query` (1–256 Unicode characters), optional `ignore_case`, `glob`, workspace-relative starting directory `path`, and `max_results` (default/zero: 50; capped at 200; negative values are invalid). Globs use slash-separated Go `path.Match` syntax: a pattern without `/` matches each filename, and a pattern with `/` matches the workspace-relative path. Results are in lexical path order with 1-based line numbers. Each matching line produces one result, limited to 512 UTF-8 bytes. `matches` is always an array, including when empty; `truncated` means another matching line was found beyond the limit. Search skips `.git`, `node_modules`, symbolic links, special files, files larger than 1 MiB, and files containing NUL in the first 8 KiB.
+
+Patch accepts `path`, nonempty `old_text`, `new_text` (empty deletes the match), and optional `replace_all`. No match returns HTTP 409 `conflict` with `old_text not found`. Multiple matches without `replace_all` return HTTP 409 `conflict` with `old_text is ambiguous; provide more context or set replace_all`. Binary files and invalid requests return 400; missing files return 404; input or resulting files larger than 4 MiB return 413 `too_large`. Successful patches preserve file permission bits and publish a synced sibling temporary file by atomic rename; failed patches leave the original intact. Both APIs confine all file access to `os.Root`, reject symbolic path components, and support request cancellation. Docker and WSLC use the same implementation through `gam search-files` / `gam patch-file` in a rebuilt GAM guest image; these commands receive JSON on stdin and the path after `--workspace DIR -- PATH`.
 
 ## Durable operations
 
@@ -63,6 +69,22 @@ Run a native GAM binary on macOS, Linux, or Windows 10/11 (`amd64` verified nati
 - **Docker Engine (`--container-runtime docker`, default):** enforces `no-new-privileges`, cgroup `pids.max`, and no swap; workspaces have no hard disk quota.
 - **Windows WSLC (`--container-runtime wslc`, Windows 11 with `wslc >= 2.9.3`):** requires no Docker Desktop and supports OS-enforced hard disk quotas on workspaces via `--wslc-workspace-vhd-bytes` (`vhd` volume driver). Under WSL2 kernel `6.18.58.1-1`, `memory.swap.max` remains `max`. **PID limits are unsupported:** root bypasses `RLIMIT_NPROC`, so startup fails unless the operator explicitly passes `--wslc-allow-unbounded-pids` (`WSLCOptions.AllowUnboundedPids`). This compatibility mode accepts unbounded processes; an explicit `pids_limit` in a creation request is still rejected rather than ignored. Use Docker for enforced PID limits. All guest-managed service paths (`gam serve` files/operations/PTY/desktop) enforce Linux `PR_SET_NO_NEW_PRIVS` across all worker OS threads via `GAM_GUEST_NO_NEW_PRIVS=1` (direct CLI `WSLC.Run` bypasses `gam-guest` and runs with `NoNewPrivs=0`).
 
-Plain HTTP remains loopback-only. Explicit private-node mutual TLS is available with operator-managed certificates, or a trusted external access layer can forward the loopback connection. Automatic remote enrollment is not provided. Do not place an untrusted workload in the operator's native environment. Same-identity guest state is not an adversarial audit log.
+Plain HTTP listeners remain loopback-only. Explicit private-node mutual TLS is available with operator-managed certificates, or a trusted external access layer can forward the loopback connection. For outbound enrollment behind NAT, see `gam connect` below. Do not place an untrusted workload in the operator's native environment. Same-identity guest state is not an adversarial audit log.
 
 The sample `deploy/gam.service` is a systemd user unit using `KillMode=process` so durable workers survive HTTP service restarts. On Windows, `deploy/install-gam-task.ps1` registers an equivalent current-user logon Scheduled Task; detached Operation workers break away from the caller Job when permitted. Use Operation cancellation for active tasks; host shutdown or loss of a worker can leave an `unknown` outcome.
+
+## Outbound reverse tunnel (`gam connect`)
+
+```sh
+gam connect --server https://gaoge.example --pair ONE_TIME_TOKEN --name "home PC" --workspace /trusted/workspace --state-dir /private/gam-state
+# Restart using saved credentials, without consuming another pairing token:
+gam connect --workspace /trusted/workspace --state-dir /private/gam-state
+```
+
+`--workspace` defaults to the current directory. `--state-dir` defaults to `gam` under the OS user configuration directory and must be private and outside the workspace. `--credentials-file` defaults to `<state-dir>/tunnel-credentials.json`; its JSON keys are `serverURL`, `nodePublicID`, `tunnelToken`, and `tunnelPath`. Credentials are synced and atomically saved with Unix mode 0600 or a protected Windows owner DACL. An explicit `--server` on restart must match the saved origin; pair explicitly to change servers. `--name` is sent only during pairing.
+
+Pairing posts `pairingToken`, optional `name`, hostname, `backends: ["local"]`, and the running local machine's capabilities to `/api/v1/machines/tunnel/pair`. The Gaoge `data` envelope supplies the node identity, tunnel token, and connection path. The client then opens WSS using `Authorization: Bearer <tunnelToken>` and `X-GAM-Node-ID`. HTTP/WS requires a literal loopback address or explicit `--allow-insecure-http` for testing. Pairing never follows redirects.
+
+The frozen v1 tunnel transports `req_start`, `req_end`, `req_cancel`, `res_start`, and `res_end` as JSON WebSocket text messages with camelCase `streamID`. Binary messages use kind 1 (request) or 2 (response), a big-endian uint16 stream-ID byte length, the UTF-8 stream ID, and at most 64 KiB of raw body payload. Up to 64 concurrent HTTP streams dispatch directly to the GAM handler with a fresh internal bearer token. Request bodies stream through independent pipes; response writes and flushes stream immediately, and `res_end` preserves declared trailers, including `Gam-Error`. Each request queue holds up to 128 chunks (at most 8 MiB); a full queue applies up to 100 ms of backpressure before cancelling that stream, allowing cancellation and other streams to continue. WebSocket writes are serialized, with Ping/Pong keepalive and capped reconnect backoff from 1 to 30 seconds. Disconnect cancels active requests; reconnect never replays them. Ctrl+C cancels the tunnel and its active handlers.
+
+The v1 tunnel framing carries HTTP and SSE. It does not carry nested WebSocket upgrades for interactive terminal or desktop sessions.

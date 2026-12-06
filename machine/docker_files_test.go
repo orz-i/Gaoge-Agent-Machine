@@ -3,6 +3,7 @@ package machine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -65,6 +66,20 @@ func TestDockerGuestFiles(t *testing.T) {
 	entries, err := d.List(ctx, m.ID, "docs")
 	if err != nil || len(entries) != 1 || entries[0].Name != "example" || entries[0].Size != 11 {
 		t.Fatalf("list: %+v %v", entries, err)
+	}
+	search, err := d.SearchFiles(ctx, m.ID, SearchFilesRequest{Query: "HELLO", IgnoreCase: true, Path: "docs", Glob: "example"})
+	if err != nil || len(search.Matches) != 1 || search.Matches[0].Path != "docs/example" {
+		t.Fatalf("search: %+v %v", search, err)
+	}
+	if _, err := d.PatchFile(ctx, m.ID, PatchFileRequest{Path: "docs/example", OldText: "l", NewText: "L"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ambiguous patch: %v", err)
+	}
+	patch, err := d.PatchFile(ctx, m.ID, PatchFileRequest{Path: "docs/example", OldText: "hello", NewText: "HELLO"})
+	if err != nil || patch.Replacements != 1 || patch.Bytes != 11 {
+		t.Fatalf("patch: %+v %v", patch, err)
+	}
+	if _, err := d.PatchFile(ctx, m.ID, PatchFileRequest{Path: "docs/example", OldText: "HELLO", NewText: "hello"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := d.Upload(ctx, m.ID, "docs/example", io.MultiReader(strings.NewReader("partial"), failedReader{})); err == nil {
 		t.Fatal("failed source accepted")
