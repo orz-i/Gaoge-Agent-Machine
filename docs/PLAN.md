@@ -1,6 +1,6 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～20 主体功能及单机验收已完成；GAM-21 评估、TLS 私钥私有性校验和 Operation 边界补测已完成。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞 GAM-20 或 v0.4 收口。v0.4.0 本地发布准备见[发布说明](releases/v0.4.0.md)；当前 `main` 上 `cmd/gam` 版本号仍为 `0.4.0`（尚无 `v0.4.0` Git tag，已打标预发布为 `v0.1.0-rc.1`～`v0.3.0-rc.3`），并已追加三项增量能力：Go `api/v1` 纯协议解耦与 JSON Schema 导出、Browser Machine（第 11 节，`web/` `@gaoge/agent-machine-browser` `0.1.0` 私有包，Microsoft Edge 真机 E2E 通过；Firefox/Safari 与完整 Linux `bzImage/initrd` 压测留作后续补验），以及 Windows WSLC 容器后端（第 12 节，`backend = "wslc"`，Windows 11 `wslc 3.0.5.0` 零 Docker Desktop `-race` 真机验收与独立复核修复已完成）。M7 语义计算能力（v0.5，第 10 节）尚未实施。
+状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～20 主体功能及单机验收已完成；GAM-21 评估、TLS 私钥私有性校验和 Operation 边界补测已完成。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞 GAM-20 或 v0.4 收口。v0.4.0 本地发布准备见[发布说明](releases/v0.4.0.md)；当前 `main` 上 `cmd/gam` 版本号仍为 `0.4.0`（尚无 `v0.4.0` Git tag，已打标预发布为 `v0.1.0-rc.1`～`v0.3.0-rc.3`），并已追加两项增量能力：Go `api/v1` 纯协议解耦与 JSON Schema 导出，以及 Windows WSLC 容器后端（第 12 节，`backend = "wslc"`，Windows 11 `wslc 3.0.5.0` 零 Docker Desktop `-race` 真机验收与独立复核修复已完成）。`web/` 独立 TypeScript 浏览器 WASM 包已于 2026-12-06 依 Gaoge ADR-0129 永久退役（第 11 节）。M7 语义计算能力（v0.5，第 10 节）尚未实施。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
@@ -95,7 +95,6 @@ GAM-03/04 与 05 在最小类型冻结后可并行；06 与 07 可并行；10/11
 - **v0.4（M6）**：Windows 原生宿主支持（第 9 节），不依赖 M5；当前 `cmd/gam` 版本输出为 `0.4.0`，本地准备记录见[发布说明](releases/v0.4.0.md)，`v0.4.0` tag 尚未创建。
 - **v0.4 后 `main` 新增出口（未单独打标）**：
   - **`api/v1` 纯协议包与 JSON Schema**：纯标准库解耦，支持 `wasip1/wasm` 与 `js/wasm` 编译，导出 [`api/v1/schema.json`](../api/v1/schema.json) 与 `v1.SchemaJSON()`。
-  - **Browser Machine（第 11 节）**：独立维护于 `web/`（`@gaoge/agent-machine-browser` `0.1.0`，`private: true`，独立版本号），提供 `browser-wasi` / `browser-posix` / `browser-linux` 三层端内运行库。
   - **Windows WSLC 容器后端（第 12 节）**：`backend = "wslc"`，在 Windows 11 上提供零 Docker Desktop 依赖的 Linux OCI 容器与 VHD 硬磁盘配额 Workspace。
 - **M5**：仅负责 GAS/GAR 集成验收，不作为 v0.1–v0.4 的交付前置。
 - **v0.5（M7，规划中）**：Browser 与 Desktop 的语义操作能力（第 10 节），不依赖 M5，尚未实施。
@@ -230,25 +229,11 @@ GAM-16 与 GAM-18 可并行。Windows 原生测试必须在 Windows 上实际运
 
 GAM-22～24 与 GAM-25～27 两条线可并行，也可与 M6 并行开发，但 GAM-29 需要 M6 完成。跨源 iframe（独立渲染进程）在 GAM-22 中明确不支持，按实际需要再评估。
 
-## 11. Browser Machine（In-Browser Local WASM，2026-12-02 基线）
+## 11. Browser Machine（已于 2026-12-06 永久退役）
 
-评估依据见 [docs/BROWSER_WASM_EVALUATION.md](BROWSER_WASM_EVALUATION.md)。定位为**端内直连的 In-Browser Local Machine**（无远端反向隧道、不把 Go `machine/` 编成 `js/wasm`、不做 WASM-in-WASM），独立维护于 `web/`（`@gaoge/agent-machine-browser`），不污染 Go Core 及 6 平台 `CGO_ENABLED=0` 构建链路。
+根据 Gaoge ADR-0129（2026-12-06），产品方向统一为 **Web（含 PWA / WeChat iLink）+ GAS + GAM（服务端 / 宿主 / 容器）**。原 `web/` 独立 TypeScript 浏览器 WASM 包没有产品消费者，已永久退役并移除其源码、测试、npm 配置和专用评估文档；原浏览器矩阵、Linux VM 压测及商业运行时接入均不再作为后续工作。
 
-### 11.1 已完成范围
-
-| 阶段 | 交付内容 | 验证结果（2026-12-02） |
-|---|---|---|
-| 阶段 0：共享底座 | 只读能力探测（COI/SAB/OPFS/SyncAccessHandle/Web Locks/Wasm 特性）、OPFS Workspace（路径防穿越、256 MiB 上限、跨层 `navigator.locks` 排他锁）、Operation Store（OPFS 独立状态目录、`worker_token`、8 MiB 截断、Web Locks 存活与 `unknown` 不重放）、SHA-256 `BundleCache` | 单元测试与真实 Microsoft Edge Playwright E2E 通过 |
-| 阶段 1：Tier 1（`browser-wasi`） | 无 COI 可用；Dedicated Worker + `worker.terminate()` 硬取消、WASI Preview 1 同步 VFS 宿主（OPFS `SyncAccessHandle` 实时刷盘）、内置 QuickJS-WASM 与显式配置 Pyodide 适配 | 实测 WASI P1、QuickJS-WASM 与实编 Go 1.27.4 `wasip1/wasm` 二进制读写 OPFS、死循环硬取消与 `page.reload()` 报 `unknown` 均通过 |
-| 阶段 2：Tier 3（`browser-linux`） | COI/SAB 门禁、OPFS 镜像 SHA-256 缓存（`LinuxImageCache`）、可插拔 `LinuxVmEngine`、开源 `V86LinuxEngine`（`v86@0.5.494` `wasm_fn` + Virtio-9P 双向同步）与 `Container2WasmEngine`、`BrowserLinuxTerminal`（`@xterm/xterm` 挂接） | 实装 1.9 MB `v86.wasm` OPFS 缓存与真实 9pfs 往返同步、xterm DOM 挂接、取消、刷新 `unknown` 与 Tier 3 → Tier 1 跨层工作区接力通过 |
-| 阶段 3：Tier 2（`browser-posix`） | COI/SAB 门禁、可插拔 `PosixRuntimeAdapter`（纯开源内置 POSIX Shell + WASI/QuickJS 管道、Wasmer WASIX 适配、零商业依赖 WebContainer 结构化适配）、Dedicated Worker 实时流式刷盘与硬取消、`BrowserPosixTerminal` | 实测 POSIX 管道编排 WASI + QuickJS、死循环硬取消、xterm PTY 回写 OPFS、`page.reload()` 报 `unknown`，以及 **Tier 3 → Tier 2 → Tier 1 全三层 OPFS 工作区接力**通过 |
-| Go `api/v1` 纯协议解耦与 Schema | 将 `State`/`Entry`/`Command`/`ProcessResult`/`TerminalSize`/`Operation*`/`OutputChunk`/`ContainerConfig` 下沉至 `api/v1`（`machine` 通过 Go 类型别名保持 100% 兼容）；导出 `api/v1/schema.json` 与 `v1.SchemaJSON()`，补齐 Go 反射与 TypeScript 双向防漂移测试 | `api/v1` 依赖收敛为纯标准库 `[embed time]`，`GOOS=wasip1/wasm` 与 `GOOS=js/wasm` 编译通过；`quality lint` 0 issues、`quality dup` 0 生产克隆、Go 全包测试与 Web 29 项单测 / 13 项真实 Edge E2E 全部通过 |
-
-### 11.2 后续待补验边界
-
-- Firefox 与 Safari（macOS/iOS）真实浏览器矩阵验证（当前仅在 Windows 11 Microsoft Edge 上完成真实 E2E）；
-- 真实 Linux `bzImage/initrd`（Alpine/Buildroot）在 `V86LinuxEngine` 下的冷启动耗时、CPU 倍率与 OOM 压测基线；
-- 如生产环境需启用 WebContainers 或 CheerpX 商业运行时，需在接入对应商业 SDK 前单独完成商业许可与自托管合规复核。
+Go GAM 引擎继续维护：`api/v1` 纯标准库协议包、[`api/v1/schema.json`](../api/v1/schema.json)、`v1.SchemaJSON()` 及 Go Schema 防漂移测试保留；`machine/` 类型别名、`local` / `docker` / `wslc` 后端，以及默认 256 MiB、可配置至 512 MiB 的文件流式传输能力不变。
 
 ## 12. Windows WSLC 容器后端（2026-12-03 基线）
 

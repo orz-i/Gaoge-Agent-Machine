@@ -147,7 +147,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.OutputChunk{Data: []byte("out"), NextOffset: 3, Complete: true},
 		v1.Machine{
 			ID:        "m-1",
-			Backend:   "browser-wasi",
+			Backend:   "docker",
 			State:     v1.Running,
 			Workspace: "gam-workspace-0123456789abcdef0123456789abcdef",
 			Terminal:  false,

@@ -10,11 +10,10 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
 
 | Outlet | Path / Artifact | Current version / status |
 |---|---|---|
-| Go CLI & Machine Server | `cmd/gam`, `machine/`, `client/` | `gam version` reports `0.4.0` on untagged `main` (tagged pre-releases: `v0.1.0-rc.1`–`v0.3.0-rc.3`). M6 native Windows preparation is recorded in [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md); `main` also includes the `api/v1` schema decoupling, Windows WSLC backend, and `web/` browser runtime below. |
+| Go CLI & Machine Server | `cmd/gam`, `machine/`, `client/` | `gam version` reports `0.4.0` on untagged `main` (tagged pre-releases: `v0.1.0-rc.1`–`v0.3.0-rc.3`). M6 native Windows preparation is recorded in [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md); `main` also includes the `api/v1` schema decoupling and Windows WSLC backend. |
 | Protocol & JSON Schema | `api/v1/`, [api/v1/schema.json](api/v1/schema.json) | `v1` wire protocol (stdlib-only Go package; compiles for `GOOS=wasip1/wasm` and `GOOS=js/wasm`, exports `v1.SchemaJSON()`). |
 | Container Backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine (`backend: "docker"`) and Windows 11 WSL Containers (`backend: "wslc"`, zero Docker Desktop dependency; verified on `wslc 3.0.5.0`). |
 | Computer Capabilities | `internal/server/computer.go`, [docs/COMPUTER.md](docs/COMPUTER.md) | Ephemeral Browser (fresh local Chromium profile) and Linux Desktop Guest (private Xvfb + Tk editor) sessions, plus private-node mTLS. |
-| In-Browser Local Machine | `web/` (`@gaoge/agent-machine-browser`) | `0.1.0` (`private: true`, independently versioned TypeScript package; 3-tier `browser-wasi` / `browser-posix` / `browser-linux` runtime over OPFS + Web Locks). |
 | Semantic Computer (M7 / v0.5) | Planned (`GAM-22`–`GAM-29`) | Planned in [docs/PLAN.md](docs/PLAN.md#10-m7-语义计算能力v05-规划); not yet implemented. |
 
 ## Platforms
@@ -25,7 +24,6 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
   - Linux OCI containers run natively through either **Docker Desktop (Linux engine)** or **Windows WSL Containers (`wslc >= 2.9.3`, zero Docker Desktop)**; see [Container Machine](#container-machine) and [Windows quick start](#windows-quick-start-powershell).
   - **WSL2 (`wsl.exe`) policy:** GAM runs natively as a Linux binary inside WSL2 distributions (verified on WSL2 Rocky Linux) and can be consumed from Windows over the existing Remote Machine mTLS protocol; GAM intentionally does not add a Windows-to-WSL-distro driver backend (see [docs/WSL_WSLC_EVALUATION.md](docs/WSL_WSLC_EVALUATION.md)).
   - See [docs/PLAN.md](docs/PLAN.md#9-m6-windows-原生支持v04-已收口范围), [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md), and [docs/WINDOWS_ACCEPTANCE_RECORD.md](docs/WINDOWS_ACCEPTANCE_RECORD.md).
-- **Modern browsers (In-Browser Local Machine)** are supported via the standalone TypeScript package in [`web/`](web/README.md) (verified in Microsoft Edge on Windows 11; Firefox/Safari matrix and full Linux kernel benchmarks remain follow-up).
 
 ## Development
 
@@ -54,22 +52,13 @@ coverage; `build` verifies all six OS/architecture targets. Reports and local
 tools live in `.cache/quality/`. See [the quality guide](docs/QUALITY.md) for
 coverage comparisons, CI requirements, and capability acceptance.
 
-For the standalone browser runtime package in `web/` (Node.js + npm):
-
-```sh
-cd web
-npm ci
-npm test
-```
-
 ## Protocol and JSON Schema (`api/v1`)
 
 The versioned v1 wire contracts live in [`api/v1`](api/v1/types.go) and depend
 only on the Go standard library (`embed`, `time`). The package compiles cleanly
 for `GOOS=wasip1 GOARCH=wasm` and `GOOS=js GOARCH=wasm`, and embeds the
 canonical JSON Schema at [api/v1/schema.json](api/v1/schema.json) (returned by
-`v1.SchemaJSON()`). `machine/` retains Go type aliases for compatibility while
-`web/` validates its TypeScript wire contracts against the same schema. See
+`v1.SchemaJSON()`). `machine/` retains Go type aliases for compatibility. See
 [docs/API.md](docs/API.md).
 
 ## Local Machine
@@ -242,41 +231,6 @@ systemd user-unit example is in `deploy/gam.service`.
 
 The service is single-operator and defaults to loopback-only HTTP. Explicit
 private-node access can use mutual TLS with the existing bearer token.
-
-## In-Browser Machine (`web/`)
-
-GAM also ships a standalone **In-Browser Local Machine** TypeScript runtime in
-[`web/`](web/README.md) (`@gaoge/agent-machine-browser`, `0.1.0`, `private: true`)
-for browser-hosted agent workloads. It is intentionally separate from the Go
-six-target binary matrix (not Go `js/wasm`, no reverse tunnel to `gam serve`,
-and no browser CORS exposure on the HTTP server).
-
-All three browser tiers share an OPFS Workspace (path containment, 256 MiB file
-limit, cross-tier `navigator.locks` exclusive write lock), an OPFS Operation
-Store (`worker_token`, 8 MiB per-stream truncation, Web Locks liveness, and
-strict `unknown` without auto-replay after tab reload), and a SHA-256
-`BundleCache`:
-
-| Tier | Backend ID | COI / SAB required | Execution & terminal |
-|---|---|---|---|
-| Tier 1 | `browser-wasi` | No | Dedicated Worker + `worker.terminate()` hard cancel; WASI Preview 1 synchronous VFS over OPFS `SyncAccessHandle`, built-in QuickJS-WASM, opt-in Pyodide |
-| Tier 2 | `browser-posix` | Yes (`crossOriginIsolated`) | Pluggable `PosixRuntimeAdapter` (`BuiltInPosixAdapter` POSIX shell + WASI/QuickJS pipelines, `WasmerPosixAdapter`, zero-commercial-dependency `WebContainerPosixAdapter`) + `BrowserPosixTerminal` |
-| Tier 3 | `browser-linux` | Yes (`crossOriginIsolated`) | OPFS SHA-256 `LinuxImageCache`, pluggable `LinuxVmEngine` (`V86LinuxEngine` with Virtio-9P sync, `Container2WasmEngine`) + `BrowserLinuxTerminal` (`@xterm/xterm`) |
-
-```sh
-cd web
-npm ci
-npm run typecheck
-npm run build
-npm run test:unit
-npm run test:e2e
-```
-
-See [web/README.md](web/README.md), [docs/BROWSER_WASM_EVALUATION.md](docs/BROWSER_WASM_EVALUATION.md),
-and [docs/PLAN.md](docs/PLAN.md#11-browser-machinein-browser-local-wasm2026-12-02-基线).
-Current real-browser E2E coverage is verified on Windows 11 Microsoft Edge;
-Firefox/Safari validation and real Linux `bzImage`/`initrd` benchmarks remain
-follow-up work.
 
 ## Windows quick start (PowerShell)
 

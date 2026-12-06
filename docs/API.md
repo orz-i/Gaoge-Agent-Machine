@@ -56,14 +56,6 @@ SSE emits `output`, `receipt` or `error` events. Use each stream's `next_offset`
 
 Ephemeral Browser (`/v1/machines/{id}/browsers...`, local backend) and Linux Desktop Guest (`/v1/machines/{id}/desktops...`, container backends with a desktop-enabled guest image) routes, control-token leasing, and private-node mTLS transport (`--tls-cert`, `--tls-key`, `--client-ca`) are specified in [COMPUTER.md](COMPUTER.md).
 
-## In-Browser Machine (`web/`) contract alignment
-
-The HTTP Machine Service intentionally does not expose CORS headers or browser-origin access; browsers cannot safely supply mTLS client certificates or custom WebSocket `Authorization` headers. For browser-hosted agent workloads, GAM provides a standalone **In-Browser Local Machine** TypeScript runtime in [`web/`](../web/README.md) (`@gaoge/agent-machine-browser`).
-
-- In-browser `Machine.backend` values are `browser-wasi` (Tier 1), `browser-posix` (Tier 2), and `browser-linux` (Tier 3).
-- Wire helpers (`toWireCommand`, `toWireTerminalSize`, `toWireMachine`), `OperationState`, `OperationReceipt`, `OutputChunk`, and all byte limits align with [`api/v1/schema.json`](../api/v1/schema.json) and are checked by cross-language schema drift tests.
-- Operations persist in OPFS outside the workspace and use Web Locks for liveness; reloading or closing the tab terminates running workers and yields `unknown` on subsequent queries without automatic replay.
-
 ## Deployment and compatibility
 
 Run a native GAM binary on macOS, Linux, or Windows 10/11 (`amd64` verified natively on Windows 11). Keep the token and TLS private keys private (Unix mode `0600` or Windows owner + protected DACL), configure a trusted workspace, and keep the state directory outside it. For container Machines, explicitly configure a persistent `--docker-scope` and a preloaded GAM guest image allowlist:
