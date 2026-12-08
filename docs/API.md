@@ -56,7 +56,7 @@ SSE emits `output`, `receipt` or `error` events. Use each stream's `next_offset`
 
 ## Interactive terminals
 
-`GET /machines/{id}/terminal` upgrades to an authenticated WebSocket; `Machine.terminal` advertises PTY capability. The first JSON message is `start` with `command`, `rows` and `cols`. Later client messages are `input` (base64 `data`), `resize` (`rows`/`cols`), or `close`. Server messages are `output` (base64 `data`), `exit` (`v1.ProcessResult`), or `error`. The Go Client owns the handshake and frame types (`v1.TerminalMessage`). Terminals are connection-scoped; unlike durable operations they are not resumed on reconnect. Disconnect closes the local PTY (Unix PTY or Windows ConPTY); a container guest (`docker` or `wslc`) receives a close request and has a 15-second control lease as a fallback for lost transport. Loss of a connection alone is not proof of physical cancellation. The guest reuses the same process supervisor and PTY as the local backend.
+`GET /machines/{id}/terminal` upgrades to an authenticated WebSocket; `Machine.terminal` advertises PTY capability. The first JSON message is `start` with positive `rows` and `cols`, and an optional `command`. An omitted command or empty argument vector selects an interactive shell in the workspace: local Windows prefers `powershell.exe` from PATH and falls back to `cmd.exe`; local Unix uses nonempty `SHELL` or `/bin/sh`; Docker and WSLC use `/bin/sh` with `Dir: "."`. Later client messages are `input` (base64 `data`), `resize` (`rows`/`cols`), or `close`. Server messages are `output` (base64 `data`), `exit` (`v1.ProcessResult`), or `error`. The Go Client owns the handshake and frame types (`v1.TerminalMessage`). Terminals are connection-scoped; unlike durable operations they are not resumed on reconnect. Disconnect closes the local PTY (Unix PTY or Windows ConPTY); a container guest (`docker` or `wslc`) receives a close request and has a 15-second control lease as a fallback for lost transport. Loss of a connection alone is not proof of physical cancellation. The guest reuses the same process supervisor and PTY as the local backend.
 
 ## Computer capabilities and remote mTLS
 
@@ -87,4 +87,25 @@ Pairing posts `pairingToken`, optional `name`, hostname, `backends: ["local"]`, 
 
 The frozen v1 tunnel transports `req_start`, `req_end`, `req_cancel`, `res_start`, and `res_end` as JSON WebSocket text messages with camelCase `streamID`. Binary messages use kind 1 (request) or 2 (response), a big-endian uint16 stream-ID byte length, the UTF-8 stream ID, and at most 64 KiB of raw body payload. Up to 64 concurrent HTTP streams dispatch directly to the GAM handler with a fresh internal bearer token. Request bodies stream through independent pipes; response writes and flushes stream immediately, and `res_end` preserves declared trailers, including `Gam-Error`. Each request queue holds up to 128 chunks (at most 8 MiB); a full queue applies up to 100 ms of backpressure before cancelling that stream, allowing cancellation and other streams to continue. WebSocket writes are serialized, with Ping/Pong keepalive and capped reconnect backoff from 1 to 30 seconds. Disconnect cancels active requests; reconnect never replays them. Ctrl+C cancels the tunnel and its active handlers.
 
-The v1 tunnel framing carries HTTP and SSE. It does not carry nested WebSocket upgrades for interactive terminal or desktop sessions.
+Tunnel v2 adds optional duplex streams on the same connection without changing any v1 HTTP/SSE frames. Control messages are JSON text frames:
+
+| Direction | Type | Fields |
+|---|---|---|
+| Backend → GAM | `ws_open` | `streamID`, `path`, optional `headers` (HTTP header arrays) |
+| GAM → Backend | `ws_ready` | `streamID`, `status: 101` |
+| Either | `ws_close` | `streamID`, WebSocket close `status`, optional public `error` |
+
+Duplex payloads use the same binary envelope: `[kind: 1 byte][streamIDLen: uint16 BE][UTF-8 streamID][payload: at most 64 KiB]`. Each chunk represents one complete WebSocket message, including empty messages; larger messages are rejected.
+
+| Kind | Direction | WebSocket payload |
+|---|---|---|
+| 3 | Backend → GAM | Text |
+| 4 | Backend → GAM | Binary |
+| 5 | GAM → Backend | Text |
+| 6 | GAM → Backend | Binary |
+
+`/v1/machines/{routeID}/terminal` is the currently supported duplex route. GAM verifies the target and terminal capability before `ws_ready`; the backend then sends a JSON `start` message in kind 3. Terminal responses use JSON in kind 5. A normal process exit sends `exit` before `ws_close` with status 1000. Invalid or unsupported paths close only their stream with status 1008; capacity rejection uses 1013, invalid text/terminal JSON uses 1007, and unexpected handler failures use a sanitized 1011 error. Direct terminal WebSockets retain their authentication and Origin checks. The in-process tunnel route requires no HTTP hijacking or browser-origin handshake.
+
+HTTP and duplex streams share a 64-stream limit and a stream-ID namespace. Duplex input has the same bounded 128-message queue and 100 ms backpressure timeout as HTTP input. Closing a stream, disconnecting the tunnel, cancellation, or server shutdown releases its PTY and waits for local process-tree termination. Reconnection starts with no active streams and never replays terminal input.
+
+Embedding applications may set `tunnel.Config.WSHandler`; otherwise GAM detects `TunnelWSHandler` on `Config.Handler`. `TunnelWSConn.Ready` accepts the stream, and its message methods preserve text/binary message boundaries. A handler must honor its context; `Close` unblocks reads, and returning from the handler completes the `ws_close` exchange. The generic framing supports future browser screencast and port routes, which the current server rejects until explicitly implemented.

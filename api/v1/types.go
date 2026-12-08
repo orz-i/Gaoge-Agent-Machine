@@ -186,7 +186,8 @@ type OutputEvent struct {
 }
 
 // TerminalMessage is a WebSocket JSON frame. The first client frame must be
-// start; subsequent frames are input, resize or close. Server frames are
+// start; an omitted or empty command selects the backend's interactive shell.
+// Subsequent frames are input, resize or close. Server frames are
 // output, exit or error. Terminal sessions are connection-scoped.
 type TerminalMessage struct {
 	Type    string         `json:"type"`

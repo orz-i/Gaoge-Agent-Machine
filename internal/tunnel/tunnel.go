@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,6 +34,7 @@ const (
 type Config struct {
 	Credentials       Credentials
 	Handler           http.Handler
+	WSHandler         TunnelWSHandler // Defaults to Handler when it implements TunnelWSHandler.
 	LocalServerToken  string
 	AllowInsecureHTTP bool
 	OnDisconnect      func(error)
@@ -59,7 +62,9 @@ func Run(ctx context.Context, cfg Config) error {
 		conn, resp, dialErr := dialer.DialContext(ctx, endpoint, headers)
 		if dialErr != nil {
 			if resp != nil {
-				_ = resp.Body.Close()
+				if closeErr := resp.Body.Close(); closeErr != nil {
+					dialErr = errors.Join(dialErr, closeErr)
+				}
 			}
 			err = fmt.Errorf("connect tunnel: %w", dialErr)
 		} else {
@@ -82,7 +87,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		delay = min(delay*2, maxReconnectDelay)
 	}
-	return nil
+	return nil //nolint:nilerr // Run deliberately reconnects after connection errors and returns successfully only on cancellation.
 }
 
 type controlFrame struct {
@@ -91,6 +96,8 @@ type controlFrame struct {
 	Method   string      `json:"method,omitempty"`
 	Path     string      `json:"path,omitempty"`
 	Headers  http.Header `json:"headers,omitempty"`
+	Status   int         `json:"status,omitempty"`
+	Error    string      `json:"error,omitempty"`
 }
 
 type responseStart struct {
@@ -115,23 +122,27 @@ type connection struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	streams map[string]*requestStream
+	duplex  map[string]*wsStream
 	wg      sync.WaitGroup
 }
 
 func serveConnection(ctx context.Context, conn *websocket.Conn, cfg Config) error {
 	ctx, cancel := context.WithCancel(ctx)
-	s := &connection{conn: conn, cfg: cfg, ctx: ctx, cancel: cancel, streams: make(map[string]*requestStream)}
+	s := &connection{conn: conn, cfg: cfg, ctx: ctx, cancel: cancel, streams: make(map[string]*requestStream), duplex: make(map[string]*wsStream)}
 	defer func() {
 		cancel()
-		_ = conn.Close()
+		closeTunnelConnection(conn)
 		s.mu.Lock()
 		for _, stream := range s.streams {
 			stream.abort(context.Canceled)
 		}
+		for _, stream := range s.duplex {
+			stream.cancel(context.Canceled)
+		}
 		s.mu.Unlock()
 		s.wg.Wait()
 	}()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(ctx, func() { closeTunnelConnection(conn) })
 	defer stop()
 	conn.SetReadLimit(1 << 20)
 	if err := conn.SetReadDeadline(time.Now().Add(pongTimeout)); err != nil {
@@ -140,7 +151,7 @@ func serveConnection(ctx context.Context, conn *websocket.Conn, cfg Config) erro
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(pongTimeout)) })
 	conn.SetPingHandler(func(data string) error { return s.writeControl(websocket.PongMessage, []byte(data)) })
 	conn.SetCloseHandler(func(code int, text string) error {
-		_ = s.writeControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""))
+		s.writeControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, "")) //nolint:errcheck // The writer cancels and closes the connection on failure; the peer's close error remains primary.
 		return &websocket.CloseError{Code: code, Text: text}
 	})
 	s.wg.Go(func() {
@@ -164,33 +175,12 @@ func serveConnection(ctx context.Context, conn *websocket.Conn, cfg Config) erro
 		}
 		switch kind {
 		case websocket.TextMessage:
-			var f controlFrame
-			if err := json.Unmarshal(data, &f); err != nil || !validStreamID(f.StreamID) {
-				return errors.New("invalid tunnel control frame")
-			}
-			switch f.Type {
-			case "req_start":
-				if err := s.start(f); err != nil {
-					return err
-				}
-			case "req_end":
-				if stream := s.stream(f.StreamID); stream != nil {
-					stream.endBody()
-				}
-			case "req_cancel":
-				if stream := s.stream(f.StreamID); stream != nil {
-					stream.abort(context.Canceled)
-				}
-			default:
-				return errors.New("unknown tunnel control frame")
-			}
-		case websocket.BinaryMessage:
-			id, chunk, err := decodeChunk(data, 1)
-			if err != nil {
+			if err := s.handleControl(data); err != nil {
 				return err
 			}
-			if stream := s.stream(id); stream != nil {
-				stream.feed(chunk)
+		case websocket.BinaryMessage:
+			if err := s.handleChunk(data); err != nil {
+				return err
 			}
 		default:
 			return errors.New("invalid tunnel WebSocket message")
@@ -198,7 +188,68 @@ func serveConnection(ctx context.Context, conn *websocket.Conn, cfg Config) erro
 	}
 }
 
+func (s *connection) handleControl(data []byte) error {
+	var f controlFrame
+	if err := json.Unmarshal(data, &f); err != nil || !validStreamID(f.StreamID) {
+		return errors.New("invalid tunnel control frame")
+	}
+	switch f.Type {
+	case "req_start":
+		return s.start(f)
+	case "req_end":
+		if stream := s.stream(f.StreamID); stream != nil {
+			stream.endBody()
+		}
+	case "req_cancel":
+		if stream := s.stream(f.StreamID); stream != nil {
+			stream.abort(context.Canceled)
+		}
+	case "ws_open":
+		return s.openWS(f)
+	case "ws_close":
+		if stream := s.wsStream(f.StreamID); stream != nil {
+			stream.cancel(context.Canceled)
+		}
+	default:
+		return errors.New("unknown tunnel control frame")
+	}
+	return nil
+}
+
+func (s *connection) handleChunk(data []byte) error {
+	if len(data) == 0 {
+		return errors.New("invalid tunnel chunk kind")
+	}
+	switch data[0] {
+	case 1:
+		id, chunk, err := decodeChunk(data, 1)
+		if err != nil {
+			return err
+		}
+		if stream := s.stream(id); stream != nil {
+			stream.feed(chunk)
+		}
+	case wsTextToGAM, wsBinaryToGAM:
+		id, chunk, err := decodeChunk(data, data[0])
+		if err != nil {
+			return err
+		}
+		if stream := s.wsStream(id); stream != nil {
+			stream.feed(data[0], chunk)
+		}
+	default:
+		return errors.New("invalid tunnel chunk kind")
+	}
+	return nil
+}
+
 func validStreamID(id string) bool { return len(id) > 0 && len(id) <= 65535 && utf8.ValidString(id) }
+
+func closeTunnelConnection(conn *websocket.Conn) {
+	if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		log.Printf("GAM: close tunnel connection: %v", err)
+	}
+}
 
 func decodeChunk(data []byte, kind byte) (string, []byte, error) {
 	if len(data) < 3 || data[0] != kind {
@@ -226,7 +277,7 @@ func (s *connection) write(kind int, data []byte, deadline time.Time) error {
 	s.writeMu.Unlock()
 	if err != nil {
 		s.cancel()
-		_ = s.conn.Close()
+		closeTunnelConnection(s.conn)
 	}
 	return err
 }
@@ -237,7 +288,7 @@ func (s *connection) writeControl(kind int, data []byte) error {
 	s.writeMu.Unlock()
 	if err != nil {
 		s.cancel()
-		_ = s.conn.Close()
+		closeTunnelConnection(s.conn)
 	}
 	return err
 }
@@ -268,8 +319,9 @@ type requestStream struct {
 
 func (s *requestStream) abort(err error) {
 	s.cancel(err)
-	_ = s.reader.CloseWithError(err)
-	_ = s.writer.CloseWithError(err)
+	// Pipe CloseWithError always returns nil and publishes err to the peer.
+	s.reader.CloseWithError(err)
+	s.writer.CloseWithError(err)
 }
 
 func (s *requestStream) feed(chunk []byte) {
@@ -312,7 +364,9 @@ func (s *requestStream) pump() {
 			return
 		case chunk, ok := <-s.chunks:
 			if !ok {
-				_ = s.writer.Close()
+				if err := s.writer.Close(); err != nil {
+					s.abort(err)
+				}
 				return
 			}
 			if _, err := s.writer.Write(chunk); err != nil {
@@ -324,11 +378,11 @@ func (s *requestStream) pump() {
 
 func (s *connection) start(f controlFrame) error {
 	s.mu.Lock()
-	if s.streams[f.StreamID] != nil {
+	if s.streams[f.StreamID] != nil || s.duplex[f.StreamID] != nil {
 		s.mu.Unlock()
 		return errors.New("duplicate tunnel stream ID")
 	}
-	full := len(s.streams) >= maxStreams
+	full := len(s.streams)+len(s.duplex) >= maxStreams
 	s.mu.Unlock()
 	ctx, cancel := context.WithCancelCause(s.ctx)
 	reader, writer := io.Pipe()
@@ -380,9 +434,7 @@ func tunnelRequest(ctx context.Context, f controlFrame, body io.ReadCloser, toke
 	default:
 		return nil, errors.New("unsupported tunnel HTTP method")
 	}
-	u, err := url.ParseRequestURI(f.Path)
-	isHealth := f.Method == http.MethodGet && u != nil && u.Path == "/healthz" && u.RawQuery == ""
-	if err != nil || u.IsAbs() || u.Host != "" || (!strings.HasPrefix(u.Path, "/v1/") && !isHealth) || strings.HasPrefix(f.Path, "//") {
+	if !validTunnelPath(f.Method, f.Path) {
 		return nil, errors.New("tunnel request must use a /v1/ or /healthz path")
 	}
 	req, err := http.NewRequestWithContext(ctx, f.Method, "http://gam.internal"+f.Path, body)
@@ -410,4 +462,13 @@ func tunnelRequest(ctx context.Context, f controlFrame, body io.ReadCloser, toke
 	}
 	req.RequestURI = f.Path
 	return req, nil
+}
+
+func validTunnelPath(method, path string) bool {
+	u, err := url.ParseRequestURI(path)
+	if err != nil || u.IsAbs() || u.Host != "" || strings.HasPrefix(path, "//") {
+		return false
+	}
+	isHealth := method == http.MethodGet && u.Path == "/healthz" && u.RawQuery == ""
+	return strings.HasPrefix(u.Path, "/v1/") || isHealth
 }

@@ -1,4 +1,4 @@
-package tunnel
+package tunnel_test
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,16 +22,46 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
+
+// Independent wire fixtures keep the original HTTP/SSE protocol assertions
+// separate from the production encoder, including when Server imports tunnel.
+type controlFrame struct {
+	Type     string      `json:"type"`
+	StreamID string      `json:"streamID"`
+	Method   string      `json:"method,omitempty"`
+	Path     string      `json:"path,omitempty"`
+	Headers  http.Header `json:"headers,omitempty"`
+	Status   int         `json:"status,omitempty"`
+	Error    string      `json:"error,omitempty"`
+}
+
+type responseStart struct {
+	Type     string      `json:"type"`
+	StreamID string      `json:"streamID"`
+	Status   int         `json:"status"`
+	Headers  http.Header `json:"headers"`
+}
+
+type responseEnd struct {
+	Type     string      `json:"type"`
+	StreamID string      `json:"streamID"`
+	Trailers http.Header `json:"trailers"`
+	Error    string      `json:"error"`
+}
 
 type hubEvent struct {
 	typeName string
 	start    responseStart
 	end      responseEnd
 	chunk    []byte
+	ws       controlFrame
+	kind     byte
 }
 
 type mockHubConnection struct {
@@ -82,13 +113,15 @@ func (h *mockHubConnection) read() {
 				err = json.Unmarshal(data, &event.start)
 			case "res_end":
 				err = json.Unmarshal(data, &event.end)
+			case "ws_ready", "ws_close":
+				err = json.Unmarshal(data, &event.ws)
 			default:
 				err = fmt.Errorf("unexpected response control: %s", head.Type)
 			}
 		case websocket.BinaryMessage:
 			// Parse independently of the production decoder to check the
 			// frozen kind/uint16-ID-length/UTF-8-ID/payload layout.
-			if len(data) < 3 || data[0] != 2 {
+			if len(data) < 3 || (data[0] != 2 && data[0] != 5 && data[0] != 6) {
 				err = errors.New("wrong response chunk kind")
 				break
 			}
@@ -98,6 +131,10 @@ func (h *mockHubConnection) read() {
 				break
 			}
 			id, event.typeName, event.chunk = string(data[3:3+n]), "res_chunk", data[3+n:]
+			event.kind = data[0]
+			if data[0] != 2 {
+				event.typeName = "ws_message"
+			}
 		default:
 			err = errors.New("unexpected response message kind")
 		}
@@ -212,26 +249,28 @@ func newMockHub(t *testing.T) *mockHub {
 		case "/api/v1/machines/tunnel/pair":
 			h.pairCount.Add(1)
 			var request struct {
-				PairingToken string           `json:"pairingToken"`
-				Name         string           `json:"name"`
-				Hostname     string           `json:"hostname"`
-				Backends     []string         `json:"backends"`
-				Machines     []pairingMachine `json:"machines"`
+				PairingToken string                  `json:"pairingToken"`
+				Name         string                  `json:"name"`
+				Hostname     string                  `json:"hostname"`
+				Backends     []string                `json:"backends"`
+				Machines     []tunnel.PairingMachine `json:"machines"`
 			}
 			decoder := json.NewDecoder(r.Body)
 			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&request); err != nil || r.Method != "POST" || request.PairingToken != "pair-secret" || request.Name != "home NAS" || request.Hostname == "" || !reflect.DeepEqual(request.Backends, []string{"local"}) || !reflect.DeepEqual(request.Machines, []pairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}}) {
+			if err := decoder.Decode(&request); err != nil || r.Method != "POST" || request.PairingToken != "pair-secret" || request.Name != "home NAS" || request.Hostname == "" || !reflect.DeepEqual(request.Backends, []string{"local"}) || !reflect.DeepEqual(request.Machines, []tunnel.PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}}) {
 				t.Errorf("incorrect frozen pairing request: %+v, %v", request, err)
 				http.Error(w, "bad pairing request", 400)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(201)
-			_, _ = io.WriteString(w, `{"data":{"nodePublicID":"machnode_test","tunnelToken":"tunnel-secret","tunnelPath":"/api/v1/machines/tunnel/connect"}}`)
+			if _, err := io.WriteString(w, `{"data":{"nodePublicID":"machnode_test","tunnelToken":"tunnel-secret","tunnelPath":"/api/v1/machines/tunnel/connect"}}`); err != nil {
+				t.Error(err)
+			}
 		case "/api/v1/machines/tunnel/connect":
 			if r.Header.Get("Authorization") != "Bearer tunnel-secret" || r.Header.Get("X-GAM-Node-ID") != "machnode_test" {
 				t.Error("tunnel authentication headers do not match frozen protocol")
-				http.Error(w, "bad credentials", 401)
+				http.Error(w, "bad credentials", http.StatusUnauthorized)
 				return
 			}
 			upgrader := websocket.Upgrader{}
@@ -253,7 +292,9 @@ func newMockHub(t *testing.T) *mockHub {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, ws := range conns {
-			_ = ws.Close()
+			if err := ws.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Error(err)
+			}
 		}
 	})
 	return h
@@ -276,11 +317,11 @@ type runningTunnel struct {
 	err    error
 }
 
-func startTestTunnel(t *testing.T, ctx context.Context, cfg Config) *runningTunnel {
+func startTestTunnel(t *testing.T, ctx context.Context, cfg tunnel.Config) *runningTunnel {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	r := &runningTunnel{cancel: cancel, done: make(chan struct{})}
-	go func() { r.err = Run(ctx, cfg); close(r.done) }()
+	go func() { r.err = tunnel.Run(ctx, cfg); close(r.done) }()
 	t.Cleanup(func() { r.stop(t) })
 	return r
 }
@@ -314,15 +355,15 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	hub := newMockHub(t)
-	credentials, err := Pair(ctx, hub.http.URL, "pair-secret", "home NAS", false)
+	credentials, err := tunnel.Pair(ctx, hub.http.URL, "pair-secret", "home NAS", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(t.TempDir(), "credentials.json")
-	if err := SaveCredentials(file, credentials); err != nil {
+	if err := tunnel.SaveCredentials(file, credentials); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := LoadCredentials(file)
+	loaded, err := tunnel.LoadCredentials(file)
 	if err != nil || loaded != credentials {
 		t.Fatalf("persisted credentials: %+v, %v", loaded, err)
 	}
@@ -363,7 +404,9 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/test/trailers":
 			w.Header().Set("Trailer", "Gam-Error, X-Trace")
-			_, _ = io.WriteString(w, "partial")
+			if _, err := io.WriteString(w, "partial"); err != nil {
+				t.Error(err)
+			}
 			w.Header().Set("Gam-Error", "download_failed")
 			w.Header().Set("X-Trace", "trace-value")
 			w.Header().Set(http.TrailerPrefix+"X-Late", "late-value")
@@ -371,13 +414,17 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 			cancelStarted <- r.Context()
 			<-r.Context().Done()
 		case "/v1/test/live":
-			_, _ = io.WriteString(w, "first")
+			if _, err := io.WriteString(w, "first"); err != nil {
+				t.Error(err)
+			}
 			if err := http.NewResponseController(w).Flush(); err != nil {
 				t.Error(err)
 			}
 			select {
 			case <-liveRelease:
-				_, _ = io.WriteString(w, "last")
+				if _, err := io.WriteString(w, "last"); err != nil {
+					t.Error(err)
+				}
 			case <-r.Context().Done():
 			}
 		case "/v1/test/upload":
@@ -387,7 +434,9 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 				return
 			}
 			consumedUpload <- struct{}{}
-			_, _ = io.Copy(io.Discard, r.Body)
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+			}
 			w.WriteHeader(204)
 		case "/v1/test/panic":
 			panic("secret panic detail")
@@ -395,7 +444,7 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 			service.ServeHTTP(w, r)
 		}
 	})
-	cfg := Config{Credentials: loaded, Handler: handler, LocalServerToken: localToken}
+	cfg := tunnel.Config{Credentials: loaded, Handler: handler, LocalServerToken: localToken}
 	runner := startTestTunnel(t, ctx, cfg)
 	h := hub.next(t, ctx)
 
@@ -417,7 +466,7 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 					err = json.Unmarshal(response.body, &machines)
 				}
 				if err != nil || response.status != 200 || response.errText != "" || len(machines) != 1 || machines[0].ID != "local" {
-					failures <- fmt.Errorf("concurrent response: status=%d err=%v body=%s", response.status, err, response.body)
+					failures <- fmt.Errorf("concurrent response: status=%d err=%w body=%s", response.status, err, response.body)
 				}
 			})
 		}
@@ -601,7 +650,7 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 
 	t.Run("restart with saved credentials without pairing", func(t *testing.T) {
 		runner.stop(t)
-		cfg.Credentials, err = LoadCredentials(file)
+		cfg.Credentials, err = tunnel.LoadCredentials(file)
 		if err != nil {
 			t.Fatal(err)
 		}

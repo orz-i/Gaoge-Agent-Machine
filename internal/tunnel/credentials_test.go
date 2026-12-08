@@ -125,7 +125,9 @@ func TestPairingRejectsErrorsRedirectsAndMalformedEnvelopes(t *testing.T) {
 			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Location", target.URL)
 				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
+				if _, err := io.WriteString(w, tc.body); err != nil && len(tc.body) <= 65536 {
+					t.Errorf("write pairing fixture: %v", err)
+				}
 			}))
 			defer hub.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

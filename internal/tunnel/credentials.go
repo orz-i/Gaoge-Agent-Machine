@@ -1,5 +1,5 @@
-// Package tunnel carries the GAM HTTP handler over an outbound WebSocket using
-// Gaoge's frozen reverse tunnel protocol v1.
+// Package tunnel carries the GAM HTTP handler and optional duplex streams over
+// an outbound WebSocket using Gaoge's backwards-compatible tunnel protocol.
 package tunnel
 
 import (
@@ -36,14 +36,21 @@ func serverURL(raw string, allowInsecure bool) (*url.URL, error) {
 	if u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("tunnel server must be an HTTP(S) origin without credentials, path, query or fragment")
 	}
-	if u.Scheme != "https" {
-		ip := net.ParseIP(u.Hostname())
-		if u.Scheme != "http" || (!allowInsecure && (ip == nil || !ip.IsLoopback())) {
-			return nil, errors.New("tunnel requires HTTPS; HTTP requires a literal loopback address or --allow-insecure-http")
-		}
+	if err := validateServerScheme(u, allowInsecure); err != nil {
+		return nil, err
 	}
 	u.Path = ""
 	return u, nil
+}
+
+func validateServerScheme(u *url.URL, allowInsecure bool) error {
+	if u.Scheme != "https" {
+		ip := net.ParseIP(u.Hostname())
+		if u.Scheme != "http" || (!allowInsecure && (ip == nil || !ip.IsLoopback())) {
+			return errors.New("tunnel requires HTTPS; HTTP requires a literal loopback address or --allow-insecure-http")
+		}
+	}
+	return nil
 }
 
 func (c Credentials) websocketURL(allowInsecure bool) (string, error) {
@@ -82,8 +89,6 @@ type PairingMachine struct {
 	Browser  bool   `json:"browser"`
 	Desktop  bool   `json:"desktop"`
 }
-
-type pairingMachine = PairingMachine
 
 // Capabilities describes the enabled backends and machines at enrollment time.
 type Capabilities struct {

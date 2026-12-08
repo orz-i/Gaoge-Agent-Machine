@@ -99,7 +99,9 @@ func (w *responseWriter) FlushError() error {
 	return w.err
 }
 
-func (w *responseWriter) Flush() { _ = w.FlushError() }
+func (w *responseWriter) Flush() {
+	w.FlushError() //nolint:errcheck // http.Flusher cannot return an error; FlushError caches it and closes the connection through the writer.
+}
 
 func (w *responseWriter) SetWriteDeadline(deadline time.Time) error {
 	w.deadline = deadline

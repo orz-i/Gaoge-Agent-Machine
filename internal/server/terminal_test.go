@@ -144,7 +144,11 @@ func TestTerminalBridgeInputAndCleanup(t *testing.T) {
 				closeConn := sync.OnceFunc(func() { closeServerTestResource(t, conn) })
 				stop := context.AfterFunc(ctx, closeConn)
 				defer stop()
-				bridgeTerminal(ctx, cancel, conn, term, closeConn)
+				readMsg := func(msg *v1.TerminalMessage) error { return conn.ReadJSON(msg) }
+				writeMsg := func(msg v1.TerminalMessage) error { return conn.WriteJSON(msg) }
+				if err := bridgeTerminal(ctx, cancel, readMsg, writeMsg, term, closeConn); err != nil && !errors.Is(err, context.Canceled) && ending != "disconnect" && ending != "write failure" && ending != "resize failure" {
+					t.Errorf("terminal bridge: %v", err)
+				}
 			})
 			if term.writeErr == nil && term.resizeErr == nil {
 				sendTerminalTestFrame(t, conn, v1.TerminalMessage{Type: "input"})
@@ -209,7 +213,11 @@ func TestTerminalOutputAndErrorFrames(t *testing.T) {
 				term.waitErr = errors.New("wait failed")
 			}
 			conn, done := testTerminalConnection(t, func(conn *websocket.Conn) {
-				writeTerminalOutput(context.Background(), conn, term)
+				writeMsg := func(msg v1.TerminalMessage) error { return conn.WriteJSON(msg) }
+				err := writeTerminalOutput(context.Background(), writeMsg, term)
+				if ending == "exit" && err != nil {
+					t.Errorf("terminal output: %v", err)
+				}
 			})
 			output := terminalTestFrame(t, conn)
 			if output.Type != "output" || string(output.Data) != "tail" {
@@ -246,7 +254,6 @@ func TestTerminalStartValidationAndFailure(t *testing.T) {
 		code string
 	}{
 		{name: "missing start", msg: v1.TerminalMessage{Type: "input"}, code: "invalid_start"},
-		{name: "empty command", msg: v1.TerminalMessage{Type: "start", Command: &machine.Command{}, Rows: 24, Cols: 80}, code: "invalid_start"},
 		{name: "zero size", msg: v1.TerminalMessage{Type: "start", Command: &machine.Command{Args: []string{"missing"}}}, code: "invalid_start"},
 		{name: "start failure", msg: v1.TerminalMessage{Type: "start", Command: &machine.Command{Args: []string{"gam-nonexistent-test-program"}}, Rows: 24, Cols: 80}, code: "terminal_start_failed"},
 	} {
