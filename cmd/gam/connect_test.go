@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/gorilla/websocket"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
@@ -161,6 +162,19 @@ func TestConnectOptions(t *testing.T) {
 	opts, err = parseConnectOptions([]string{"--state-dir", "state"}, io.Discard)
 	if err != nil || opts.credentialsFile != filepath.Join("state", "tunnel-credentials.json") {
 		t.Fatalf("default credentials file: %+v %v", opts, err)
+	}
+}
+
+func TestTunnelCapabilitiesPreserveConfiguredMachines(t *testing.T) {
+	capabilities := tunnelCapabilities([]string{"local", "docker"}, []v1.Machine{
+		{ID: "local", Backend: "local", State: v1.Running, Terminal: true, Browser: true},
+		{ID: "machine-id", Backend: "docker", State: v1.Stopped, Terminal: true, Desktop: true},
+	})
+	if len(capabilities.Backends) != 2 || capabilities.Backends[1] != "docker" || len(capabilities.Machines) != 2 {
+		t.Fatalf("capabilities: %+v", capabilities)
+	}
+	if !capabilities.Machines[0].Browser || !capabilities.Machines[1].Desktop || capabilities.Machines[1].State != "stopped" {
+		t.Fatalf("machine capabilities: %+v", capabilities.Machines)
 	}
 }
 

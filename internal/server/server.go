@@ -58,6 +58,7 @@ type Server struct {
 	local             *machine.Local
 	ops               *machine.Operations
 	docker            machine.ContainerBackend
+	containerRuntime  string
 	images            map[string]bool
 	allowBridge       bool
 	maxUploadBytes    int64
@@ -180,6 +181,10 @@ func (s *Server) openBackends(cfg Config) error {
 	}
 	if cfg.DockerScope != "" {
 		var err error
+		s.containerRuntime = cfg.ContainerRuntime
+		if s.containerRuntime == "" {
+			s.containerRuntime = "docker"
+		}
 		if cfg.ContainerRuntime == "wslc" {
 			s.docker, err = machine.OpenScopedWSLC(cfg.WSLCOptions, cfg.DockerScope)
 		} else {
@@ -378,21 +383,11 @@ func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) (v1.Machine, 
 }
 
 func (s *Server) listMachines(w http.ResponseWriter, r *http.Request) {
-	items := []v1.Machine{}
-	if s.local != nil {
-		items = append(items, s.localInfo())
+	_, items, err := s.Capabilities(r.Context())
+	if err != nil {
+		respondError(w, err, nil)
+		return
 	}
-	if s.docker != nil {
-		list, err := s.docker.ListMachines(r.Context())
-		if err != nil {
-			respondError(w, err, nil)
-			return
-		}
-		for _, i := range list {
-			items = append(items, containerInfo(i))
-		}
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	jsonResponse(w, 200, items)
 }
 

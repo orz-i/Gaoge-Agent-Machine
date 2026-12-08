@@ -5,8 +5,6 @@ package tunnel
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -70,7 +67,14 @@ func (c Credentials) websocketURL(allowInsecure bool) (string, error) {
 	return u.String(), nil
 }
 
-type pairingMachine struct {
+// Validate checks the saved credentials against the current transport policy.
+func (c Credentials) Validate(allowInsecure bool) error {
+	_, err := c.websocketURL(allowInsecure)
+	return err
+}
+
+// PairingMachine reports a configured machine, not an inferred host capability.
+type PairingMachine struct {
 	ID       string `json:"id"`
 	Backend  string `json:"backend"`
 	State    string `json:"state"`
@@ -79,9 +83,26 @@ type pairingMachine struct {
 	Desktop  bool   `json:"desktop"`
 }
 
+type pairingMachine = PairingMachine
+
+// Capabilities describes the enabled backends and machines at enrollment time.
+type Capabilities struct {
+	Backends []string
+	Machines []PairingMachine
+}
+
 // Pair performs the one-time token exchange. It never follows redirects or
 // includes a server response body (which may contain secrets) in diagnostics.
 func Pair(ctx context.Context, endpoint, token, name string, allowInsecure bool) (Credentials, error) {
+	return PairWithCapabilities(ctx, endpoint, token, name, allowInsecure, Capabilities{
+		Backends: []string{"local"},
+		Machines: []PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}},
+	})
+}
+
+// PairWithCapabilities exchanges a token while reporting explicitly enabled
+// capabilities. Pair retains its local-only behavior for existing callers.
+func PairWithCapabilities(ctx context.Context, endpoint, token, name string, allowInsecure bool, capabilities Capabilities) (Credentials, error) {
 	u, err := serverURL(endpoint, allowInsecure)
 	if err != nil {
 		return Credentials{}, err
@@ -98,8 +119,8 @@ func Pair(ctx context.Context, endpoint, token, name string, allowInsecure bool)
 		Name         string           `json:"name,omitempty"`
 		Hostname     string           `json:"hostname"`
 		Backends     []string         `json:"backends"`
-		Machines     []pairingMachine `json:"machines"`
-	}{token, name, hostname, []string{"local"}, []pairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}}}
+		Machines     []PairingMachine `json:"machines"`
+	}{token, name, hostname, capabilities.Backends, capabilities.Machines}
 	data, err := json.Marshal(request)
 	if err != nil {
 		return Credentials{}, err
@@ -142,41 +163,15 @@ func Pair(ctx context.Context, endpoint, token, name string, allowInsecure bool)
 
 // SaveCredentials syncs an exclusively created private file before publishing
 // it by rename. Windows applies the owner DACL before writing the secret.
-func SaveCredentials(name string, credentials Credentials) (err error) {
+func SaveCredentials(name string, credentials Credentials) error {
 	if _, err := credentials.websocketURL(true); err != nil {
 		return err
 	}
-	name, err = filepath.Abs(name)
+	data, err := json.Marshal(credentials)
 	if err != nil {
 		return err
 	}
-	parent := filepath.Dir(name)
-	if err := platform.MkdirAllPrivate(parent); err != nil {
-		return err
-	}
-	var token [16]byte
-	rand.Read(token[:])
-	tmp := filepath.Join(parent, ".gam-tunnel-"+hex.EncodeToString(token[:]))
-	f, err := platform.CreatePrivateFile(tmp)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if cleanupErr := os.Remove(tmp); !errors.Is(cleanupErr, os.ErrNotExist) {
-			err = errors.Join(err, cleanupErr)
-		}
-	}()
-	err = platform.CheckPrivateFile(f)
-	if err == nil {
-		err = json.NewEncoder(f).Encode(credentials)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp, name)
+	return platform.WritePrivateFile(name, append(data, '\n'))
 }
 
 func LoadCredentials(name string) (credentials Credentials, err error) {

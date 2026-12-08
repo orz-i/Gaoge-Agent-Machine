@@ -55,7 +55,7 @@ func commandExitCode(err error, stderr io.Writer) int {
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		_, err := fmt.Fprintln(stdout, "usage: gam version | serve ... | connect ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm,search-files,patch-file} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
+		_, err := fmt.Fprintln(stdout, "usage: gam version | serve ... | connect ... | daemon <install|uninstall|status> ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm,search-files,patch-file} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
 		return err
 	}
 	switch args[0] {
@@ -63,6 +63,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runServe(ctx, args[1:], stdout, stderr)
 	case "connect":
 		return runConnect(ctx, args[1:], stdout, stderr)
+	case "daemon":
+		return runDaemon(ctx, args[1:], stdout, stderr)
 	case "search-files", "patch-file":
 		return runCodingFile(ctx, args, stdin, stdout, stderr)
 	case "container":

@@ -10,14 +10,21 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
 
 type connectOptions struct {
-	serverURL, pair, credentialsFile, workspace, stateDir, name string
-	allowInsecure                                               bool
+	serverURL, pair, credentialsFile, workspace, stateDir, name  string
+	dockerScope, dockerHost, containerRuntime, browserExecutable string
+	images, browserOrigins                                       imageFlags
+	wslcSession                                                  string
+	wslcWorkspaceVHDBytes                                        int64
+	docker, wslc, daemon, allowInsecure, wslcAllowUnboundedPids  bool
 }
 
 func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error) {
@@ -31,70 +38,254 @@ func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error
 	flags.StringVar(&opts.stateDir, "state-dir", "", "private state outside workspace (default: user config directory/gam)")
 	flags.StringVar(&opts.name, "name", "", "optional pairing display name")
 	flags.BoolVar(&opts.allowInsecure, "allow-insecure-http", false, "allow an HTTP server for local testing")
+	flags.BoolVar(&opts.daemon, "daemon", false, "install and start a user background service")
+	flags.BoolVar(&opts.docker, "docker", false, "enable the Docker container backend")
+	flags.BoolVar(&opts.wslc, "wslc", false, "enable the Windows WSL Containers backend")
+	flags.StringVar(&opts.dockerScope, "docker-scope", "", "enable a persistent container backend with this scope")
+	flags.StringVar(&opts.dockerHost, "docker-host", "", "operator-selected Docker Engine address")
+	flags.StringVar(&opts.containerRuntime, "container-runtime", "docker", "container backend: docker or wslc")
+	flags.Var(&opts.images, "image", "allowed preloaded container image (repeatable or comma-separated)")
+	flags.StringVar(&opts.wslcSession, "wslc-session", "", "optional WSLC session name")
+	flags.Int64Var(&opts.wslcWorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, "optional WSLC workspace VHD quota")
+	flags.BoolVar(&opts.wslcAllowUnboundedPids, "wslc-allow-unbounded-pids", false, "accept WSLC root workloads without an enforced PID limit")
+	flags.StringVar(&opts.browserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
+	flags.Var(&opts.browserOrigins, "browser-origin", "allowed HTTP(S) navigation origin (repeatable or comma-separated)")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
 	}
 	if flags.NArg() != 0 {
 		return opts, errors.New("unexpected positional arguments")
 	}
-	if opts.pair != "" && opts.serverURL == "" {
-		return opts, errors.New("--server is required with --pair")
+	if err := validateConnectOptions(&opts); err != nil {
+		return opts, err
 	}
+	opts.images = splitCommaValues(opts.images)
+	opts.browserOrigins = splitCommaValues(opts.browserOrigins)
+	return opts, nil
+}
+
+func validateConnectOptions(opts *connectOptions) error {
+	if opts.pair != "" && opts.serverURL == "" {
+		return errors.New("--server is required with --pair")
+	}
+	if err := fillConnectDefaults(opts); err != nil {
+		return err
+	}
+	if err := validateContainerConnectOptions(opts); err != nil {
+		return err
+	}
+	if opts.browserExecutable == "" && len(opts.browserOrigins) > 0 {
+		return errors.New("--browser-origin requires --browser-executable")
+	}
+	if opts.browserExecutable != "" && len(opts.browserOrigins) == 0 {
+		return errors.New("--browser-executable requires --browser-origin")
+	}
+	return nil
+}
+
+func fillConnectDefaults(opts *connectOptions) error {
 	if opts.stateDir == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil {
-			return opts, err
+			return err
 		}
 		opts.stateDir = filepath.Join(dir, "gam")
 	}
 	if opts.credentialsFile == "" {
 		opts.credentialsFile = filepath.Join(opts.stateDir, "tunnel-credentials.json")
 	}
-	return opts, nil
+	return nil
+}
+
+func validateContainerConnectOptions(opts *connectOptions) error {
+	if opts.containerRuntime != "docker" && opts.containerRuntime != "wslc" {
+		return errors.New("--container-runtime must be docker or wslc")
+	}
+	if opts.wslc {
+		if opts.docker {
+			return errors.New("--docker and --wslc cannot be used together")
+		}
+		opts.containerRuntime = "wslc"
+	}
+	if opts.wslc && !opts.wslcAllowUnboundedPids {
+		return errors.New("--wslc-allow-unbounded-pids is required with --wslc")
+	}
+	if opts.docker && opts.dockerScope == "" {
+		return errors.New("--docker requires --docker-scope and at least one --image")
+	}
+	if opts.wslcSession != "" || opts.wslcWorkspaceVHDBytes != 0 || opts.wslcAllowUnboundedPids {
+		if opts.containerRuntime != "wslc" {
+			return errors.New("WSLC flags require --container-runtime=wslc")
+		}
+		if !opts.wslcAllowUnboundedPids {
+			return errors.New("--wslc-allow-unbounded-pids is required with --container-runtime=wslc")
+		}
+	}
+	if opts.dockerScope == "" && (opts.dockerHost != "" || len(opts.images) > 0 || opts.containerRuntime == "wslc") {
+		return errors.New("container flags require --docker-scope")
+	}
+	return nil
 }
 
 func runConnect(ctx context.Context, args []string, stdout, stderr io.Writer) (err error) {
+	if len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
+		_, err := fmt.Fprintln(stdout, connectUsage)
+		return err
+	}
 	opts, err := parseConnectOptions(args, stderr)
 	if err != nil {
 		return err
 	}
+	opts, err = resolveConnectPathOptions(opts)
+	if err != nil {
+		return err
+	}
 	var localToken [32]byte
-	rand.Read(localToken[:])
+	if _, err := io.ReadFull(rand.Reader, localToken[:]); err != nil {
+		return fmt.Errorf("generate local server token: %w", err)
+	}
 	token := hex.EncodeToString(localToken[:])
-	worker, err := os.Executable()
+	rawWorker, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	worker, err := absolutePath(rawWorker)
 	if err != nil {
 		return err
 	}
 	// Validate the workspace and private operation state before consuming the
 	// one-time pairing token or publishing credentials.
-	service, err := server.New(server.Config{Token: token, Workspace: opts.workspace, StateDir: opts.stateDir, WorkerPath: worker})
+	config, err := connectServerConfig(opts, worker, token)
+	if err != nil {
+		return err
+	}
+	service, err := server.New(config)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, service.Close()) }()
-	var credentials tunnel.Credentials
-	if opts.pair != "" {
-		credentials, err = tunnel.Pair(ctx, opts.serverURL, opts.pair, opts.name, opts.allowInsecure)
-		if err != nil {
+	credentials, err := resolveConnectCredentials(ctx, opts, service)
+	if err != nil {
+		return err
+	}
+	if opts.daemon {
+		if err := service.Close(); err != nil {
 			return err
 		}
-		if err := tunnel.SaveCredentials(opts.credentialsFile, credentials); err != nil {
-			return fmt.Errorf("save tunnel credentials: %w", err)
-		}
-	} else {
-		credentials, err = tunnel.LoadCredentials(opts.credentialsFile)
-		if err != nil {
-			return fmt.Errorf("load tunnel credentials (use --pair for initial enrollment): %w", err)
-		}
-		if opts.serverURL != "" && opts.serverURL != credentials.ServerURL && opts.serverURL != credentials.ServerURL+"/" {
-			return errors.New("--server differs from saved credentials; pair with the new server explicitly")
-		}
+		return installConnectDaemon(ctx, stdout, worker, opts, credentials, config)
 	}
 	if _, err := fmt.Fprintf(stdout, "GAM tunnel node %s -> %s\n", credentials.NodePublicID, credentials.ServerURL); err != nil {
 		return err
 	}
 	return tunnel.Run(ctx, tunnel.Config{
 		Credentials: credentials, Handler: service, LocalServerToken: token, AllowInsecureHTTP: opts.allowInsecure,
-		OnDisconnect: func(err error) { _, _ = fmt.Fprintf(stderr, "GAM tunnel disconnected; reconnecting: %v\n", err) },
+		OnDisconnect: func(err error) {
+			fmt.Fprintf(stderr, "GAM tunnel disconnected; reconnecting: %v\n", err) //nolint:errcheck // Best-effort disconnect notice on stderr.
+		},
 	})
 }
+
+func resolveConnectCredentials(ctx context.Context, opts connectOptions, service *server.Server) (tunnel.Credentials, error) {
+	if opts.pair != "" {
+		backends, machines, capabilityErr := service.Capabilities(ctx)
+		if capabilityErr != nil {
+			return tunnel.Credentials{}, capabilityErr
+		}
+		credentials, err := tunnel.PairWithCapabilities(ctx, opts.serverURL, opts.pair, opts.name, opts.allowInsecure, tunnelCapabilities(backends, machines))
+		if err != nil {
+			return tunnel.Credentials{}, err
+		}
+		if err := tunnel.SaveCredentials(opts.credentialsFile, credentials); err != nil {
+			return tunnel.Credentials{}, fmt.Errorf("save tunnel credentials: %w", err)
+		}
+		return credentials, nil
+	}
+	credentials, err := tunnel.LoadCredentials(opts.credentialsFile)
+	if err != nil {
+		return tunnel.Credentials{}, fmt.Errorf("load tunnel credentials (use --pair for initial enrollment): %w", err)
+	}
+	if opts.serverURL != "" && opts.serverURL != credentials.ServerURL && opts.serverURL != credentials.ServerURL+"/" {
+		return tunnel.Credentials{}, errors.New("--server differs from saved credentials; pair with the new server explicitly")
+	}
+	return credentials, nil
+}
+
+func tunnelCapabilities(backends []string, machines []v1.Machine) tunnel.Capabilities {
+	result := tunnel.Capabilities{Backends: backends}
+	for _, machine := range machines {
+		result.Machines = append(result.Machines, tunnel.PairingMachine{
+			ID: machine.ID, Backend: machine.Backend, State: string(machine.State),
+			Terminal: machine.Terminal, Browser: machine.Browser, Desktop: machine.Desktop,
+		})
+	}
+	return result
+}
+
+func installConnectDaemon(ctx context.Context, stdout io.Writer, worker string, opts connectOptions, credentials tunnel.Credentials, config server.Config) error {
+	paths, err := absoluteDaemonPaths(worker, opts)
+	if err != nil {
+		return err
+	}
+	manager, err := daemon.NewManager(daemon.ManagerOptions{})
+	if err != nil {
+		return err
+	}
+	statusConfig := daemon.Config{Executable: paths.executable, CredentialsFile: paths.credentials, Workspace: paths.workspace, StateDir: paths.state, ExtraArgs: connectDaemonArgs(opts, config)}
+	if err := manager.Install(ctx, statusConfig); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "GAM background service installed and started\nnode ID: %s\nserver URL: %s\nworkspace: %s\nlog: %s\n", credentials.NodePublicID, credentials.ServerURL, paths.workspace, statusConfig.LogPath())
+	return err
+}
+
+type absoluteDaemonConfig struct {
+	executable, credentials, workspace, state string
+}
+
+func absoluteDaemonPaths(worker string, opts connectOptions) (absoluteDaemonConfig, error) {
+	executable, err := absolutePath(worker)
+	if err != nil {
+		return absoluteDaemonConfig{}, err
+	}
+	credentials, err := absolutePath(opts.credentialsFile)
+	if err != nil {
+		return absoluteDaemonConfig{}, err
+	}
+	workspace, err := absolutePath(opts.workspace)
+	if err != nil {
+		return absoluteDaemonConfig{}, err
+	}
+	state, err := absolutePath(opts.stateDir)
+	if err != nil {
+		return absoluteDaemonConfig{}, err
+	}
+	return absoluteDaemonConfig{executable, credentials, workspace, state}, nil
+}
+
+func resolveConnectPathOptions(opts connectOptions) (connectOptions, error) {
+	var err error
+	if opts.credentialsFile, err = absolutePath(opts.credentialsFile); err != nil {
+		return opts, fmt.Errorf("resolve credentials file: %w", err)
+	}
+	if opts.workspace, err = absolutePath(opts.workspace); err != nil {
+		return opts, fmt.Errorf("resolve workspace: %w", err)
+	}
+	if opts.stateDir, err = absolutePath(opts.stateDir); err != nil {
+		return opts, fmt.Errorf("resolve state directory: %w", err)
+	}
+	return opts, nil
+}
+
+func splitCommaValues(values imageFlags) imageFlags {
+	var result imageFlags
+	for _, value := range values {
+		for _, item := range strings.Split(value, ",") {
+			if strings.TrimSpace(item) != "" {
+				result = append(result, strings.TrimSpace(item))
+			}
+		}
+	}
+	return result
+}
+
+const connectUsage = "usage: gam connect [--daemon] [--server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--browser-executable PATH --browser-origin ORIGIN]"
