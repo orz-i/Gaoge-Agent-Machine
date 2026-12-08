@@ -9,18 +9,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/gorilla/websocket"
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
 
 func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 	t.Parallel()
+	shell := server.DefaultShellForBackend("local")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var pairs atomic.Int32
@@ -29,11 +32,21 @@ func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 		if r.URL.Path == "/api/v1/machines/tunnel/pair" {
 			pairs.Add(1)
 			var body struct {
-				PairingToken string `json:"pairingToken"`
-				Name         string `json:"name"`
+				PairingToken string                  `json:"pairingToken"`
+				Name         string                  `json:"name"`
+				OS           string                  `json:"os"`
+				Arch         string                  `json:"arch"`
+				DefaultShell string                  `json:"defaultShell"`
+				Machines     []tunnel.PairingMachine `json:"machines"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PairingToken != "one-time-secret" || body.Name != "test PC" {
 				t.Error("CLI pairing request is incorrect: ", err)
+			}
+			if body.OS != runtime.GOOS || body.Arch != runtime.GOARCH || body.DefaultShell != shell {
+				t.Error("CLI pairing request is missing host environment metadata")
+			}
+			if len(body.Machines) != 1 || body.Machines[0].ID != "local" || body.Machines[0].OS != runtime.GOOS || body.Machines[0].Arch != runtime.GOARCH || body.Machines[0].DefaultShell != shell {
+				t.Error("CLI pairing request is missing local machine environment metadata")
 			}
 			_, _ = io.WriteString(w, `{"data":{"nodePublicID":"machnode_cli","tunnelToken":"tunnel-secret","tunnelPath":"/api/v1/machines/tunnel/connect"}}`)
 			return
@@ -89,8 +102,11 @@ func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 				status = frame.Status
 			}
 			if frame.Type == "res_end" {
-				if status != 200 || !strings.Contains(body.String(), `"id":"local"`) {
-					t.Errorf("CLI handler response: status=%d body=%s", status, body.String())
+				var machines []v1.Machine
+				if err := json.Unmarshal(body.Bytes(), &machines); err != nil || status != 200 || len(machines) != 1 || machines[0].ID != "local" {
+					t.Errorf("CLI handler response: status=%d error=%v", status, err)
+				} else if machines[0].OS != runtime.GOOS || machines[0].Arch != runtime.GOARCH || machines[0].DefaultShell != shell {
+					t.Error("tunneled machine response is missing environment metadata")
 				}
 				served <- nil
 				// Keep the tunnel open until the CLI is stopped by its context.
@@ -166,15 +182,26 @@ func TestConnectOptions(t *testing.T) {
 }
 
 func TestTunnelCapabilitiesPreserveConfiguredMachines(t *testing.T) {
-	capabilities := tunnelCapabilities([]string{"local", "docker"}, []v1.Machine{
-		{ID: "local", Backend: "local", State: v1.Running, Terminal: true, Browser: true},
-		{ID: "machine-id", Backend: "docker", State: v1.Stopped, Terminal: true, Desktop: true},
-	})
+	shell := server.DefaultShellForBackend("local")
+	machines := []v1.Machine{
+		{ID: "local", Backend: "local", State: v1.Running, Terminal: true, Browser: true, OS: runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: shell},
+		{ID: "machine-id", Backend: "docker", State: v1.Stopped, Terminal: true, Desktop: true, OS: "linux", Arch: "arm64", DefaultShell: "/bin/sh"},
+	}
+	capabilities := tunnelCapabilities([]string{"local", "docker"}, machines)
 	if len(capabilities.Backends) != 2 || capabilities.Backends[1] != "docker" || len(capabilities.Machines) != 2 {
 		t.Fatalf("capabilities: %+v", capabilities)
 	}
 	if !capabilities.Machines[0].Browser || !capabilities.Machines[1].Desktop || capabilities.Machines[1].State != "stopped" {
 		t.Fatalf("machine capabilities: %+v", capabilities.Machines)
+	}
+	if capabilities.OS != runtime.GOOS || capabilities.Arch != runtime.GOARCH || capabilities.DefaultShell != shell {
+		t.Fatalf("host environment capabilities: %+v", capabilities)
+	}
+	for i, want := range machines {
+		got := capabilities.Machines[i]
+		if got.OS != want.OS || got.Arch != want.Arch || got.DefaultShell != want.DefaultShell {
+			t.Errorf("machine %s environment was not preserved: %+v", want.ID, got)
+		}
 	}
 }
 

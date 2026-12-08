@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -127,6 +128,16 @@ func defaultTerminalCommand(backend string) machine.Command {
 		}
 	}
 	return machine.Command{Args: []string{shell}, Dir: "."}
+}
+
+// DefaultShellForBackend reports the default terminal shell, using only the
+// executable name on Windows and the shell path on POSIX backends.
+func DefaultShellForBackend(backend string) string {
+	shell := defaultTerminalCommand(backend).Args[0]
+	if backend == "local" && runtime.GOOS == "windows" {
+		return filepath.Base(shell)
+	}
+	return shell
 }
 
 func (s *Server) serveTerminalMessages(parent context.Context, m v1.Machine, readMsg func(*v1.TerminalMessage) error, writeMsg func(v1.TerminalMessage) error, closeRead func()) error {

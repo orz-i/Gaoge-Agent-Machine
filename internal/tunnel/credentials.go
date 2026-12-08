@@ -82,18 +82,24 @@ func (c Credentials) Validate(allowInsecure bool) error {
 
 // PairingMachine reports a configured machine, not an inferred host capability.
 type PairingMachine struct {
-	ID       string `json:"id"`
-	Backend  string `json:"backend"`
-	State    string `json:"state"`
-	Terminal bool   `json:"terminal"`
-	Browser  bool   `json:"browser"`
-	Desktop  bool   `json:"desktop"`
+	ID           string `json:"id"`
+	Backend      string `json:"backend"`
+	State        string `json:"state"`
+	Terminal     bool   `json:"terminal"`
+	Browser      bool   `json:"browser"`
+	Desktop      bool   `json:"desktop"`
+	OS           string `json:"os,omitempty"`
+	Arch         string `json:"arch,omitempty"`
+	DefaultShell string `json:"defaultShell,omitempty"`
 }
 
 // Capabilities describes the enabled backends and machines at enrollment time.
 type Capabilities struct {
-	Backends []string
-	Machines []PairingMachine
+	Backends     []string
+	Machines     []PairingMachine
+	OS           string `json:"os,omitempty"`
+	Arch         string `json:"arch,omitempty"`
+	DefaultShell string `json:"defaultShell,omitempty"`
 }
 
 // Pair performs the one-time token exchange. It never follows redirects or
@@ -125,7 +131,14 @@ func PairWithCapabilities(ctx context.Context, endpoint, token, name string, all
 		Hostname     string           `json:"hostname"`
 		Backends     []string         `json:"backends"`
 		Machines     []PairingMachine `json:"machines"`
-	}{token, name, hostname, capabilities.Backends, capabilities.Machines}
+		OS           string           `json:"os,omitempty"`
+		Arch         string           `json:"arch,omitempty"`
+		DefaultShell string           `json:"defaultShell,omitempty"`
+	}{
+		PairingToken: token, Name: name, Hostname: hostname,
+		Backends: capabilities.Backends, Machines: capabilities.Machines,
+		OS: capabilities.OS, Arch: capabilities.Arch, DefaultShell: capabilities.DefaultShell,
+	}
 	data, err := json.Marshal(request)
 	if err != nil {
 		return Credentials{}, err

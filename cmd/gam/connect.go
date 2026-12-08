@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -211,11 +212,15 @@ func resolveConnectCredentials(ctx context.Context, opts connectOptions, service
 }
 
 func tunnelCapabilities(backends []string, machines []v1.Machine) tunnel.Capabilities {
-	result := tunnel.Capabilities{Backends: backends}
+	result := tunnel.Capabilities{
+		Backends: backends,
+		OS:       runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: server.DefaultShellForBackend("local"),
+	}
 	for _, machine := range machines {
 		result.Machines = append(result.Machines, tunnel.PairingMachine{
 			ID: machine.ID, Backend: machine.Backend, State: string(machine.State),
 			Terminal: machine.Terminal, Browser: machine.Browser, Desktop: machine.Desktop,
+			OS: machine.OS, Arch: machine.Arch, DefaultShell: machine.DefaultShell,
 		})
 	}
 	return result

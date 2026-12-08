@@ -179,7 +179,10 @@
         "image": { "type": "string" },
         "terminal": { "type": "boolean" },
         "browser": { "type": "boolean" },
-        "desktop": { "type": "boolean" }
+        "desktop": { "type": "boolean" },
+        "os": { "type": "string" },
+        "arch": { "type": "string" },
+        "defaultShell": { "type": "string" }
       }
     },
     "Workspace": {

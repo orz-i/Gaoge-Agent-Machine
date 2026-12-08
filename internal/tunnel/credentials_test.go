@@ -105,6 +105,68 @@ func TestCredentialsArePrivateAndAtomicallyReplaced(t *testing.T) {
 	}
 }
 
+func TestPairWithCapabilitiesEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, report := range []bool{false, true} {
+		name := "legacy"
+		capabilities := Capabilities{
+			Backends: []string{"local"},
+			Machines: []PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}},
+		}
+		if report {
+			name = "with environment"
+			capabilities.OS, capabilities.Arch, capabilities.DefaultShell = "windows", "arm64", "cmd.exe"
+			capabilities.Machines[0].OS = capabilities.OS
+			capabilities.Machines[0].Arch = capabilities.Arch
+			capabilities.Machines[0].DefaultShell = capabilities.DefaultShell
+		}
+		t.Run(name, func(t *testing.T) {
+			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != pairingPath {
+					t.Error("incorrect pairing route or method")
+				}
+				var request map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				var machines []map[string]json.RawMessage
+				if err := json.Unmarshal(request["machines"], &machines); err != nil || len(machines) != 1 {
+					t.Errorf("pairing machine list: count=%d error=%v", len(machines), err)
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				for _, object := range []map[string]json.RawMessage{request, machines[0]} {
+					for key, want := range map[string]string{"os": capabilities.OS, "arch": capabilities.Arch, "defaultShell": capabilities.DefaultShell} {
+						raw, present := object[key]
+						if want == "" {
+							if present {
+								t.Errorf("empty pairing %s must be omitted", key)
+							}
+							continue
+						}
+						var got string
+						if err := json.Unmarshal(raw, &got); err != nil || got != want {
+							t.Errorf("pairing %s = %q, want %q (error=%v)", key, got, want, err)
+						}
+					}
+				}
+				if _, err := io.WriteString(w, `{"data":{"nodePublicID":"machnode_test","tunnelToken":"tunnel-secret","tunnelPath":"/connect"}}`); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer hub.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			credentials, err := PairWithCapabilities(ctx, hub.URL, "pair-secret", "test PC", false, capabilities)
+			if err != nil || credentials.NodePublicID != "machnode_test" {
+				t.Fatalf("pairing failed: %v", err)
+			}
+		})
+	}
+}
+
 func TestPairingRejectsErrorsRedirectsAndMalformedEnvelopes(t *testing.T) {
 	t.Parallel()
 	var redirected atomic.Bool
@@ -132,7 +194,7 @@ func TestPairingRejectsErrorsRedirectsAndMalformedEnvelopes(t *testing.T) {
 			defer hub.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, err := Pair(ctx, hub.URL, "pair-secret", "", false)
+			_, err := PairWithCapabilities(ctx, hub.URL, "pair-secret", "", false, Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: "test-shell"})
 			if err == nil || strings.Contains(err.Error(), "do-not-log-secret") || strings.Contains(err.Error(), "pair-secret") {
 				t.Fatalf("pair error: %v", err)
 			}

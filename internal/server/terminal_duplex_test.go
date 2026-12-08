@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -80,10 +81,14 @@ func (c *memoryTerminalConn) send(t *testing.T, msg v1.TerminalMessage) {
 }
 
 func TestDefaultTerminalCommand(t *testing.T) {
-	for _, backend := range []string{"docker", "wslc"} {
+	t.Setenv("SHELL", "/preferred/shell")
+	for _, backend := range []string{"container", "docker", "wslc"} {
 		command := defaultTerminalCommand(backend)
 		if command.Dir != "." || len(command.Args) != 1 || command.Args[0] != "/bin/sh" {
 			t.Fatalf("%s default: %+v", backend, command)
+		}
+		if shell := DefaultShellForBackend(backend); shell != "/bin/sh" {
+			t.Fatalf("%s reported shell: %q", backend, shell)
 		}
 	}
 	if runtime.GOOS == "windows" {
@@ -94,19 +99,30 @@ func TestDefaultTerminalCommand(t *testing.T) {
 		if command := defaultTerminalCommand("local"); command.Args[0] != preferred || command.Dir != "." {
 			t.Fatalf("PowerShell default: %+v", command)
 		}
+		if shell := DefaultShellForBackend("local"); shell != filepath.Base(preferred) {
+			t.Fatalf("reported Windows shell: %q", shell)
+		}
 		t.Setenv("PATH", t.TempDir())
 		if command := defaultTerminalCommand("local"); command.Args[0] != "cmd.exe" {
 			t.Fatalf("cmd fallback: %+v", command)
 		}
+		if shell := DefaultShellForBackend("local"); shell != "cmd.exe" {
+			t.Fatalf("reported cmd fallback: %q", shell)
+		}
 		return
 	}
-	t.Setenv("SHELL", "/preferred/shell")
 	if command := defaultTerminalCommand("local"); command.Args[0] != "/preferred/shell" {
 		t.Fatalf("SHELL default: %+v", command)
+	}
+	if shell := DefaultShellForBackend("local"); shell != "/preferred/shell" {
+		t.Fatalf("reported SHELL default: %q", shell)
 	}
 	t.Setenv("SHELL", "")
 	if command := defaultTerminalCommand("local"); command.Args[0] != "/bin/sh" {
 		t.Fatalf("sh fallback: %+v", command)
+	}
+	if shell := DefaultShellForBackend("local"); shell != "/bin/sh" {
+		t.Fatalf("reported sh fallback: %q", shell)
 	}
 }
 

@@ -80,3 +80,42 @@ func TestProtocolJSONRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected round-trip OutputEvent: %+v", got)
 	}
 }
+
+func TestMachineEnvironmentFieldsAreOptional(t *testing.T) {
+	t.Parallel()
+	var legacy v1.Machine
+	if err := json.Unmarshal([]byte(`{"id":"local","backend":"local","state":"running","workspace":"local","terminal":true,"browser":false,"desktop":false}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		machine v1.Machine
+	}{
+		{name: "legacy", machine: legacy},
+		{name: "with environment", machine: v1.Machine{OS: "windows", Arch: "amd64", DefaultShell: "powershell.exe"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(tc.machine)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var object map[string]json.RawMessage
+			if err := json.Unmarshal(data, &object); err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]string{"os": tc.machine.OS, "arch": tc.machine.Arch, "defaultShell": tc.machine.DefaultShell} {
+				raw, present := object[key]
+				if want == "" {
+					if present {
+						t.Errorf("empty %s must be omitted", key)
+					}
+					continue
+				}
+				var got string
+				if err := json.Unmarshal(raw, &got); err != nil || got != want {
+					t.Errorf("%s = %q, want %q (error=%v)", key, got, want, err)
+				}
+			}
+		})
+	}
+}

@@ -139,14 +139,17 @@ type ContainerConfig struct {
 }
 
 type Machine struct {
-	ID        string `json:"id"`
-	Backend   string `json:"backend"`
-	State     State  `json:"state"`
-	Workspace string `json:"workspace"`
-	Image     string `json:"image,omitempty"`
-	Terminal  bool   `json:"terminal"`
-	Browser   bool   `json:"browser"`
-	Desktop   bool   `json:"desktop"`
+	ID           string `json:"id"`
+	Backend      string `json:"backend"`
+	State        State  `json:"state"`
+	Workspace    string `json:"workspace"`
+	Image        string `json:"image,omitempty"`
+	Terminal     bool   `json:"terminal"`
+	Browser      bool   `json:"browser"`
+	Desktop      bool   `json:"desktop"`
+	OS           string `json:"os,omitempty"`
+	Arch         string `json:"arch,omitempty"`
+	DefaultShell string `json:"defaultShell,omitempty"`
 }
 
 type Workspace struct {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -239,7 +240,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/healthz" && r.Method == "GET" {
-		jsonResponse(w, 200, map[string]string{"status": "ok"})
+		jsonResponse(w, 200, map[string]string{
+			"status": "ok", "os": runtime.GOOS, "arch": runtime.GOARCH,
+			"defaultShell": DefaultShellForBackend("local"),
+		})
 		return
 	}
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -351,7 +355,11 @@ func (s *Server) routes() {
 
 func (s *Server) localInfo() v1.Machine {
 	i := s.local.Info()
-	return v1.Machine{ID: "local", Backend: "local", Workspace: "local", State: i.State, Terminal: true, Browser: s.browserExecutable != ""}
+	return v1.Machine{
+		ID: "local", Backend: "local", Workspace: "local", State: i.State,
+		Terminal: true, Browser: s.browserExecutable != "",
+		OS: runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: DefaultShellForBackend("local"),
+	}
 }
 
 func containerInfo(i machine.ContainerInfo) v1.Machine {
@@ -359,7 +367,11 @@ func containerInfo(i machine.ContainerInfo) v1.Machine {
 	if backend == "" {
 		backend = "container"
 	}
-	return v1.Machine{ID: i.ID, Backend: backend, Workspace: i.Workspace, State: i.State, Image: i.Image, Terminal: i.Guest, Desktop: i.Desktop}
+	return v1.Machine{
+		ID: i.ID, Backend: backend, Workspace: i.Workspace, State: i.State, Image: i.Image,
+		Terminal: i.Guest, Desktop: i.Desktop,
+		OS: "linux", DefaultShell: DefaultShellForBackend(backend),
+	}
 }
 
 func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {
