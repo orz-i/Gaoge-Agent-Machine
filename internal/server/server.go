@@ -278,6 +278,8 @@ func respondError(w http.ResponseWriter, err error, receipt *machine.OperationRe
 		fail(w, 409, "disabled", err, nil)
 	case errors.Is(err, machine.ErrOperationConflict), errors.Is(err, machine.ErrConflict):
 		fail(w, 409, "conflict", err, receipt)
+	case errors.Is(err, machine.ErrManualControl):
+		fail(w, 409, "manual_control", err, nil)
 	case errors.Is(err, machine.ErrOperationUnknown), errors.Is(err, machine.ErrOutcomeUnknown):
 		fail(w, 503, "outcome_unknown", err, receipt)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
@@ -343,6 +345,7 @@ func (s *Server) routes() {
 	h("GET /v1/machines/{machine}/operations/{operation}/output", s.output)
 	h("GET /v1/machines/{machine}/operations/{operation}/events", s.events)
 	h("GET /v1/machines/{machine}/terminal", s.terminal)
+	s.previewRoutes()
 	s.computerRoutes()
 }
 

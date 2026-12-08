@@ -123,6 +123,7 @@ func TestTunnelWSFramingAndAutoDetection(t *testing.T) {
 		{4, 6, []byte{0, 0xff, 1, 2}},
 		{3, 5, nil},
 		{4, 6, bytes.Repeat([]byte{0xff}, MaxChunkBytes)},
+		{4, 6, bytes.Repeat([]byte{0x7f}, MaxChunkBytes+1)},
 	}
 	handler := wsHandlerFunc(func(_ context.Context, path string, headers http.Header, conn TunnelWSConn) error {
 		if path != "/v1/future/screencast" || headers.Get("Authorization") != "Bearer "+strings.Repeat("p", 32) || headers.Get("Upgrade") != "" || headers.Get("X-Trace") != "keep" {
@@ -178,7 +179,7 @@ func TestTunnelWSFailuresAreIsolatedAndSanitized(t *testing.T) {
 			if err := conn.Ready(); err != nil {
 				return err
 			}
-			return conn.WriteMessage(websocket.BinaryMessage, make([]byte, MaxChunkBytes+1))
+			return conn.WriteMessage(websocket.BinaryMessage, make([]byte, MaxWebSocketMessageBytes+1))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,7 +215,7 @@ func TestTunnelWSQueueIsBounded(t *testing.T) {
 	conn := wsTransportFixture(t, Config{WSHandler: wsHandlerFunc(waitWSHandler)})
 	writeWSControl(t, conn, controlFrame{Type: "ws_open", StreamID: "slow", Path: "/v1/socket"})
 	readWSControl(t, conn, "ws_ready", 101)
-	for range maxQueuedChunks + 1 {
+	for range maxQueuedWSChunks + 1 {
 		writeWSChunk(t, conn, "slow", 4, nil) // Empty messages also consume bounded queue slots.
 	}
 	frame := readWSControl(t, conn, "ws_close", 1008)

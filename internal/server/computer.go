@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +31,29 @@ type computerSession struct {
 	mu        sync.Mutex
 	closeOnce sync.Once
 	closeErr  error
-	browser   *machine.Browser
+	browser   browserController
 	desktop   *machine.Desktop
 	control   v1.DesktopControl
+}
+
+type browserScreencaster interface {
+	StartScreencast(context.Context, int, int, int, func([]byte, int, int) error) error
+}
+
+type browserController interface {
+	browserScreencaster
+	Page(context.Context) (machine.BrowserPage, error)
+	PageInfo(context.Context) (machine.BrowserPage, error)
+	ControlOwner() string
+	SetControlOwner(string) error
+	Navigate(context.Context, string) error
+	Click(context.Context, string) error
+	Fill(context.Context, string, string) error
+	ManualNavigate(context.Context, string) error
+	ManualMouse(context.Context, string, float64, float64, string, float64, float64) error
+	ManualKey(context.Context, string, string, string) error
+	Screenshot(context.Context) ([]byte, error)
+	Close() error
 }
 
 func randomComputerID() string {
@@ -61,15 +82,77 @@ func (c *computerSession) close() error {
 func (s *Server) computerRoutes() {
 	h := s.mux.HandleFunc
 	h("POST /v1/machines/{machine}/browsers", s.openBrowser)
+	h("GET /v1/machines/{machine}/browsers", s.listBrowsers)
 	h("DELETE /v1/machines/{machine}/browsers/{session}", s.closeBrowser)
 	h("GET /v1/machines/{machine}/browsers/{session}/page", s.browserPage)
 	h("GET /v1/machines/{machine}/browsers/{session}/screenshot", s.browserScreenshot)
 	h("POST /v1/machines/{machine}/browsers/{session}/actions", s.browserAction)
+	h("POST /v1/machines/{machine}/browsers/{session}/control", s.browserControl)
+	h("GET /v1/machines/{machine}/browsers/{session}/screencast", s.browserScreencast)
 	h("POST /v1/machines/{machine}/desktops", s.openDesktop)
 	h("DELETE /v1/machines/{machine}/desktops/{session}", s.closeDesktop)
 	h("GET /v1/machines/{machine}/desktops/{session}/screenshot", s.desktopScreenshot)
 	h("POST /v1/machines/{machine}/desktops/{session}/control", s.transferDesktop)
 	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopAction)
+}
+
+func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.getTarget(w, r)
+	if !ok {
+		return
+	}
+	type browserItem struct {
+		ID           string `json:"id"`
+		URL          string `json:"url"`
+		Title        string `json:"title"`
+		ControlOwner string `json:"controlOwner"`
+	}
+	candidates := make([]*computerSession, 0)
+	s.computerMu.Lock()
+	for _, c := range s.computers {
+		if c.info.MachineID == m.ID && c.info.Kind == "browser" && c.browser != nil && c.ctx.Err() == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	s.computerMu.Unlock()
+	items := make([]browserItem, 0, len(candidates))
+	for _, c := range candidates {
+		c.mu.Lock()
+		if c.ctx.Err() != nil {
+			c.mu.Unlock()
+			continue
+		}
+		page, err := c.browser.PageInfo(r.Context())
+		owner := c.browser.ControlOwner()
+		c.mu.Unlock()
+		if err != nil {
+			respondError(w, err, nil)
+			return
+		}
+		items = append(items, browserItem{ID: c.info.ID, URL: page.URL, Title: page.Title, ControlOwner: owner})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	jsonResponse(w, http.StatusOK, map[string]any{"browsers": items})
+}
+
+func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Owner string `json:"owner"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Owner != "agent" && req.Owner != "manual" {
+		respondError(w, errors.New("browser owner must be agent or manual"), nil)
+		return
+	}
+	s.withComputer(w, r, "browser", func(_ context.Context, c *computerSession) error {
+		if err := c.browser.SetControlOwner(req.Owner); err != nil {
+			return err
+		}
+		jsonResponse(w, http.StatusOK, map[string]string{"id": c.info.ID, "controlOwner": c.browser.ControlOwner()})
+		return nil
+	})
 }
 
 // openComputer serializes resource admission with service shutdown and

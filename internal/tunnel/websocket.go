@@ -26,7 +26,7 @@ type TunnelWSHandler interface {
 }
 
 // TunnelWSConn preserves WebSocket message boundaries, with at most
-// MaxChunkBytes per message. One reader and one writer may run concurrently.
+// MaxWebSocketMessageBytes per message. One reader and one writer may run concurrently.
 // Close unblocks reads; the tunnel sends ws_close after the handler returns.
 type TunnelWSConn interface {
 	Ready() error
@@ -93,7 +93,7 @@ func (s *connection) openWS(f controlFrame) error {
 		return s.closeWS(f.StreamID, websocket.ClosePolicyViolation, "invalid tunnel WebSocket path")
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
-	stream := &wsStream{connection: s, id: f.StreamID, ctx: ctx, cancel: cancel, incoming: make(chan wsMessage, maxQueuedChunks)}
+	stream := &wsStream{connection: s, id: f.StreamID, ctx: ctx, cancel: cancel, incoming: make(chan wsMessage, maxQueuedWSChunks)}
 	s.mu.Lock()
 	s.duplex[f.StreamID] = stream
 	s.mu.Unlock()
@@ -177,8 +177,8 @@ func (s *wsStream) WriteMessage(kind int, data []byte) error {
 	default:
 		return errors.New("unsupported tunnel WebSocket message kind")
 	}
-	if len(data) > MaxChunkBytes {
-		return &WSCloseError{Status: websocket.CloseMessageTooBig, Message: "tunnel WebSocket message exceeds 64 KiB"}
+	if len(data) > MaxWebSocketMessageBytes {
+		return &WSCloseError{Status: websocket.CloseMessageTooBig, Message: "tunnel WebSocket message exceeds 2 MiB"}
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

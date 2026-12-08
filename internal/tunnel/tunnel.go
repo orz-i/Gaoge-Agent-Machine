@@ -21,14 +21,16 @@ import (
 )
 
 const (
-	MaxChunkBytes     = 64 << 10
-	maxStreams        = 64
-	maxQueuedChunks   = 128 // At most 8 MiB waiting for each request's pipe reader.
-	bodyQueueWait     = 100 * time.Millisecond
-	writeTimeout      = 15 * time.Second
-	pongTimeout       = 60 * time.Second
-	pingInterval      = 20 * time.Second
-	maxReconnectDelay = 30 * time.Second
+	MaxChunkBytes            = 64 << 10
+	MaxWebSocketMessageBytes = 2 << 20
+	maxStreams               = 64
+	maxQueuedChunks          = 128 // At most 8 MiB waiting for each request's pipe reader.
+	maxQueuedWSChunks        = 4
+	bodyQueueWait            = 100 * time.Millisecond
+	writeTimeout             = 15 * time.Second
+	pongTimeout              = 60 * time.Second
+	pingInterval             = 20 * time.Second
+	maxReconnectDelay        = 30 * time.Second
 )
 
 type Config struct {
@@ -144,7 +146,7 @@ func serveConnection(ctx context.Context, conn *websocket.Conn, cfg Config) erro
 	}()
 	stop := context.AfterFunc(ctx, func() { closeTunnelConnection(conn) })
 	defer stop()
-	conn.SetReadLimit(1 << 20)
+	conn.SetReadLimit(MaxWebSocketMessageBytes + (1 << 16))
 	if err := conn.SetReadDeadline(time.Now().Add(pongTimeout)); err != nil {
 		return err
 	}
@@ -230,7 +232,7 @@ func (s *connection) handleChunk(data []byte) error {
 			stream.feed(chunk)
 		}
 	case wsTextToGAM, wsBinaryToGAM:
-		id, chunk, err := decodeChunk(data, data[0])
+		id, chunk, err := decodeChunkLimit(data, data[0], MaxWebSocketMessageBytes)
 		if err != nil {
 			return err
 		}
@@ -252,11 +254,15 @@ func closeTunnelConnection(conn *websocket.Conn) {
 }
 
 func decodeChunk(data []byte, kind byte) (string, []byte, error) {
+	return decodeChunkLimit(data, kind, MaxChunkBytes)
+}
+
+func decodeChunkLimit(data []byte, kind byte, limit int) (string, []byte, error) {
 	if len(data) < 3 || data[0] != kind {
 		return "", nil, errors.New("invalid tunnel chunk kind")
 	}
 	n := int(binary.BigEndian.Uint16(data[1:3]))
-	if n == 0 || len(data) < 3+n || len(data)-(3+n) > MaxChunkBytes || !utf8.Valid(data[3:3+n]) {
+	if n == 0 || len(data) < 3+n || len(data)-(3+n) > limit || !utf8.Valid(data[3:3+n]) {
 		return "", nil, errors.New("invalid tunnel chunk length or stream ID")
 	}
 	return string(data[3 : 3+n]), data[3+n:], nil
