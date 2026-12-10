@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -56,7 +59,7 @@ func FileErrorCode(err error) string {
 		return "invalid_request"
 	case errors.Is(err, ErrConflict):
 		return "conflict"
-	case errors.Is(err, ErrFileTooLarge):
+	case errors.Is(err, ErrFileTooLarge), errors.Is(err, ErrUploadLimit):
 		return "too_large"
 	case errors.Is(err, os.ErrNotExist):
 		return "not_found"
@@ -67,25 +70,25 @@ func FileErrorCode(err error) string {
 	}
 }
 
-func normalizeSearch(req SearchFilesRequest) (SearchFilesRequest, error) {
+func normalizeSearch(req SearchFilesRequest) (SearchFilesRequest, func(string) bool, error) {
 	if !utf8.ValidString(req.Query) || utf8.RuneCountInString(req.Query) < 1 || utf8.RuneCountInString(req.Query) > 256 {
-		return req, &codingFileError{ErrInvalidFileRequest, "query must contain 1..256 characters"}
+		return req, nil, &codingFileError{ErrInvalidFileRequest, "query must contain 1..256 characters"}
 	}
 	if req.Path == "" {
 		req.Path = "."
 	}
 	var err error
 	if req.Path, err = localPath(req.Path); err != nil {
-		return req, err
+		return req, nil, err
 	}
 	if strings.ContainsRune(req.Path, 0) {
-		return req, ErrInvalidPath
+		return req, nil, ErrInvalidPath
 	}
 	if _, err := path.Match(req.Glob, ""); err != nil {
-		return req, &codingFileError{ErrInvalidFileRequest, "invalid glob"}
+		return req, nil, &codingFileError{ErrInvalidFileRequest, "invalid glob"}
 	}
 	if req.MaxResults < 0 {
-		return req, &codingFileError{ErrInvalidFileRequest, "max_results must be nonnegative"}
+		return req, nil, &codingFileError{ErrInvalidFileRequest, "max_results must be nonnegative"}
 	}
 	if req.MaxResults == 0 {
 		req.MaxResults = 50
@@ -93,7 +96,40 @@ func normalizeSearch(req SearchFilesRequest) (SearchFilesRequest, error) {
 	if req.MaxResults > MaxSearchResults {
 		req.MaxResults = MaxSearchResults
 	}
-	return req, nil
+	if req.ContextLines < 0 || req.ContextLines > 5 {
+		return req, nil, &codingFileError{ErrInvalidFileRequest, "context_lines must be between 0 and 5"}
+	}
+	matches, err := searchMatcher(req)
+	return req, matches, err
+}
+
+func searchMatcher(req SearchFilesRequest) (func(string) bool, error) {
+	query := req.Query
+	if req.Regex || req.WholeWord {
+		if !req.Regex {
+			query = regexp.QuoteMeta(query)
+		}
+		if req.WholeWord {
+			query = `\b(?:` + query + `)\b`
+		}
+		if req.IgnoreCase {
+			query = "(?i)" + query
+		}
+		pattern, err := regexp.Compile(query)
+		if err != nil {
+			return nil, &codingFileError{ErrInvalidFileRequest, "invalid regex: " + err.Error()}
+		}
+		return pattern.MatchString, nil
+	}
+	if req.IgnoreCase {
+		query = strings.ToLower(query)
+	}
+	return func(text string) bool {
+		if req.IgnoreCase {
+			text = strings.ToLower(text)
+		}
+		return strings.Contains(text, query)
+	}, nil
 }
 
 // codingPath rejects symbolic path components. os.Root also confines every
@@ -130,7 +166,7 @@ func (r codingReader) Read(p []byte) (int, error) {
 // files, and reports whether an additional matching line exceeded the limit.
 func (m *Local) SearchFiles(ctx context.Context, req SearchFilesRequest) (out SearchFilesResponse, err error) {
 	out.Matches = []SearchFileMatch{}
-	req, err = normalizeSearch(req)
+	req, matches, err := normalizeSearch(req)
 	if err != nil {
 		return out, err
 	}
@@ -157,12 +193,8 @@ func (m *Local) SearchFiles(ctx context.Context, req SearchFilesRequest) (out Se
 			return out, nil
 		}
 	}
-	query := req.Query
-	if req.IgnoreCase {
-		query = strings.ToLower(query)
-	}
 	err = fs.WalkDir(root.FS(), filepath.ToSlash(req.Path), func(name string, entry fs.DirEntry, walkErr error) error {
-		return m.searchEntry(ctx, root, req, query, &out, name, entry, walkErr)
+		return m.searchEntry(ctx, root, req, matches, &out, name, entry, walkErr)
 	})
 	if errors.Is(err, fs.SkipAll) {
 		err = nil
@@ -170,7 +202,7 @@ func (m *Local) SearchFiles(ctx context.Context, req SearchFilesRequest) (out Se
 	return out, err
 }
 
-func (m *Local) searchEntry(ctx context.Context, root *os.Root, req SearchFilesRequest, query string, out *SearchFilesResponse, name string, entry fs.DirEntry, walkErr error) error {
+func (m *Local) searchEntry(ctx context.Context, root *os.Root, req SearchFilesRequest, matches func(string) bool, out *SearchFilesResponse, name string, entry fs.DirEntry, walkErr error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -196,7 +228,7 @@ func (m *Local) searchEntry(ctx context.Context, root *os.Root, req SearchFilesR
 	if err != nil || !matched {
 		return err
 	}
-	return m.searchFile(ctx, root, name, query, req, out)
+	return m.searchFile(ctx, root, name, matches, req, out)
 }
 
 func matchSearchFile(glob, name string) (bool, error) {
@@ -210,7 +242,7 @@ func matchSearchFile(glob, name string) (bool, error) {
 	return true, nil
 }
 
-func (m *Local) searchFile(ctx context.Context, root *os.Root, name, query string, req SearchFilesRequest, out *SearchFilesResponse) (err error) {
+func (m *Local) searchFile(ctx context.Context, root *os.Root, name string, matches func(string) bool, req SearchFilesRequest, out *SearchFilesResponse) (err error) {
 	info, err := root.Stat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxSearchFileBytes {
 		return err
@@ -231,41 +263,99 @@ func (m *Local) searchFile(ctx context.Context, root *os.Root, name, query strin
 	if len(data) > MaxSearchFileBytes || bytes.ContainsRune(data[:min(len(data), 8192)], 0) {
 		return nil
 	}
-	return scanSearchMatches(ctx, data, name, query, req, out)
+	return scanSearchMatches(ctx, data, name, matches, req, out)
 }
 
-func scanSearchMatches(ctx context.Context, data []byte, name, query string, req SearchFilesRequest, out *SearchFilesResponse) error {
+func boundedSearchLine(text string) string {
+	text = strings.ToValidUTF8(text, "\ufffd")
+	if len(text) > MaxSearchLineBytes {
+		text = text[:MaxSearchLineBytes]
+		for !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+	return text
+}
+
+func scanSearchMatches(ctx context.Context, data []byte, name string, matches func(string) bool, req SearchFilesRequest, out *SearchFilesResponse) error {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 4096), MaxSearchFileBytes+1)
+	var before []string
+	var pending []int // matches still awaiting following context lines
 	for line := 1; scanner.Scan(); line++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		text := scanner.Text()
-		candidate := text
-		if req.IgnoreCase {
-			candidate = strings.ToLower(candidate)
+		bounded := ""
+		if req.ContextLines > 0 {
+			bounded = boundedSearchLine(text)
+			pending = appendSearchAfter(out.Matches, pending, bounded, req.ContextLines)
 		}
-		if !strings.Contains(candidate, query) {
-			continue
-		}
-		if len(out.Matches) == req.MaxResults {
-			out.Truncated = true
-			return fs.SkipAll
-		}
-		text = strings.ToValidUTF8(text, "\ufffd")
-		if len(text) > MaxSearchLineBytes {
-			text = text[:MaxSearchLineBytes]
-			for !utf8.ValidString(text) {
-				text = text[:len(text)-1]
+		if !out.Truncated && matches(text) {
+			if len(out.Matches) == req.MaxResults {
+				out.Truncated = true
+			} else {
+				match := SearchFileMatch{Path: name, Line: line, Text: boundedSearchLine(text)}
+				if req.ContextLines > 0 {
+					match.Before = slices.Clone(before)
+					pending = append(pending, len(out.Matches))
+				}
+				out.Matches = append(out.Matches, match)
 			}
 		}
-		out.Matches = append(out.Matches, SearchFileMatch{Path: name, Line: line, Text: text})
+		// Retained matches must receive their full context even when a nearby
+		// extra match has already proved the result set is truncated.
+		if out.Truncated && len(pending) == 0 {
+			return fs.SkipAll
+		}
+		if req.ContextLines > 0 {
+			before = append(before, bounded)
+			if len(before) > req.ContextLines {
+				before = before[1:]
+			}
+		}
+	}
+	if out.Truncated && scanner.Err() == nil {
+		return fs.SkipAll
 	}
 	return scanner.Err()
 }
 
+func appendSearchAfter(matches []SearchFileMatch, pending []int, text string, count int) []int {
+	for _, index := range pending {
+		match := &matches[index]
+		match.After = append(match.After, text)
+	}
+	for len(pending) > 0 && len(matches[pending[0]].After) == count {
+		pending = pending[1:]
+	}
+	return pending
+}
+
+func normalizeSHA256Hex(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) == sha256.Size*2 {
+		if _, err := hex.DecodeString(raw); err == nil {
+			return strings.ToLower(raw), nil
+		}
+	}
+	return "", &codingFileError{ErrInvalidFileRequest, "if_match_sha256 must contain exactly 64 hex characters"}
+}
+
+func checkSHA256Match(digest []byte, ifMatch string) error {
+	if ifMatch != "" && !strings.EqualFold(hex.EncodeToString(digest), ifMatch) {
+		return &codingFileError{ErrConflict, "file modified since last read (sha256 mismatch)"}
+	}
+	return nil
+}
+
 func validatePatch(req PatchFileRequest) (string, error) {
+	if _, err := normalizeSHA256Hex(req.IfMatchSHA256); err != nil {
+		return "", err
+	}
 	name, err := localPath(req.Path)
 	if err != nil || name == "." || strings.ContainsRune(name, 0) {
 		return "", ErrInvalidPath
@@ -309,6 +399,10 @@ func (m *Local) PatchFile(ctx context.Context, req PatchFileRequest) (out PatchF
 	if err != nil {
 		return out, err
 	}
+	sourceDigest := sha256.Sum256(data)
+	if err := checkSHA256Match(sourceDigest[:], req.IfMatchSHA256); err != nil {
+		return out, err
+	}
 	data, count, err := replacePatchText(data, req)
 	if err != nil {
 		return out, err
@@ -339,7 +433,8 @@ func (m *Local) PatchFile(ctx context.Context, req PatchFileRequest) (out PatchF
 	if err = parent.Rename(tmp, base); err != nil {
 		return out, err
 	}
-	return PatchFileResponse{Path: filepath.ToSlash(name), Replacements: count, Bytes: int64(len(data))}, nil
+	digest := sha256.Sum256(data)
+	return PatchFileResponse{Path: filepath.ToSlash(name), Replacements: count, Bytes: int64(len(data)), SHA256: hex.EncodeToString(digest[:])}, nil
 }
 
 func (m *Local) readPatchSource(ctx context.Context, parent *os.Root, base string) ([]byte, os.FileInfo, error) {

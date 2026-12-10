@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"time"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 // GuestNoNewPrivsEnv requests PR_SET_NO_NEW_PRIVS inside a Linux GAM guest
@@ -47,6 +50,12 @@ type ContainerBackend interface {
 }
 
 var _ ContainerBackend = (*Docker)(nil)
+
+// CheckedUploadBackend is an optional extension so existing ContainerBackend
+// implementations retain their interface compatibility.
+type CheckedUploadBackend interface {
+	UploadWithOptions(ctx context.Context, id, name string, src io.Reader, opts UploadOptions) (int64, string, error)
+}
 
 type (
 	guestRunFunc            func(ctx context.Context, id string, req Command, streams Streams) (ContainerResult, error)
@@ -96,6 +105,13 @@ func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name strin
 		return ErrOutcomeUnknown
 	}
 	if *result.ExitCode != 0 {
+		if action == "write" && slices.Contains(args, "--result-json") {
+			err := decodeGuestCodingError(stderr.Bytes())
+			if errors.Is(err, ErrFileTooLarge) {
+				return fmt.Errorf("%w: %w", ErrUploadLimit, err)
+			}
+			return err
+		}
 		if action == "search-files" || action == "patch-file" {
 			return decodeGuestCodingError(stderr.Bytes())
 		}
@@ -139,6 +155,36 @@ func guestUploadWithLimit(ctx context.Context, run guestRunFunc, id, name string
 		err = errors.Join(err, ErrUploadLimit)
 	}
 	return count.n, err
+}
+
+func guestUploadWithOptions(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, opts UploadOptions) (int64, string, error) {
+	ifMatch, err := normalizeSHA256Hex(opts.IfMatchSHA256)
+	if err != nil {
+		return 0, "", err
+	}
+	limit, err := uploadLimit(opts.MaxBytes)
+	if err != nil {
+		return 0, "", err
+	}
+	count := new(byteCounter)
+	stream := &uploadStreamReader{src: countingReader{io.LimitReader(src, limit+1), count}}
+	var out bytes.Buffer
+	err = guestFileWith(ctx, run, id, "write", name, stream, &out,
+		"--max-upload-bytes", strconv.FormatInt(limit, 10), "--chunked", "--result-json", "--if-match-sha256", ifMatch)
+	if stream.err != nil && !errors.Is(stream.err, io.EOF) {
+		err = errors.Join(err, stream.err)
+	}
+	if count.n > limit {
+		err = errors.Join(err, ErrUploadLimit)
+	}
+	if err != nil {
+		return count.n, "", err
+	}
+	var transfer v1.Transfer
+	if err = json.Unmarshal(out.Bytes(), &transfer); err != nil {
+		return count.n, "", fmt.Errorf("decode guest upload: %w", err)
+	}
+	return transfer.Bytes, transfer.SHA256, nil
 }
 
 func guestDownloadWith(ctx context.Context, run guestRunFunc, id, name string, dst io.Writer) (int64, error) {

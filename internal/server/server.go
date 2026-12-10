@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -573,17 +574,39 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	var n int64
+	var digest string
 	var err error
+	ifMatch := r.Header.Get("If-Match-SHA256")
+	if ifMatch == "" {
+		ifMatch = r.URL.Query().Get("if_match_sha256")
+	}
+	if ifMatch != "" {
+		decoded, decodeErr := hex.DecodeString(ifMatch)
+		if decodeErr != nil || len(decoded) != sha256.Size {
+			respondError(w, fmt.Errorf("%w: if_match_sha256 must contain exactly 64 hex characters", machine.ErrInvalidFileRequest), nil)
+			return
+		}
+		ifMatch = strings.ToLower(ifMatch)
+	}
+	opts := machine.UploadOptions{MaxBytes: s.maxUploadBytes, IfMatchSHA256: ifMatch}
 	if m.Backend == "local" {
-		n, err = s.local.UploadWithLimit(pathParam(r), body, s.maxUploadBytes)
+		n, digest, err = s.local.UploadWithOptions(pathParam(r), body, opts)
+	} else if checked, ok := s.docker.(machine.CheckedUploadBackend); ok && ifMatch != "" {
+		n, digest, err = checked.UploadWithOptions(r.Context(), m.ID, pathParam(r), body, opts)
+	} else if ifMatch != "" {
+		err = errDisabled
 	} else {
-		n, err = s.docker.UploadWithLimit(r.Context(), m.ID, pathParam(r), body, s.maxUploadBytes)
+		// Preserve the existing guest protocol and third-party backends for
+		// unchecked uploads, computing the digest as their source is consumed.
+		hash := sha256.New()
+		n, err = s.docker.UploadWithLimit(r.Context(), m.ID, pathParam(r), io.TeeReader(body, hash), s.maxUploadBytes)
+		digest = hex.EncodeToString(hash.Sum(nil))
 	}
 	if err != nil {
 		respondError(w, err, nil)
 		return
 	}
-	jsonResponse(w, 200, v1.Transfer{Bytes: n})
+	jsonResponse(w, 200, v1.Transfer{Bytes: n, SHA256: digest})
 }
 
 type downloadWriter struct {
@@ -683,6 +706,10 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	var req machine.OperationRequest
 	if !readJSON(w, r, &req) {
+		return
+	}
+	if _, err := machine.OperationCommands(req); err != nil {
+		fail(w, 400, "invalid_request", err, nil)
 		return
 	}
 	var receipt machine.OperationReceipt

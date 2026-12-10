@@ -39,6 +39,10 @@ func TestCodingFileHTTPClient(t *testing.T) {
 	if err != nil || search.Matches == nil || len(search.Matches) != 0 {
 		t.Fatalf("empty search: %+v, %v", search, err)
 	}
+	search, err = c.SearchFiles(ctx, "local", v1.SearchFilesRequest{Query: "^old$", Regex: true, WholeWord: true, IgnoreCase: true, ContextLines: 1})
+	if err != nil || len(search.Matches) != 1 || search.Matches[0].Text != "Old" || len(search.Matches[0].After) != 1 || search.Matches[0].After[0] != "old old" {
+		t.Fatalf("extended search: %+v, %v", search, err)
+	}
 	for _, tc := range []struct {
 		name, route string
 		req         any
@@ -49,6 +53,8 @@ func TestCodingFileHTTPClient(t *testing.T) {
 		{"invalid query", "search", v1.SearchFilesRequest{}, 400, "invalid_request", ""},
 		{"search traversal", "search", v1.SearchFilesRequest{Query: "old", Path: "../"}, 400, "invalid_path", ""},
 		{"invalid glob", "search", v1.SearchFilesRequest{Query: "old", Glob: "["}, 400, "invalid_request", ""},
+		{"invalid regex", "search", v1.SearchFilesRequest{Query: "[", Regex: true}, 400, "invalid_request", ""},
+		{"invalid context", "search", v1.SearchFilesRequest{Query: "old", ContextLines: 6}, 400, "invalid_request", ""},
 		{"ambiguous", "patch", v1.PatchFileRequest{Path: "file.go", OldText: "old", NewText: "new"}, 409, "conflict", "old_text is ambiguous; provide more context or set replace_all"},
 		{"missing old", "patch", v1.PatchFileRequest{Path: "file.go", OldText: "absent"}, 409, "conflict", "old_text not found"},
 		{"missing file", "patch", v1.PatchFileRequest{Path: "missing", OldText: "old"}, 404, "not_found", ""},

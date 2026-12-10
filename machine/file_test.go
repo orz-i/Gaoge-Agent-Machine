@@ -2,11 +2,13 @@ package machine
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -212,6 +214,120 @@ func TestUploadWithLimit(t *testing.T) {
 	}
 	if n, err := m.UploadWithLimit("file", strings.NewReader("12345"), 5); n != 5 || err != nil {
 		t.Fatalf("upload at configured limit = %d, %v", n, err)
+	}
+}
+
+func TestUploadWithOptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path, hash, payload string
+		limit                     int64
+		kind                      error
+	}{
+		{name: "matching", path: "file", hash: testSHA256("original"), payload: "new"},
+		{name: "uppercase", path: "file", hash: strings.ToUpper(testSHA256("original")), payload: "new"},
+		{name: "empty file", path: "file", hash: testSHA256("original")},
+		{name: "unchecked create", path: "new", payload: "created"},
+		{name: "mismatch", path: "file", hash: testSHA256("stale"), payload: "new", kind: ErrConflict},
+		{name: "missing", path: "missing", hash: testSHA256("original"), payload: "new", kind: ErrConflict},
+		{name: "missing parent", path: "missing/parent/file", hash: testSHA256("original"), payload: "new", kind: ErrConflict},
+		{name: "invalid hex", path: "file", hash: strings.Repeat("z", 64), payload: "new", kind: ErrInvalidFileRequest},
+		{name: "short hex", path: "file", hash: "abc", payload: "new", kind: ErrInvalidFileRequest},
+		{name: "limit", path: "file", hash: testSHA256("original"), payload: "too long", limit: 3, kind: ErrUploadLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, dir := codingMachine(t, map[string]string{"file": "original"})
+			n, hash, err := m.UploadWithOptions(tc.path, strings.NewReader(tc.payload), UploadOptions{MaxBytes: tc.limit, IfMatchSHA256: tc.hash})
+			if tc.kind != nil {
+				if !errors.Is(err, tc.kind) || hash != "" {
+					t.Fatalf("upload: %d, %q, %v; want %v", n, hash, err, tc.kind)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, "file"))
+				if err != nil || string(data) != "original" {
+					t.Fatalf("conflict modified original: %q, %v", data, err)
+				}
+			} else {
+				if err != nil || n != int64(len(tc.payload)) || hash != testSHA256(tc.payload) {
+					t.Fatalf("upload: %d, %q, %v", n, hash, err)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, tc.path))
+				if err != nil || string(data) != tc.payload {
+					t.Fatalf("published content: %q, %v", data, err)
+				}
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".gam-upload-") {
+					t.Fatalf("temporary upload leaked: %s", entry.Name())
+				}
+			}
+			if tc.name == "missing" {
+				if _, err := os.Stat(filepath.Join(dir, tc.path)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("checked upload created missing target: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestUploadChecksSHA256AfterStreaming(t *testing.T) {
+	t.Parallel()
+	m, dir := codingMachine(t, map[string]string{"file": "original"})
+	r := gatedReader{make(chan struct{}), make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := m.UploadWithOptions("file", r, UploadOptions{IfMatchSHA256: testSHA256("original")})
+		done <- err
+	}()
+	<-r.entered
+	_, patchErr := m.PatchFile(context.Background(), PatchFileRequest{Path: "file", OldText: "original", NewText: "patched"})
+	close(r.release)
+	if err := <-done; !errors.Is(err, ErrConflict) {
+		t.Fatalf("upload ignored intervening patch: %v", err)
+	}
+	if patchErr != nil {
+		t.Fatal(patchErr)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "file"))
+	if err != nil || string(data) != "patched" {
+		t.Fatalf("upload replaced intervening patch: %q, %v", data, err)
+	}
+}
+
+func TestCheckedUploadAndPatchHaveOneWinner(t *testing.T) {
+	t.Parallel()
+	m, _ := codingMachine(t, map[string]string{"file": "original"})
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	start := make(chan struct{})
+	wg.Go(func() {
+		<-start
+		_, _, err := m.UploadWithOptions("file", strings.NewReader("uploaded"), UploadOptions{IfMatchSHA256: testSHA256("original")})
+		results <- err
+	})
+	wg.Go(func() {
+		<-start
+		_, err := m.PatchFile(context.Background(), PatchFileRequest{Path: "file", OldText: "original", NewText: "patched", IfMatchSHA256: testSHA256("original")})
+		results <- err
+	})
+	close(start)
+	wg.Wait()
+	close(results)
+	winners, conflicts := 0, 0
+	for err := range results {
+		if err == nil {
+			winners++
+		} else if errors.Is(err, ErrConflict) {
+			conflicts++
+		} else {
+			t.Fatal(err)
+		}
+	}
+	if winners != 1 || conflicts != 1 {
+		t.Fatalf("winners=%d conflicts=%d", winners, conflicts)
 	}
 }
 

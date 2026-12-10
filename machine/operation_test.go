@@ -192,3 +192,22 @@ func TestOperationOutputLimit(t *testing.T) {
 		t.Fatalf("writer: %d %q %v", n, b.String(), err)
 	}
 }
+
+func TestOperationBatchPreservesFailingSignal(t *testing.T) {
+	t.Parallel()
+	m, workspace := codingMachine(t, nil)
+	w := operationWorker{dir: t.TempDir(), record: operationRecord{Request: OperationRequest{Commands: []Command{
+		{Args: []string{"/bin/sh", "-c", "printf first"}},
+		{Args: []string{"/bin/sh", "-c", "kill -TERM $$"}},
+		{Args: []string{"/bin/sh", "-c", "printf bad > late"}},
+	}}}, receipt: OperationReceipt{ID: "signal", State: OperationAccepted}}
+	if err := w.run(m); err != nil {
+		t.Fatal(err)
+	}
+	if w.receipt.State != OperationFailed || w.receipt.ExitCode == nil || *w.receipt.ExitCode != -1 || w.receipt.Signal != "terminated" {
+		t.Fatalf("failing signal receipt: %+v", w.receipt)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "late")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("later command ran: %v", err)
+	}
+}

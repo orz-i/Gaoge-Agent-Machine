@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -96,9 +97,13 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	timeout := flags.Duration("timeout", 0, "command timeout (0 means none)")
 	var maxUploadBytes int64
 	var chunked bool
+	var resultJSON bool
+	var ifMatchSHA256 string
 	if args[0] == "write" {
 		flags.Int64Var(&maxUploadBytes, "max-upload-bytes", machine.MaxUploadBytes, "file upload limit in bytes (maximum: 512 MiB)")
 		flags.BoolVar(&chunked, "chunked", false, "decode a framed guest upload (guest internal)")
+		flags.BoolVar(&resultJSON, "result-json", false, "return upload bytes and SHA-256 as JSON")
+		flags.StringVar(&ifMatchSHA256, "if-match-sha256", "", "require the current file SHA-256 before replacing it")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -127,10 +132,23 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		if chunked {
 			stdin = httputil.NewChunkedReader(stdin)
 		}
-		_, err := m.UploadWithLimit(flags.Arg(0), stdin, maxUploadBytes)
-		return err
+		return runLocalUpload(m, flags.Arg(0), stdin, machine.UploadOptions{MaxBytes: maxUploadBytes, IfMatchSHA256: ifMatchSHA256}, resultJSON, stdout, stderr)
 	}
 	return runLocalFile(m, args[0], flags.Arg(0), stdin, stdout)
+}
+
+func runLocalUpload(m *machine.Local, name string, src io.Reader, opts machine.UploadOptions, resultJSON bool, stdout, stderr io.Writer) error {
+	n, digest, err := m.UploadWithOptions(name, src, opts)
+	if err != nil && resultJSON {
+		if writeErr := json.NewEncoder(stderr).Encode(v1.Error{Code: machine.FileErrorCode(err), Message: err.Error()}); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
+		return exitStatus(1)
+	}
+	if err != nil || !resultJSON {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(v1.Transfer{Bytes: n, SHA256: digest})
 }
 
 func validateLocalArguments(action string, count int, negativeTimeout bool) error {

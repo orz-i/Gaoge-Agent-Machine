@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -61,6 +62,20 @@ func TestSharedGuestCodingFileHelpers(t *testing.T) {
 	if err != nil || patch.Replacements != 2 || patch.Bytes != 7 {
 		t.Fatalf("guest patch: %+v %v", patch, err)
 	}
+	if _, err := m.Upload("file.go", strings.NewReader("before\nNeedle_2\nneedle\nAfter")); err != nil {
+		t.Fatal(err)
+	}
+	out, err = guestSearchFilesWith(ctx, run, "cid", SearchFilesRequest{Query: "needle", Regex: true, WholeWord: true, IgnoreCase: true, ContextLines: 1})
+	if err != nil || len(out.Matches) != 1 || !slices.Equal(out.Matches[0].Before, []string{"Needle_2"}) || !slices.Equal(out.Matches[0].After, []string{"After"}) {
+		t.Fatalf("guest extended search: %+v, %v", out, err)
+	}
+	if _, err := guestPatchFileWith(ctx, run, "cid", PatchFileRequest{Path: "file.go", OldText: "needle", NewText: "changed", IfMatchSHA256: testSHA256("stale")}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("guest stale hash: %v", err)
+	}
+	patch, err = guestPatchFileWith(ctx, run, "cid", PatchFileRequest{Path: "file.go", OldText: "needle", NewText: "changed", IfMatchSHA256: testSHA256("before\nNeedle_2\nneedle\nAfter")})
+	if err != nil || patch.SHA256 != testSHA256("before\nNeedle_2\nchanged\nAfter") {
+		t.Fatalf("guest checked patch: %+v, %v", patch, err)
+	}
 	for _, tc := range []struct {
 		code string
 		want error
@@ -77,6 +92,12 @@ func TestSharedGuestCodingFileHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := guestPatchFileWith(ctx, noRun, "cid", PatchFileRequest{Path: "file.go"}); !errors.Is(err, ErrInvalidFileRequest) {
+		t.Fatal(err)
+	}
+	if _, err := guestSearchFilesWith(ctx, noRun, "cid", SearchFilesRequest{Query: "[", Regex: true}); !errors.Is(err, ErrInvalidFileRequest) {
+		t.Fatal(err)
+	}
+	if _, err := guestPatchFileWith(ctx, noRun, "cid", PatchFileRequest{Path: "file.go", OldText: "old", IfMatchSHA256: "invalid"}); !errors.Is(err, ErrInvalidFileRequest) {
 		t.Fatal(err)
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 type pipeTerminalTransport struct {
@@ -126,6 +128,62 @@ func TestGuestUploadStreamsMoreThan64MiB(t *testing.T) {
 	n, err := guestUploadWithLimit(context.Background(), run, "cid", "large", &syntheticReader{remaining: size}, size)
 	if err != nil || n != size {
 		t.Fatalf("guest streaming upload = %d, %v", n, err)
+	}
+}
+
+func TestGuestUploadWithOptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path, hash string
+		limit            int64
+		kind             error
+	}{
+		{"match", "file", testSHA256("old"), 0, nil},
+		{"uppercase", "file", strings.ToUpper(testSHA256("old")), 0, nil},
+		{"unchecked", "new", "", 0, nil},
+		{"mismatch", "file", testSHA256("stale"), 0, ErrConflict},
+		{"missing", "missing", testSHA256("old"), 0, ErrConflict},
+		{"invalid", "file", "bad", 0, ErrInvalidFileRequest},
+		{"limit", "file", testSHA256("old"), 2, ErrUploadLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := codingMachine(t, map[string]string{"file": "old"})
+			calls := 0
+			run := func(_ context.Context, _ string, req Command, streams Streams) (ContainerResult, error) {
+				calls++
+				if req.Args[1] != "write" || !slices.Contains(req.Args, "--result-json") || !slices.Contains(req.Args, "--chunked") {
+					t.Fatalf("guest flags: %q", req.Args)
+				}
+				hash := req.Args[slices.Index(req.Args, "--if-match-sha256")+1]
+				if hash != strings.ToLower(tc.hash) {
+					t.Fatalf("guest hash: %q", hash)
+				}
+				limit, err := strconv.ParseInt(req.Args[slices.Index(req.Args, "--max-upload-bytes")+1], 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n, digest, uploadErr := m.UploadWithOptions(req.Args[len(req.Args)-1], httputil.NewChunkedReader(streams.Stdin), UploadOptions{MaxBytes: limit, IfMatchSHA256: hash})
+				code := 0
+				if uploadErr != nil {
+					code = 1
+					err = json.NewEncoder(streams.Stderr).Encode(v1.Error{Code: FileErrorCode(uploadErr), Message: uploadErr.Error()})
+				} else {
+					err = json.NewEncoder(streams.Stdout).Encode(v1.Transfer{Bytes: n, SHA256: digest})
+				}
+				return ContainerResult{ExitCode: &code}, err
+			}
+			n, digest, err := guestUploadWithOptions(context.Background(), run, "cid", tc.path, strings.NewReader("new"), UploadOptions{MaxBytes: tc.limit, IfMatchSHA256: tc.hash})
+			if tc.kind != nil {
+				if !errors.Is(err, tc.kind) || digest != "" {
+					t.Fatalf("guest upload: %d, %q, %v; want %v", n, digest, err, tc.kind)
+				}
+			} else if err != nil || n != 3 || digest != testSHA256("new") {
+				t.Fatalf("guest upload: %d, %q, %v", n, digest, err)
+			}
+			if errors.Is(tc.kind, ErrInvalidFileRequest) && calls != 0 {
+				t.Fatal("invalid hash reached guest")
+			}
+		})
 	}
 }
 

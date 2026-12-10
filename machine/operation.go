@@ -104,6 +104,10 @@ func sameOperationRecord(a, b operationRecord) bool {
 		a.MachineID == b.MachineID && a.Generation == b.Generation &&
 		a.Request.Command.Dir == b.Request.Command.Dir &&
 		slices.Equal(a.Request.Command.Args, b.Request.Command.Args) &&
+		a.Request.TimeoutMS == b.Request.TimeoutMS &&
+		slices.EqualFunc(a.Request.Commands, b.Request.Commands, func(a, b Command) bool {
+			return a.Dir == b.Dir && slices.Equal(a.Args, b.Args)
+		}) &&
 		bytes.Equal(a.Request.Input, b.Request.Input)
 }
 
@@ -268,18 +272,49 @@ func readJSON(file string, value any) error {
 	return json.Unmarshal(data, value)
 }
 
+// OperationCommands validates the command selection and the timeout, returning
+// commands in execution order without modifying the caller's request.
+func OperationCommands(req OperationRequest) ([]Command, error) {
+	if len(req.Command.Args) > 0 && len(req.Commands) > 0 {
+		return nil, errors.New("command and commands are mutually exclusive")
+	}
+	if req.TimeoutMS != 0 && (req.TimeoutMS < 100 || req.TimeoutMS > 600000) {
+		return nil, errors.New("timeout_ms must be 0 or between 100 and 600000")
+	}
+	cmds := req.Commands
+	if len(cmds) == 0 {
+		cmds = []Command{req.Command}
+	}
+	if len(cmds) > 16 {
+		return nil, errors.New("commands must contain 1..16 commands")
+	}
+	for _, cmd := range cmds {
+		if len(cmd.Args) == 0 || cmd.Args[0] == "" {
+			return nil, errors.New("command argv required")
+		}
+	}
+	return cmds, nil
+}
+
 func normalizeOperation(req OperationRequest) (OperationRequest, error) {
-	if len(req.Command.Args) == 0 || req.Command.Args[0] == "" {
-		return req, errors.New("command argv required")
-	}
-	if req.Command.Dir == "" {
-		req.Command.Dir = "."
-	}
-	dir, err := localPath(req.Command.Dir)
+	cmds, err := OperationCommands(req)
 	if err != nil {
 		return req, err
 	}
-	req.Command.Dir = dir
+	cmds = slices.Clone(cmds)
+	for i := range cmds {
+		if cmds[i].Dir == "" {
+			cmds[i].Dir = "."
+		}
+		if cmds[i].Dir, err = localPath(cmds[i].Dir); err != nil {
+			return req, err
+		}
+	}
+	if len(req.Commands) > 0 {
+		req.Commands = cmds
+	} else {
+		req.Command = cmds[0]
+	}
 	if len(req.Input) > MaxOperationInput {
 		return req, ErrUploadLimit
 	}

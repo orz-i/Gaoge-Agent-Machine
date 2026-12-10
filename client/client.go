@@ -265,14 +265,25 @@ func (c *Client) RemoveFile(ctx context.Context, id, path string) error {
 }
 
 func (c *Client) Upload(ctx context.Context, id, path string, src io.Reader) (n int64, err error) {
-	resp, err := c.request(ctx, "PUT", filePath(id, path), "application/octet-stream", src)
+	n, _, err = c.UploadChecked(ctx, id, path, src, "")
+	return n, err
+}
+
+// UploadChecked optionally requires an existing content hash and returns the
+// published SHA-256. An empty ifMatchSHA256 performs an unchecked upload.
+func (c *Client) UploadChecked(ctx context.Context, id, path string, src io.Reader, ifMatchSHA256 string) (n int64, sha256Hex string, err error) {
+	values := url.Values{"path": {path}}
+	if ifMatchSHA256 != "" {
+		values.Set("if_match_sha256", ifMatchSHA256)
+	}
+	resp, err := c.request(ctx, "PUT", qp(mp(id)+"/file", values), "application/octet-stream", src)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer func() { err = errors.Join(err, resp.Body.Close()) }()
 	var r v1.Transfer
 	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r)
-	return r.Bytes, err
+	return r.Bytes, r.SHA256, err
 }
 
 func (c *Client) Download(ctx context.Context, id, path string, dst io.Writer) (n int64, err error) {
@@ -299,6 +310,9 @@ func (c *Client) receipt(ctx context.Context, method, path string, req any) (mac
 }
 
 func (c *Client) SubmitOperation(ctx context.Context, mid, id string, req machine.OperationRequest) (machine.OperationReceipt, error) {
+	if _, err := machine.OperationCommands(req); err != nil {
+		return machine.OperationReceipt{}, err
+	}
 	return c.receipt(ctx, "PUT", op(mid, id), req)
 }
 

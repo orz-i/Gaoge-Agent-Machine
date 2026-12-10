@@ -2,11 +2,14 @@ package machine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +66,89 @@ func TestSearchFiles(t *testing.T) {
 				t.Fatalf("SearchFiles = %+v, %v; want %+v", out, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestSearchPatterns(t *testing.T) {
+	t.Parallel()
+	m, _ := codingMachine(t, map[string]string{"file": "cat\ncatfish\nCAT\ncat_2\n(a.b)\naxb\na.b\nfoo42\nbar7\nfoobar7\n"})
+	for _, tc := range []struct {
+		name  string
+		req   SearchFilesRequest
+		lines []int
+	}{
+		{"regex", SearchFilesRequest{Query: `^(foo|bar)\d+$`, Regex: true}, []int{8, 9}},
+		{"regex ignore case", SearchFilesRequest{Query: "^CAT$", Regex: true, IgnoreCase: true}, []int{1, 3}},
+		{"whole word", SearchFilesRequest{Query: "cat", WholeWord: true}, []int{1}},
+		{"whole word ignore case", SearchFilesRequest{Query: "cat", WholeWord: true, IgnoreCase: true}, []int{1, 3}},
+		{"whole word quotes literal", SearchFilesRequest{Query: "a.b", WholeWord: true}, []int{5, 7}},
+		{"regex whole word alternation", SearchFilesRequest{Query: `cat|bar\d+`, Regex: true, WholeWord: true, IgnoreCase: true}, []int{1, 3, 9}},
+		{"literal metacharacters", SearchFilesRequest{Query: "a.b"}, []int{5, 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := m.SearchFiles(context.Background(), tc.req)
+			var lines []int
+			for _, match := range out.Matches {
+				lines = append(lines, match.Line)
+			}
+			if err != nil || !reflect.DeepEqual(lines, tc.lines) {
+				t.Fatalf("matches: %+v, %v; want lines %v", out, err, tc.lines)
+			}
+		})
+	}
+	for _, req := range []SearchFilesRequest{
+		{Query: "[", Regex: true},
+		{Query: `(?=cat)`, Regex: true},
+		{Query: "cat", ContextLines: -1},
+		{Query: "cat", ContextLines: 6},
+	} {
+		if _, err := m.SearchFiles(context.Background(), req); !errors.Is(err, ErrInvalidFileRequest) {
+			t.Errorf("invalid request %+v: %v", req, err)
+		}
+	}
+}
+
+func TestSearchContextLines(t *testing.T) {
+	t.Parallel()
+	lines := []string{"hit first", "before", "", "hit middle", "hit adjacent", "after", "hit last"}
+	m, _ := codingMachine(t, map[string]string{"file": strings.Join(lines, "\r\n") + "\r\n"})
+	for contextLines := 0; contextLines <= 5; contextLines++ {
+		out, err := m.SearchFiles(context.Background(), SearchFilesRequest{Query: "hit", ContextLines: contextLines})
+		if err != nil || len(out.Matches) != 4 || out.Truncated {
+			t.Fatalf("context %d: %+v, %v", contextLines, out, err)
+		}
+		for _, match := range out.Matches {
+			index := match.Line - 1
+			before := lines[max(0, index-contextLines):index]
+			after := lines[index+1 : min(len(lines), index+1+contextLines)]
+			if !slices.Equal(match.Before, before) || !slices.Equal(match.After, after) {
+				t.Fatalf("context %d, match %+v; want before %q, after %q", contextLines, match, before, after)
+			}
+			if contextLines == 0 && (match.Before != nil || match.After != nil) {
+				t.Fatalf("zero context must omit arrays: %+v", match)
+			}
+		}
+	}
+	// An extra match immediately after the last retained one must not cut
+	// short the retained match's following context.
+	out, err := m.SearchFiles(context.Background(), SearchFilesRequest{Query: "hit", ContextLines: 5, MaxResults: 1})
+	if err != nil || !out.Truncated || len(out.Matches) != 1 || !slices.Equal(out.Matches[0].After, lines[1:6]) {
+		t.Fatalf("truncated context: %+v, %v", out, err)
+	}
+}
+
+func TestSearchContextBoundsAndUTF8(t *testing.T) {
+	t.Parallel()
+	longLine := strings.Repeat("界", 300)
+	m, _ := codingMachine(t, map[string]string{"file": longLine + "\ninvalid\xff\nhit\n" + longLine + "\ninvalid\xfe"})
+	out, err := m.SearchFiles(context.Background(), SearchFilesRequest{Query: "hit", ContextLines: 2})
+	if err != nil || len(out.Matches) != 1 || len(out.Matches[0].Before) != 2 || len(out.Matches[0].After) != 2 {
+		t.Fatalf("context: %+v, %v", out, err)
+	}
+	for _, line := range append(out.Matches[0].Before, out.Matches[0].After...) {
+		if len(line) > MaxSearchLineBytes || !utf8.ValidString(line) {
+			t.Fatalf("invalid context line: %q", line)
+		}
 	}
 }
 
@@ -182,7 +268,7 @@ func TestPatchFile(t *testing.T) {
 				if !errors.Is(err, tc.kind) || (tc.message != "" && err.Error() != tc.message) {
 					t.Fatalf("patch error = %v; want %v, %q", err, tc.kind, tc.message)
 				}
-			} else if err != nil || out.Path != "file" || out.Replacements != tc.count || out.Bytes != int64(len(tc.want)) {
+			} else if err != nil || out.Path != "file" || out.Replacements != tc.count || out.Bytes != int64(len(tc.want)) || out.SHA256 != testSHA256(tc.want) {
 				t.Fatalf("patch = %+v, %v", out, err)
 			}
 			data, err := os.ReadFile(filepath.Join(dir, "file"))
@@ -192,6 +278,48 @@ func TestPatchFile(t *testing.T) {
 			entries, err := os.ReadDir(dir)
 			if err != nil || len(entries) != 1 {
 				t.Fatalf("patch temp leak: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func testSHA256(data string) string {
+	digest := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(digest[:])
+}
+
+func TestPatchFileSHA256Precondition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, hash string
+		kind       error
+	}{
+		{"matching", testSHA256("old"), nil},
+		{"uppercase", strings.ToUpper(testSHA256("old")), nil},
+		{"stale", testSHA256("older"), ErrConflict},
+		{"short hex", strings.Repeat("a", 63), ErrInvalidFileRequest},
+		{"long hex", strings.Repeat("a", 65), ErrInvalidFileRequest},
+		{"invalid hex", strings.Repeat("g", 64), ErrInvalidFileRequest},
+		{"whitespace", " " + testSHA256("old"), ErrInvalidFileRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, dir := codingMachine(t, map[string]string{"file": "old"})
+			out, err := m.PatchFile(context.Background(), PatchFileRequest{Path: "file", OldText: "old", NewText: "new", IfMatchSHA256: tc.hash})
+			want := "new"
+			if tc.kind != nil {
+				want = "old"
+				if !errors.Is(err, tc.kind) {
+					t.Fatalf("patch error: %v; want %v", err, tc.kind)
+				}
+				if errors.Is(tc.kind, ErrConflict) && err.Error() != "file modified since last read (sha256 mismatch)" {
+					t.Fatalf("conflict: %v", err)
+				}
+			} else if err != nil || out.SHA256 != testSHA256(want) {
+				t.Fatalf("patch: %+v, %v", out, err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "file"))
+			if err != nil || string(data) != want {
+				t.Fatalf("content: %q, %v", data, err)
 			}
 		})
 	}

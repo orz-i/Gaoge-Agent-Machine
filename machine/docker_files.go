@@ -63,6 +63,11 @@ func (d *Docker) UploadWithLimit(ctx context.Context, id, name string, src io.Re
 	return guestUploadWithLimit(ctx, d.runGuest, id, name, src, limit)
 }
 
+// UploadWithOptions adds a guest-side content precondition and published digest.
+func (d *Docker) UploadWithOptions(ctx context.Context, id, name string, src io.Reader, opts UploadOptions) (int64, string, error) {
+	return guestUploadWithOptions(ctx, d.runGuest, id, name, src, opts)
+}
+
 func (d *Docker) Download(ctx context.Context, id, name string, dst io.Writer) (int64, error) {
 	return guestDownloadWith(ctx, d.Run, id, name, dst)
 }

@@ -920,6 +920,11 @@ func (w *WSLC) UploadWithLimit(ctx context.Context, id, name string, src io.Read
 	return guestUploadWithLimit(ctx, w.runGuest, id, name, src, limit)
 }
 
+// UploadWithOptions adds a guest-side content precondition and published digest.
+func (w *WSLC) UploadWithOptions(ctx context.Context, id, name string, src io.Reader, opts UploadOptions) (int64, string, error) {
+	return guestUploadWithOptions(ctx, w.runGuest, id, name, src, opts)
+}
+
 func (w *WSLC) Download(ctx context.Context, id, name string, dst io.Writer) (int64, error) {
 	return guestDownloadWith(ctx, w.Run, id, name, dst)
 }

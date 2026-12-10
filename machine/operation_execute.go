@@ -149,23 +149,33 @@ func (w *operationWorker) run(m *Local) error {
 	errOut := &limitedOperationWriter{w: output.stderr, left: MaxOperationOutput}
 	ctx, stopWatching := watchOperationCancellation(w.dir)
 	defer stopWatching()
+	if w.record.Request.TimeoutMS > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(w.record.Request.TimeoutMS)*time.Millisecond)
+		defer cancel()
+	}
 	w.receipt.State = OperationRunning
 	if err = writeJSON(filepath.Join(w.dir, "receipt.json"), w.receipt); err != nil {
 		// A failed running publication cannot authorize a workload or a terminal
 		// rewrite. Release resources and leave the outcome unknown.
 		return errors.Join(err, output.close(), m.Close())
 	}
-	result, runErr := m.Run(ctx, w.record.Request.Command, Streams{Stdin: bytes.NewReader(w.record.Request.Input), Stdout: out, Stderr: errOut})
+	result, runErr := w.runCommands(ctx, m, Streams{Stdout: out, Stderr: errOut})
+	// Stopping the watcher cancels its context even on success. Capture the
+	// deadline outcome first so explicit cancellation retains its own state.
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	stopWatching()
 	w.receipt.StdoutTruncated = out.truncated
 	w.receipt.StderrTruncated = errOut.truncated
 	if !result.StartedAt.IsZero() {
-		w.receipt.StartedAt = result.StartedAt
 		code := result.ExitCode
 		w.receipt.ExitCode = &code
 		w.receipt.Signal = result.Signal
 	}
 	cleanupErr := errors.Join(output.close(), m.Close())
+	if timedOut {
+		return w.finish(OperationFailed, errors.Join(errors.New("operation timed out"), cleanupErr))
+	}
 	if result.Cancelled {
 		return w.finish(OperationCancelled, errors.Join(runErr, cleanupErr))
 	}
@@ -176,6 +186,27 @@ func (w *operationWorker) run(m *Local) error {
 		return w.finish(OperationFailed, errors.Join(runErr, cleanupErr))
 	}
 	return w.finish(OperationSucceeded, nil)
+}
+
+func (w *operationWorker) runCommands(ctx context.Context, m *Local, streams Streams) (result ProcessResult, err error) {
+	cmds, err := OperationCommands(w.record.Request)
+	if err != nil {
+		return result, err
+	}
+	for i, cmd := range cmds {
+		streams.Stdin = nil
+		if i == 0 {
+			streams.Stdin = bytes.NewReader(w.record.Request.Input)
+		}
+		result, err = m.Run(ctx, cmd, streams)
+		if i == 0 {
+			w.receipt.StartedAt = result.StartedAt
+		}
+		if result.Cancelled || err != nil || result.ExitCode != 0 {
+			return result, err
+		}
+	}
+	return result, nil
 }
 
 // watchOperationCancellation returns an idempotent stop that joins the watcher

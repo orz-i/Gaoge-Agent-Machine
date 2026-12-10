@@ -24,19 +24,24 @@ type Entry struct {
 	Size      int64  `json:"size"`
 }
 
-// SearchFilesRequest selects substring matches in bounded workspace text files.
+// SearchFilesRequest selects matching lines in bounded workspace text files.
 type SearchFilesRequest struct {
-	Query      string `json:"query"`
-	Glob       string `json:"glob,omitempty"`
-	Path       string `json:"path,omitempty"`
-	IgnoreCase bool   `json:"ignore_case,omitempty"`
-	MaxResults int    `json:"max_results,omitempty"`
+	Query        string `json:"query"`
+	Glob         string `json:"glob,omitempty"`
+	Path         string `json:"path,omitempty"`
+	IgnoreCase   bool   `json:"ignore_case,omitempty"`
+	MaxResults   int    `json:"max_results,omitempty"`
+	Regex        bool   `json:"regex,omitempty"`
+	WholeWord    bool   `json:"whole_word,omitempty"`
+	ContextLines int    `json:"context_lines,omitempty"`
 }
 
 type SearchFileMatch struct {
-	Path string `json:"path"`
-	Line int    `json:"line"`
-	Text string `json:"text"`
+	Path   string   `json:"path"`
+	Line   int      `json:"line"`
+	Text   string   `json:"text"`
+	Before []string `json:"before,omitempty"`
+	After  []string `json:"after,omitempty"`
 }
 
 type SearchFilesResponse struct {
@@ -46,16 +51,18 @@ type SearchFilesResponse struct {
 
 // PatchFileRequest replaces an exact, unambiguous substring unless ReplaceAll is set.
 type PatchFileRequest struct {
-	Path       string `json:"path"`
-	OldText    string `json:"old_text"`
-	NewText    string `json:"new_text"`
-	ReplaceAll bool   `json:"replace_all,omitempty"`
+	Path          string `json:"path"`
+	OldText       string `json:"old_text"`
+	NewText       string `json:"new_text"`
+	ReplaceAll    bool   `json:"replace_all,omitempty"`
+	IfMatchSHA256 string `json:"if_match_sha256,omitempty"`
 }
 
 type PatchFileResponse struct {
 	Path         string `json:"path"`
 	Replacements int    `json:"replacements"`
 	Bytes        int64  `json:"bytes"`
+	SHA256       string `json:"sha256,omitempty"`
 }
 
 // Command is an argument vector, not an implicit shell expression. Dir is
@@ -92,10 +99,13 @@ const (
 	OperationUnknown   OperationState = "unknown"
 )
 
-// OperationRequest submits a durable command and optional bounded stdin input.
+// OperationRequest submits a durable command or sequential batch. Optional
+// bounded stdin is passed only to the first command; TimeoutMS bounds the batch.
 type OperationRequest struct {
-	Command Command `json:"command"`
-	Input   []byte  `json:"input,omitempty"`
+	Command   Command   `json:"command"`
+	Commands  []Command `json:"commands,omitempty"`
+	TimeoutMS int       `json:"timeout_ms,omitempty"`
+	Input     []byte    `json:"input,omitempty"`
 }
 
 // OperationReceipt records observed execution facts for one Operation identity.
@@ -178,7 +188,8 @@ type Error struct {
 }
 
 type Transfer struct {
-	Bytes int64 `json:"bytes"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type OutputEvent struct {

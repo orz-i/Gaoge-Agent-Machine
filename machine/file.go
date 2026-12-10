@@ -2,6 +2,7 @@ package machine
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,6 +25,13 @@ var (
 )
 
 type Entry = v1.Entry
+
+// UploadOptions extends atomic uploads with an optional content precondition.
+// MaxBytes uses the same limits and zero default as UploadWithLimit.
+type UploadOptions struct {
+	MaxBytes      int64
+	IfMatchSHA256 string
+}
 
 func localPath(name string) (string, error) {
 	if !filepath.IsLocal(name) {
@@ -151,20 +159,32 @@ func uploadLimit(limit int64) (int64, error) {
 // UploadWithLimit applies a per-upload limit without changing Upload's default.
 // Zero selects MaxUploadBytes; positive limits cannot exceed MaxUploadCeilingBytes.
 func (m *Local) UploadWithLimit(name string, src io.Reader, limit int64) (n int64, err error) {
-	limit, err = uploadLimit(limit)
+	n, _, err = m.UploadWithOptions(name, src, UploadOptions{MaxBytes: limit})
+	return n, err
+}
+
+// UploadWithOptions returns the published content's SHA-256. A supplied hash
+// must match an existing file immediately before publication; conflicts leave
+// it untouched. The check and rename are serialized with uploads and patches.
+func (m *Local) UploadWithOptions(name string, src io.Reader, opts UploadOptions) (n int64, sha256Hex string, err error) {
+	ifMatch, err := normalizeSHA256Hex(opts.IfMatchSHA256)
 	if err != nil {
-		return 0, err
+		return 0, "", err
+	}
+	limit, err := uploadLimit(opts.MaxBytes)
+	if err != nil {
+		return 0, "", err
 	}
 	name, err = localPath(name)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if name == "." {
-		return 0, errors.New("cannot replace workspace root")
+		return 0, "", errors.New("cannot replace workspace root")
 	}
 	root, err := m.streamRoot()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	var token [16]byte
@@ -172,14 +192,18 @@ func (m *Local) UploadWithLimit(name string, src io.Reader, limit int64) (n int6
 	tmp := filepath.Join(filepath.Dir(name), ".gam-upload-"+hex.EncodeToString(token[:]))
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return 0, err
+		if ifMatch != "" && errors.Is(err, os.ErrNotExist) {
+			return 0, "", &codingFileError{ErrConflict, "file modified since last read (sha256 mismatch)"}
+		}
+		return 0, "", err
 	}
 	defer func() {
 		if cleanupErr := root.Remove(tmp); !errors.Is(cleanupErr, os.ErrNotExist) {
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	n, err = io.Copy(f, io.LimitReader(machineReader{m: m, r: src}, limit+1))
+	digest := sha256.New()
+	n, err = io.Copy(io.MultiWriter(f, digest), io.LimitReader(machineReader{m: m, r: src}, limit+1))
 	if n > limit {
 		err = errors.Join(err, ErrUploadLimit)
 	}
@@ -187,19 +211,67 @@ func (m *Local) UploadWithLimit(name string, src io.Reader, limit int64) (n int6
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
-		return n, err
+		return n, "", err
+	}
+	if err = m.publishUpload(root, tmp, name, ifMatch); err != nil {
+		return n, "", err
+	}
+	return n, hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (m *Local) publishUpload(root *os.Root, tmp, name, ifMatch string) error {
+	m.patchMu.Lock()
+	defer m.patchMu.Unlock()
+	if ifMatch != "" {
+		if err := m.checkUploadSHA256(root, name, ifMatch); err != nil {
+			return err
+		}
 	}
 	// The final publication is serialized with Close, so a blocked upload
 	// cannot publish a new file after the machine has closed.
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.info.State != Running {
-		return n, ErrClosed
+		return ErrClosed
 	}
 	if err := root.Rename(tmp, name); err != nil {
-		return n, fmt.Errorf("publish upload: %w", err)
+		return fmt.Errorf("publish upload: %w", err)
 	}
-	return n, nil
+	return nil
+}
+
+func (m *Local) checkUploadSHA256(root *os.Root, name, ifMatch string) (err error) {
+	conflict := &codingFileError{ErrConflict, "file modified since last read (sha256 mismatch)"}
+	info, err := root.Stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return conflict
+	}
+	f, err := root.Open(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	info, err = f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return conflict
+	}
+	digest := sha256.New()
+	if _, err = io.Copy(digest, machineReader{m: m, r: f}); err != nil {
+		return err
+	}
+	return checkSHA256Match(digest.Sum(nil), ifMatch)
 }
 
 func (m *Local) Remove(name string) error {

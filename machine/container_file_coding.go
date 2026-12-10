@@ -47,7 +47,7 @@ func guestCodingWith(ctx context.Context, run guestRunFunc, id, action, name str
 }
 
 func guestSearchFilesWith(ctx context.Context, run guestRunFunc, id string, req SearchFilesRequest) (out SearchFilesResponse, err error) {
-	req, err = normalizeSearch(req)
+	req, _, err = normalizeSearch(req)
 	if err != nil {
 		return out, err
 	}
