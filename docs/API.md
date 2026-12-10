@@ -99,6 +99,14 @@ gam daemon start
 gam daemon restart
 ```
 
+For the desktop's default automatic discovery, use the default state directory:
+run `gam connect --local-only --workspace DIR` from the portable bundle, then open
+`gam-workbench.exe`. Keep the terminal open for foreground operation, or explicitly
+add `--daemon` to install the background service. The desktop verifies the private
+state in `os.UserConfigDir()/gam` automatically; “重新发现本机 GAM” retries discovery
+if the service starts later. A custom `--state-dir` requires a manually configured
+desktop connection. Service installation and start/stop/restart remain CLI actions.
+
 Local-only uses the same authenticated loopback API, trusted workspace,
 operation workers, private `management.json`, and `local-management-token` as
 normal connect. It never reads or creates tunnel credentials and reports

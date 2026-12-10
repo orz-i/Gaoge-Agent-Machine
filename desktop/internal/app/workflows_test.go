@@ -218,11 +218,14 @@ func TestWorkflowLifecycleAndWorkspacesUseExactTargets(t *testing.T) {
 		if err := c.ManageWorkspace(before.ProfileGeneration, kind, id); err != nil {
 			t.Fatal(err)
 		}
+		started := waitSnapshot(t, states, func(s Snapshot) bool {
+			return s.Revision > before.Revision && s.Workspaces.Action.Busy
+		})
 		if got := await(t, calls); got != kind+":"+id {
 			t.Fatalf("workspace call = %q", got)
 		}
 		waitSnapshot(t, states, func(s Snapshot) bool {
-			return s.Revision > before.Revision && !s.Workspaces.Action.Busy && s.Workspaces.Action.Message != ""
+			return s.Revision > started.Revision && !s.Workspaces.Action.Busy && s.Workspaces.Action.Message != ""
 		})
 	}
 	s := controllerSnapshot(t, c)
@@ -310,8 +313,9 @@ func TestWorkflowFilesTransferSearchPatchAndBounds(t *testing.T) {
 		if err := c.OperateFile(cmd); err != nil {
 			t.Fatal(err)
 		}
+		started := waitSnapshot(t, states, func(s Snapshot) bool { return s.Revision > before.Revision && s.Files.Action.Busy })
 		await(t, called)
-		s = waitSnapshot(t, states, func(s Snapshot) bool { return s.Revision > before.Revision && !s.Files.Action.Busy })
+		s = waitSnapshot(t, states, func(s Snapshot) bool { return s.Revision > started.Revision && !s.Files.Action.Busy })
 		b, marshalErr := json.Marshal(s)
 		if marshalErr != nil {
 			t.Fatal(marshalErr)

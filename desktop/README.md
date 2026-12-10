@@ -30,10 +30,11 @@ profile 和令牌仅保存在当前进程内存；切换 profile/机器、断开
    关闭终端、窗口或输出读取仅停止观察，不调用任务取消接口。
 5. 任务列表仅为本客户端当前连接会话创建或按已知 ID 查询的索引（最多 200 条），
    服务端没有列表端点。切换连接 / 断开 / 关闭会丢失索引；保留机器和任务 ID 后可重新
-   按 ID 查询。没有持久 token、任务凭据或历史文件。
+   按 ID 查询。本阶段未实现持久化或自动恢复任务索引；没有持久 token、任务凭据或历史文件。
 
-输出恢复先查询，再按已消费 stdout / stderr 字节偏移读取并连接 Events；断线后保留
-偏移，由用户选择继续。每路界面只保留最后 128 KiB，偏移仍累计；服务端也可能截断
+输出恢复先查询，再按已消费 stdout / stderr 字节偏移读取；已观察到终态且两路输出完整时
+直接结束观察，否则连接 Events。断线后保留偏移，由用户选择继续。每路界面只保留最后
+128 KiB，偏移仍累计；服务端也可能截断
 保留输出。目录最多显示 1000 项，搜索最多 100 条，补丁每段最多 64 KiB，argv 最多
 16 KiB / 256 项。机器 ID、路径、输出均用原生文本控件，不解释为 HTML。
 HTTP / transport / receipt 错误映射为短的固定信息，不显示原始服务端错误文本；
@@ -72,6 +73,22 @@ go test github.com/egoist/mygo/plugins/terminal -run 'TestKeys|TestPaint' -count
 ```
 
 ## 本机发现与管理状态
+
+首次使用先在解压后的便携包目录通过 CLI 启动本机 API，再打开 `gam-workbench.exe`：
+
+```powershell
+.\gam.exe connect --local-only --workspace 'D:\trusted-workspace'
+```
+
+将示例路径换成已存在、受信任的工作区。保留此终端可前台运行；需要后台服务时，明确使用
+`gam connect --local-only --daemon --workspace DIR`，或 `gam daemon install --local-only --workspace DIR`。
+服务安装、`gam daemon start/stop/restart` 和 `gam daemon status --json` 均由 CLI 执行；
+工作台只连接已运行的服务，不提供安装或启停服务的 GUI。
+
+上述首次启动命令使用默认 `os.UserConfigDir()/gam` 状态目录，工作台随后自动发现并认证
+本机 API；启动工作台后才启动 CLI 时，可点击“重新发现本机 GAM”。不需要 Gaoge 账号、
+配对或隧道凭据。自定义 `--state-dir` 不属于默认自动发现范围，需手动配置连接。
+完整服务控制与旧 Windows 任务兼容规则见 [API 文档](../docs/API.md)。
 
 原生 MyGo UI 提供：
 
@@ -164,10 +181,17 @@ go run ./cmd/portable -arch amd64
   Tester 验证原生表单、确认 / 撤回、过期选择、文字字面显示和实际退出码。新流程测试不
   连接外部 GAM，不启动 Docker 或本机 shell。真实 Docker / guest、系统文件选择器、
   大文件中断与 GUI 手工回归仍未验证；不将自动化 fake 测试作为这些能力的验收。
-- 本阶段已执行：desktop `go test ./...`、`go vet ./...`、app / workbench race 测试、
-  `go build`，root `go test ./...`，以及 Windows amd64 便携脚本（含归档 / DLL SHA 校验）。
-  实际 client adapter 还经内存 HTTP 服务验证认证、文件传输及 SSE 路由 / 偏移；没有对真实
-  管理服务、Docker / WSLC 机器或系统选择器做人工验收。
+- 2026-12-10 在 Windows amd64 / Go 1.27.4 验证通过：root `go test -count=1 ./...`、
+  `go run ./tools/quality lint`（零问题）、脚本检查（9 个 shell / 14 个 PowerShell）；
+  root 还以 `GOTOOLCHAIN=local` 和缓存的 Go 1.26.11 完整运行测试通过。
+- desktop `go test -count=1 ./...`、`go vet ./...`、app / workbench
+  `go test -race -count=1`、共享配置的严格 golangci-lint（零问题）全部通过；六个受影响的
+  机器 / 文件 / 任务测试另以 `-race -count=50` 通过。固定 beta.9 插件的
+  `TestKeys|TestPaint`、Windows 构建和 amd64 便携脚本（归档 / DLL SHA / build info）通过。
+  Linux amd64 / Darwin arm64 的 `GOOS go build ./...` 仅编译通过，未执行。
+- 实际 client adapter 经内存 HTTP 服务验证认证、文件传输及 SSE 路由 / 偏移；没有执行
+  实际宿主服务安装或启停，也没有对真实管理服务、Docker / WSLC 机器或系统选择器做人工验收。
+  完整命令、早期测试失败及验证边界见 [验收记录](../docs/WORKBENCH_ACCEPTANCE.md)。
 
 工作台无全局注册、服务安装、browser shell 或本地 terminal process。所有生成的
 `bin/`、`build/`、`dist/` 和 MyGo Windows staging 文件由 `.gitignore` 排除。

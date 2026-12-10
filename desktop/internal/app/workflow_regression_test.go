@@ -260,11 +260,15 @@ func TestWorkflowRegressionFilesAndLocalTransfer(t *testing.T) {
 		{Kind: "patch", Path: "docs/文 #?%.txt", Patch: v1.PatchFileRequest{OldText: "needle", NewText: "replacement", ReplaceAll: true}},
 		{Kind: "remove", Path: "docs/文 #?%.txt"},
 	} {
+		before := controllerSnapshot(t, c).Revision
 		cmd.Target = target
 		if err := c.OperateFile(cmd); err != nil {
 			t.Fatalf("%s: %v", cmd.Kind, err)
 		}
-		s := waitSnapshot(t, states, func(s Snapshot) bool { return !s.Files.Action.Busy && s.Files.Action.Message != "目录已更新" })
+		started := waitSnapshot(t, states, func(s Snapshot) bool { return s.Revision > before && s.Files.Action.Busy })
+		s := waitSnapshot(t, states, func(s Snapshot) bool {
+			return s.Revision > started.Revision && !s.Files.Action.Busy && s.Files.Action.Message != "目录已更新"
+		})
 		if s.Files.Action.Error != "" {
 			t.Fatalf("%s: %+v", cmd.Kind, s.Files.Action)
 		}
@@ -478,12 +482,15 @@ func TestWorkflowRegressionMachineLifecycleRetainsWorkspace(t *testing.T) {
 		if err := c.ManageMachine(cmd); err != nil {
 			t.Fatal(err)
 		}
+		started := waitSnapshot(t, states, func(s Snapshot) bool {
+			return s.Revision > before && s.MachineAction.Busy
+		})
 		got := await(t, called)
 		if got != kind && got != kind+":container" {
 			t.Fatalf("lifecycle dispatch = %q", got)
 		}
 		waitSnapshot(t, states, func(s Snapshot) bool {
-			return s.Revision > before && !s.MachineAction.Busy && s.MachineAction.Message != ""
+			return s.Revision > started.Revision && !s.MachineAction.Busy && s.MachineAction.Message != ""
 		})
 	}
 	c.SelectMachine("local")
