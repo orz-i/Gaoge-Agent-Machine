@@ -1,0 +1,22 @@
+MyGo: github.com/egoist/mygo v1.0.0-beta.9, MIT.
+Module checksum: h1:t3yN8kyMCI1Fd7Gj2WUnwkcHQcQiddA0C9sQg4aHMJw=
+License: https://github.com/egoist/mygo/blob/v1.0.0-beta.9/LICENSE
+
+ghostty-vt.dll: MyGo terminal plugin's published libghostty-vt build.
+Source: https://github.com/ghostty-org/ghostty/tree/befcdfd2c3a1cb24d9ec886e93c95b2b5daa7028
+License: MIT, copied verbatim from this revision's LICENSE (Ghostty-MIT.txt).
+Distribution: https://github.com/egoist/mygo/releases/tag/libghostty-vt-befcdfd2c3a1
+Build recipe: MyGo v1.0.0-beta.9/plugins/terminal/internal/libbuild
+Manifest: MyGo v1.0.0-beta.9/plugins/terminal/mygo-plugin.json
+SHA-256 (windows-amd64): 53e8e2dd979702e8f2c48107af19be5a76efc2e88eb7cf1097218e899665da41
+SHA-256 (windows-arm64): de56a362f12cce8be38e883ffc8aec90a890e0574eb73aac6e833a60fda26064
+
+The pinned MyGo CLI discovers the plugin manifest through go list -deps,
+downloads the named release file, verifies its SHA-256, and packages it in
+PathResources (beside the .exe on Windows). No system DLL is copied.
+The portable packager verifies this hash again and records the source URL,
+Go build module information, checkout revision, and file hashes in BUNDLE.json.
+
+GAM: gam.exe is built from the same checkout's root ./cmd/gam; no service is
+installed or started by this bundle. Go module dependency versions/checksums
+are recorded in the source go.mod/go.sum and the executables' Go build info.

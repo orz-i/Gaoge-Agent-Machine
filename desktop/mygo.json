@@ -1,0 +1,10 @@
+{
+  "name": "gam-workbench",
+  "slug": "gam-workbench",
+  "identifier": "io.github.orz-i.gam.workbench",
+  "version": "0.2.0",
+  "main": "./cmd/gam-workbench",
+  "out": "bin/portable",
+  "resources": ["bin/gam.exe"],
+  "windows": { "displayName": "GAM 工作台" }
+}

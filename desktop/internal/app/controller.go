@@ -12,17 +12,21 @@ import (
 // submit commands; networking never runs on the MyGo thread. Publications may
 // come from any goroutine, so the UI must dispatch them to its own context.
 type Controller struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	factory  func(Profile) (API, error)
-	publish  func(Snapshot)
-	interval time.Duration
-	state    Snapshot
-	session  *session
-	closed   bool
+	mu                 sync.Mutex
+	ctx                context.Context
+	factory            func(Profile) (API, error)
+	publish            func(Snapshot)
+	interval           time.Duration
+	state              Snapshot
+	session            *session
+	closed             bool
+	terminalGeneration uint64
+	terminalCancel     context.CancelFunc
 }
 
 type session struct {
+	ctx     context.Context
+	api     API
 	cancel  context.CancelFunc
 	refresh chan struct{}
 	done    chan struct{}
@@ -46,8 +50,9 @@ func (c *Controller) Connect(profile Profile) error {
 	if c.session != nil {
 		c.session.cancel()
 	}
+	c.closeTerminalLocked()
 	ctx, cancel := context.WithCancel(c.ctx)
-	sess := &session{cancel: cancel, refresh: make(chan struct{}, 1), done: make(chan struct{})}
+	sess := &session{ctx: ctx, api: api, cancel: cancel, refresh: make(chan struct{}, 1), done: make(chan struct{})}
 	c.session = sess
 	revision := c.state.Revision + 1
 	c.state = InitialSnapshot()
@@ -81,6 +86,7 @@ func (c *Controller) Disconnect() {
 		c.session.cancel()
 		c.session = nil
 	}
+	c.closeTerminalLocked()
 	revision := c.state.Revision + 1
 	c.state = InitialSnapshot()
 	c.state.Revision = revision
@@ -93,6 +99,7 @@ func (c *Controller) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
+	c.closeTerminalLocked()
 	if c.session != nil {
 		c.session.cancel()
 		c.session = nil
@@ -144,6 +151,12 @@ func (c *Controller) update(sess *session, apply func(*Snapshot)) bool {
 		return false
 	}
 	apply(&c.state)
+	if conn := c.state.Terminal.Conn; conn != nil {
+		c.state.Terminal.Outcome = conn.Outcome()
+	}
+	if c.state.Terminal.MachineID != "" && c.state.MachineError == "" && !c.terminalAvailableLocked() {
+		c.closeTerminalLocked()
+	}
 	c.state.Revision++
 	snapshot := c.snapshotLocked()
 	c.mu.Unlock()
@@ -154,5 +167,134 @@ func (c *Controller) update(sess *session, apply func(*Snapshot)) bool {
 func (c *Controller) snapshotLocked() Snapshot {
 	snapshot := c.state
 	snapshot.Machines = slices.Clone(snapshot.Machines)
+	if snapshot.Terminal.Outcome.Result != nil {
+		result := *snapshot.Terminal.Outcome.Result
+		snapshot.Terminal.Outcome.Result = &result
+	}
 	return snapshot
+}
+
+// SelectMachine invalidates an open or pending terminal synchronously, before
+// any old asynchronous open can be accepted. It never changes durable jobs.
+func (c *Controller) SelectMachine(id string) {
+	c.mu.Lock()
+	if c.closed || c.state.SelectedMachine == id {
+		c.mu.Unlock()
+		return
+	}
+	c.closeTerminalLocked()
+	c.state.SelectedMachine = id
+	c.state.Revision++
+	snapshot := c.snapshotLocked()
+	c.mu.Unlock()
+	c.publish(snapshot)
+}
+
+func (c *Controller) terminalAvailableLocked() bool {
+	for _, m := range c.state.Machines {
+		if m.ID == c.state.SelectedMachine {
+			return m.State == "running" && m.Terminal
+		}
+	}
+	return false
+}
+
+func (c *Controller) closeTerminalLocked() {
+	c.terminalGeneration++
+	if c.terminalCancel != nil {
+		c.terminalCancel()
+		c.terminalCancel = nil
+	}
+	if conn := c.state.Terminal.Conn; conn != nil {
+		go conn.Close()
+	}
+	c.state.Terminal = TerminalState{}
+}
+
+func (c *Controller) CloseTerminal() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	id, active := c.state.Terminal.MachineID, c.state.Terminal.Opening || c.state.Terminal.Conn != nil
+	outcome := c.state.Terminal.Outcome
+	if conn := c.state.Terminal.Conn; conn != nil {
+		outcome = conn.Outcome()
+	}
+	c.closeTerminalLocked()
+	if active {
+		if outcome.Result == nil && outcome.Err == nil {
+			outcome.Closed = true
+		}
+		c.state.Terminal = TerminalState{MachineID: id, Outcome: outcome}
+	}
+	c.state.Revision++
+	snapshot := c.snapshotLocked()
+	c.mu.Unlock()
+	c.publish(snapshot)
+}
+
+// TerminalCurrent also guards the UI's posted, asynchronous emulator creation.
+func (c *Controller) TerminalCurrent(conn *TerminalConn) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && conn != nil && c.session != nil && c.state.Terminal.Conn == conn
+}
+
+func (c *Controller) OpenTerminal(cols, rows int) error {
+	if _, err := terminalSize(cols, rows); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.closed || c.session == nil || !c.terminalAvailableLocked() {
+		c.mu.Unlock()
+		return errors.New("请选择支持终端的运行中机器")
+	}
+	c.closeTerminalLocked()
+	sess, id, generation := c.session, c.state.SelectedMachine, c.terminalGeneration
+	ctx, cancel := context.WithCancel(sess.ctx)
+	c.terminalCancel = cancel
+	c.state.Terminal = TerminalState{MachineID: id, Opening: true}
+	c.state.Revision++
+	snapshot := c.snapshotLocked()
+	c.mu.Unlock()
+	c.publish(snapshot)
+	go func() {
+		conn, err := sess.api.OpenTerminal(ctx, id, cols, rows)
+		if !c.updateTerminal(sess, generation, func(s *TerminalState) {
+			s.Opening = false
+			if err != nil {
+				s.Error = "终端连接失败；请检查机器、权限与网络"
+			} else {
+				s.Conn = conn
+			}
+		}) {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		if err != nil {
+			cancel()
+			return
+		}
+		<-conn.Done()
+		c.updateTerminal(sess, generation, func(s *TerminalState) { s.Outcome = conn.Outcome() })
+	}()
+	return nil
+}
+
+func (c *Controller) updateTerminal(sess *session, generation uint64, apply func(*TerminalState)) bool {
+	c.mu.Lock()
+	if c.closed || c.session != sess || c.terminalGeneration != generation {
+		c.mu.Unlock()
+		return false
+	}
+	apply(&c.state.Terminal)
+	c.state.Revision++
+	snapshot := c.snapshotLocked()
+	c.mu.Unlock()
+	c.publish(snapshot)
+	return true
 }

@@ -17,6 +17,10 @@ type Actions interface {
 	Connect(app.Profile) error
 	Refresh()
 	Disconnect()
+	SelectMachine(string)
+	OpenTerminal(cols, rows int) error
+	CloseTerminal()
+	TerminalCurrent(*app.TerminalConn) bool
 }
 
 // View binds one controller to a window. The view's disposal cancels its
@@ -52,6 +56,8 @@ var (
 func render(state *ui.Signal[app.Snapshot], actions Actions) {
 	page := ui.NewSignal("machines")
 	selected := ui.NewSignal("")
+	terminal := bindTerminal(state, actions)
+	ui.Watch(selected.Get, func(id, _ string) { actions.SelectMachine(id) })
 	tab := ui.NewSignal(0)
 	name := ui.NewSignal("本地 GAM")
 	endpoint := ui.NewSignal("")
@@ -94,7 +100,7 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 					case "tasks":
 						placeholder("任务", "任务管理尚未接入。此验证版只读取机器与连接状态。")
 					default:
-						machinesView(state, selected, tab)
+						machinesView(state, selected, tab, actions, terminal)
 					}
 				})
 			})
@@ -155,7 +161,7 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 	})
 }
 
-func machinesView(state *ui.Signal[app.Snapshot], selected *ui.Signal[string], tab *ui.Signal[int]) {
+func machinesView(state *ui.Signal[app.Snapshot], selected *ui.Signal[string], tab *ui.Signal[int], actions Actions, terminal *terminalBinding) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10)).Children(func() {
 		ui.Text("环境").Style(heading)
 		ui.Text(func() string {
@@ -197,9 +203,14 @@ func machinesView(state *ui.Signal[app.Snapshot], selected *ui.Signal[string], t
 			func() { machineDetails(state, selected) },
 			func() { connectionDetails(state) },
 			func() {
-				placeholder("终端尚未接入", "原生终端与 ghostty-vt.dll 打包仍待独立验证。此版本不启动本地 Shell。")
+				terminalPanel(state, selected, actions, terminal)
 			},
-		).Style(s.Width(s.Fill), s.Height(200), s.Shrink(0))
+		).Style(s.Width(s.Fill), s.Height(func() s.Length {
+			if tab.Get() == 2 {
+				return s.Px(320)
+			}
+			return s.Px(200)
+		}), s.Shrink(0))
 	})
 }
 

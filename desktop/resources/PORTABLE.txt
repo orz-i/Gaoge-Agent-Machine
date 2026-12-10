@@ -1,0 +1,15 @@
+GAM workbench portable Windows bundle
+
+Extract the entire ZIP into a user-writable directory and run gam-workbench.exe.
+Keep gam.exe, ghostty-vt.dll, licenses/ and BUNDLE.json beside it.
+Connect explicitly to an already running GAM management endpoint with its
+Bearer token. Select a running machine with terminal capability, choose the
+terminal tab and click Open (打开终端). Close (关闭终端) ends only that PTY.
+Selection/profile changes, Disconnect and closing the window also close it.
+There is no automatic reconnection or input replay.
+
+The workbench does not launch gam.exe or an independent local shell.
+gam.exe is the matching standalone CLI; use it manually as documented by GAM.
+No global GUI installation, service, NSIS installer, update or publication is
+performed. This local build is unsigned. IME, DPI and multiple displays still
+require manual Windows validation. See licenses/PROVENANCE.txt and BUNDLE.json.

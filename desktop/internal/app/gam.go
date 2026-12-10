@@ -10,10 +10,10 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/management"
 )
 
-// API is the seam for a later remote connector. The app only reads GAM data;
-// it never starts GAM, handles tunnel credentials or implements host behavior.
+// API never starts GAM, handles tunnel credentials or implements host behavior.
 type API interface {
 	Read(context.Context) Snapshot
+	OpenTerminal(context.Context, string, int, int) (*TerminalConn, error)
 	Close()
 }
 
@@ -50,6 +50,10 @@ func NewGAM(profile Profile) (API, error) {
 func (g *gamAPI) Close() {
 	g.client.Close()
 	g.status.CloseIdleConnections()
+}
+
+func (g *gamAPI) OpenTerminal(ctx context.Context, id string, cols, rows int) (*TerminalConn, error) {
+	return OpenTerminal(ctx, g.client, id, cols, rows)
 }
 
 func (g *gamAPI) Read(ctx context.Context) Snapshot {

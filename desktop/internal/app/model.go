@@ -37,17 +37,27 @@ type Machine struct {
 	Terminal, Browser, Desktop                            bool
 }
 
+type TerminalState struct {
+	MachineID string
+	Opening   bool
+	Conn      *TerminalConn
+	Error     string
+	Outcome   TerminalOutcome
+}
+
 // Snapshot contains no Profile or credentials. Each published slice is owned
 // by the receiver; revisions let a UI discard out-of-order queued deliveries.
 type Snapshot struct {
-	Revision     uint64
-	Profile      ProfileInfo
-	Configured   bool
-	Refreshing   bool
-	Status       Status
-	Machines     []Machine
-	MachineError string
-	MachinesAt   time.Time
+	Revision        uint64
+	Profile         ProfileInfo
+	Configured      bool
+	Refreshing      bool
+	Status          Status
+	Machines        []Machine
+	MachineError    string
+	MachinesAt      time.Time
+	SelectedMachine string
+	Terminal        TerminalState
 }
 
 func InitialSnapshot() Snapshot { return Snapshot{Status: InitialStatus()} }
