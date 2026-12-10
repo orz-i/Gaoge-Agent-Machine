@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -48,4 +49,44 @@ func LiveStatus(ctx context.Context, dir string, saved v1.ConnectStatus) (v1.Con
 		return v1.ConnectStatus{}, errors.New("local status belongs to a different runtime; reload metadata")
 	}
 	return live, nil
+}
+
+// RequestShutdown asks a running authenticated local GAM listener to shut down.
+// The private token is sent only in the loopback Authorization header.
+func RequestShutdown(ctx context.Context, dir string) error {
+	saved, err := LoadRuntime(dir)
+	if err != nil {
+		return err
+	}
+	live, err := LiveStatus(ctx, dir, saved)
+	if err != nil {
+		return err
+	}
+	if !live.ProcessRunning || !live.LocalAPI.Listening {
+		return errors.New("saved GAM runtime is not running")
+	}
+	token, err := LoadToken(dir)
+	if err != nil {
+		return err
+	}
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+saved.LocalAPI.Address+"/v1/management/shutdown", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-GAM-Instance-ID", live.InstanceID)
+	req.Header.Set("X-GAM-PID", strconv.Itoa(live.PID))
+	req.Header.Set("X-GAM-Started-At", live.StartedAt.Format(time.RFC3339Nano))
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close() //nolint:errcheck // Only the status code is needed.
+	if resp.StatusCode != http.StatusAccepted {
+		return errors.New("local shutdown request was rejected")
+	}
+	return nil
 }

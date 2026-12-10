@@ -81,11 +81,67 @@ gam connect --server https://gaoge.example --pair ONE_TIME_TOKEN --name "home PC
 gam connect --workspace /trusted/workspace --state-dir /private/gam-state
 ```
 
+Initialize a local-first workbench without a Gaoge account, pairing token, or
+tunnel credentials:
+
+```sh
+# Foreground; Ctrl+C shuts down the listener and records stopped metadata.
+gam connect --local-only --workspace /trusted/workspace --state-dir /private/gam-state
+
+# Or install the same local-only listener as a user service that survives the
+# invoking terminal. The service mode is saved with its private definition.
+gam connect --local-only --daemon --workspace /trusted/workspace --state-dir /private/gam-state
+# Equivalent explicit service installation:
+gam daemon install --local-only --workspace /trusted/workspace --state-dir /private/gam-state
+gam daemon status --json
+gam daemon stop
+gam daemon start
+gam daemon restart
+```
+
+Local-only uses the same authenticated loopback API, trusted workspace,
+operation workers, private `management.json`, and `local-management-token` as
+normal connect. It never reads or creates tunnel credentials and reports
+`tunnel_state: stopped`. `--local-only` cannot be combined with `--pair` or
+`--server`. To opt in to Gaoge later, explicitly pair and reinstall the
+background service with `gam connect --server URL --pair TOKEN --daemon` and
+the same workspace/state paths; this deliberately switches the saved service
+back to tunnel mode and is not automated by local-only controls.
+
+`gam daemon status --json` keeps service-manager facts (`service.installed`,
+`service.running`, and the saved definition/log/workspace paths) separate from
+the authenticated runtime (`runtime.verified` and `runtime.status`). The saved
+runtime is not treated as live merely because a service manager reports a
+running task. The response never includes either local or tunnel bearer tokens.
+The JSON fields are `mode` (`local-only` or `tunnel`), `service` with
+`installed`, `running`, `path`, `logPath`, `workspace`, `stateDir`, and `runtime`
+with `available`, `verified`, and optional `status` (the existing ConnectStatus
+contract). With `verified: false`, `status` is historical saved metadata.
+`start`, `stop`, and `restart` act only on the saved GAM user service and leave
+detached durable operation workers alone. On Windows, a legacy task that still
+uses the old PowerShell child wrapper is rejected by start/stop/restart and
+replacement install: it can leave GAM running after the task ends, so GAM will
+not claim it stopped or replace it while that process is unverified.
+For a legacy wrapper task, manually stop the GAM instance and verify both its
+listener and its child have exited, remove `GaogeAgentMachineConnect` in Windows
+Task Scheduler, then run `gam daemon install` to create the direct task. Keep
+the private state/config and credentials. This implementation does not
+automatically migrate an unverified legacy child.
+
+The local listener alone handles `POST /v1/management/shutdown`; the tunnel's
+core handler returns 404 for it. The request requires the private local bearer
+token, no browser Origin, and `X-GAM-Instance-ID`, `X-GAM-PID`, and
+`X-GAM-Started-At` (RFC3339Nano) matching the authenticated status snapshot.
+Mismatch returns 409 without stopping anything. Windows stop disables only the
+saved task, sends this instance-bound shutdown request, and waits for its task
+instances to exit; it returns an error if shutdown cannot be verified. It does
+not terminate process names, PID trees, or detached operation workers.
+
 `--workspace` defaults to the current directory. `--state-dir` defaults to `gam` under the OS user configuration directory and must be private and outside the workspace. `--credentials-file` defaults to `<state-dir>/tunnel-credentials.json`; its JSON keys are `serverURL`, `nodePublicID`, `tunnelToken`, and `tunnelPath`. Credentials are synced and atomically saved with Unix mode 0600 or a protected Windows owner DACL. An explicit `--server` on restart must match the saved origin; pair explicitly to change servers. `--name` is sent only during pairing.
 
-`gam connect` also starts one authenticated local management listener using the same `server.Server` instance as the outbound tunnel. `--local-listen` accepts only a literal loopback IP and numeric port, including port `0`; it defaults to `127.0.0.1:0` so it does not collide with `gam serve`. The selected address is recorded in the private `<state-dir>/management.json` discovery file. That versioned file contains `version`, `instance_id`, `pid`, `process_running`, `local_api {listening,address}`, `tunnel_state`, `started_at`, and `updated_at`; it never contains the outbound tunnel token. The separate private `<state-dir>/local-management-token` file holds the persistent local bearer credential. Both files use the existing private atomic-write checks. A process crash leaves the last snapshot as historical; `gam daemon status` labels it unverified unless it can authenticate to the saved loopback address and match the instance identity.
+`gam connect` also starts one authenticated local management listener using the same `server.Server` instance as the outbound tunnel (or as the entire local-only service). `--local-listen` accepts only a literal loopback IP and numeric port, including port `0`; it defaults to `127.0.0.1:0` so it does not collide with `gam serve`. The selected address is recorded in the private `<state-dir>/management.json` discovery file. That versioned file contains `version`, `instance_id`, `pid`, `process_running`, `local_api {listening,address}`, `tunnel_state`, `started_at`, and `updated_at`; it never contains the outbound tunnel token. The separate private `<state-dir>/local-management-token` file holds the persistent local bearer credential. Both files use the existing private atomic-write checks. A process crash leaves the last snapshot as historical; `gam daemon status` labels it unverified unless it can authenticate to the saved loopback address and match the instance identity.
 
-Authenticated `GET /v1/management/status` returns the public `api/v1.ConnectStatus` contract. `process_running`, `local_api.listening`, and `tunnel_state` are independent facts. Tunnel states are `connecting`, `connected` (only after the WebSocket handshake), `disconnected` (after loss before reconnect), and `stopped` (cancellation/shutdown). Health remains the unauthenticated readiness-only `GET /healthz`; the management status endpoint is authenticated.
+Authenticated `GET /v1/management/status` returns the public `api/v1.ConnectStatus` contract. `process_running`, `local_api.listening`, and `tunnel_state` are independent facts. Tunnel states are `connecting`, `connected` (only after the WebSocket handshake), `disconnected` (after loss before reconnect), and `stopped` (local-only mode or cancellation/shutdown). Health remains the unauthenticated readiness-only `GET /healthz`; the management status endpoint is authenticated.
 
 The Go client exposes `Client.ManagementStatus(ctx)` through its normal bearer request path; non-2xx responses return `*client.APIError`. The desktop workbench attempts discovery in `os.UserConfigDir()/gam` on startup, with an explicit “重新发现本机 GAM” action to retry. Discovery checks the private state directory and uses `connectstate.LoadRuntime` for `<state-dir>/management.json` and `connectstate.LoadToken` for `<state-dir>/local-management-token`. It requires version 1, a running process, a listening literal loopback IP with a nonzero port, and an authenticated live response matching `instance_id`, `pid`, `started_at`, and the saved listener address. Stopped, stale, malformed, missing or non-private state fails closed to the normal setup/empty state. The token stays in the session-only profile and never enters `ProfileInfo`, UI snapshots, logs or workbench persistence. Discovery never reads `<state-dir>/tunnel-credentials.json`; remote profiles are manually configured and HTTPS-only.
 

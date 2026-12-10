@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -114,6 +115,10 @@ func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 				} else if machines[0].OS != runtime.GOOS || machines[0].Arch != runtime.GOARCH || machines[0].DefaultShell != shell {
 					t.Error("tunneled machine response is missing environment metadata")
 				}
+				if err := assertTunnelShutdownRejected(ws); err != nil {
+					served <- err
+					return
+				}
 				served <- nil
 				// Keep the tunnel open until the CLI is stopped by its context.
 				for {
@@ -193,6 +198,45 @@ func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 	}
 }
 
+func assertTunnelShutdownRejected(ws *websocket.Conn) error {
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"req_start","streamID":"shutdown","method":"POST","path":"/v1/management/shutdown"}`)); err != nil {
+		return err
+	}
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"req_end","streamID":"shutdown"}`)); err != nil {
+		return err
+	}
+	status := 0
+	for {
+		kind, data, err := ws.ReadMessage()
+		if err != nil {
+			return err
+		}
+		if kind != websocket.TextMessage {
+			continue
+		}
+		var frame struct {
+			Type     string `json:"type"`
+			StreamID string `json:"streamID"`
+			Status   int    `json:"status"`
+		}
+		if err := json.Unmarshal(data, &frame); err != nil {
+			return err
+		}
+		if frame.StreamID != "shutdown" {
+			continue
+		}
+		if frame.Type == "res_start" {
+			status = frame.Status
+		}
+		if frame.Type == "res_end" {
+			if status != http.StatusNotFound {
+				return fmt.Errorf("tunneled shutdown returned %d; want 404", status)
+			}
+			return nil
+		}
+	}
+}
+
 func TestConnectOptions(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"--pair", "token"}, {"unexpected"}, {"--unknown"}} {
@@ -217,6 +261,158 @@ func TestConnectOptions(t *testing.T) {
 	if _, err := parseConnectOptions([]string{"--state-dir", "state", "--local-listen", "localhost:0"}, io.Discard); err == nil {
 		t.Fatal("hostname local listener accepted")
 	}
+	for _, args := range [][]string{{"--local-only", "--pair", "token", "--server", "https://example.test"}, {"--local-only", "--server", "https://example.test"}, {"--local-only", "--pair", "token"}} {
+		if _, err := parseConnectOptions(args, io.Discard); err == nil || !strings.Contains(err.Error(), "--local-only cannot be combined") {
+			t.Errorf("incompatible local-only options %v: %v", args, err)
+		}
+	}
+}
+
+func TestLocalOnlyFlagConflictsFailBeforeCreatingStateAndNormalModeStillRequiresCredentials(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	workspace := filepath.Join(root, "workspace")
+	if err := os.Mkdir(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := runConnect(context.Background(), []string{"--local-only", "--server", "https://example.test", "--state-dir", state, "--workspace", workspace}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--local-only cannot be combined") {
+		t.Fatalf("incompatible mode was accepted: %v", err)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("incompatible options caused state side effects: %v", err)
+	}
+	err = runConnect(context.Background(), []string{"--state-dir", state, "--workspace", workspace}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "load tunnel credentials") {
+		t.Fatalf("normal mode did not require saved tunnel credentials: %v", err)
+	}
+}
+
+func TestConnectLocalOnlyServesAuthenticatedAPIAndShutsDownCleanly(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "private-state")
+	workspace := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	commandCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	var stdout, stderr bytes.Buffer
+	go func() {
+		done <- runConnect(commandCtx, []string{"--local-only", "--state-dir", stateDir, "--workspace", workspace}, &stdout, &stderr)
+	}()
+
+	var saved v1.ConnectStatus
+	for {
+		var err error
+		saved, err = connectstate.LoadRuntime(stateDir)
+		if err == nil && saved.LocalAPI.Listening {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("local-only connect exited early: %v %s", err, stderr.String())
+		case <-ctx.Done():
+			t.Fatal("local-only listener did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if saved.TunnelState != v1.TunnelStopped || !saved.ProcessRunning {
+		t.Fatalf("local-only startup status = %+v", saved)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "tunnel-credentials.json")); !os.IsNotExist(err) {
+		t.Fatalf("local-only mode read or created tunnel credentials: %v", err)
+	}
+	token, err := connectstate.LoadToken(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+saved.LocalAPI.Address+"/v1/machines", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close() //nolint:errcheck // Read-only test response cleanup.
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("local-only management API status = %d", response.StatusCode)
+	}
+	live, err := connectstate.LiveStatus(ctx, stateDir, saved)
+	if err != nil || live.InstanceID != saved.InstanceID || live.TunnelState != v1.TunnelStopped {
+		t.Fatalf("same local runtime verification = %+v %v", live, err)
+	}
+	request, err = http.NewRequestWithContext(ctx, http.MethodPost, "http://"+saved.LocalAPI.Address+"/v1/management/shutdown", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	// The persistent credential alone cannot stop a restarted/reused listener.
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close() //nolint:errcheck // Read-only test response cleanup.
+	if response.StatusCode != http.StatusConflict {
+		t.Fatalf("shutdown without instance identity = %d", response.StatusCode)
+	}
+	request.Header.Set("X-GAM-Instance-ID", "previous-instance")
+	request.Header.Set("X-GAM-PID", fmt.Sprint(saved.PID))
+	request.Header.Set("X-GAM-Started-At", saved.StartedAt.Format(time.RFC3339Nano))
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusConflict {
+		t.Fatalf("stale instance shutdown returned %d", response.StatusCode)
+	}
+	if err := connectstate.RequestShutdown(ctx, stateDir); err != nil {
+		t.Fatalf("instance-bound authenticated shutdown: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("local-only shutdown: %v %s", err, stderr.String())
+		}
+	case <-ctx.Done():
+		t.Fatal("authenticated shutdown did not stop listener")
+	}
+	stopped, err := connectstate.LoadRuntime(stateDir)
+	if err != nil || stopped.ProcessRunning || stopped.LocalAPI.Listening || stopped.TunnelState != v1.TunnelStopped {
+		t.Fatalf("shutdown metadata = %+v, %v", stopped, err)
+	}
+}
+
+func TestLocalOnlyNeverContactsSavedGaogeServer(t *testing.T) {
+	var outbound atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		outbound.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer hub.Close()
+	state := filepath.Join(t.TempDir(), "state")
+	credentials := filepath.Join(state, "tunnel-credentials.json")
+	if err := tunnel.SaveCredentials(credentials, tunnel.Credentials{ServerURL: hub.URL, NodePublicID: "saved-node", TunnelToken: "must-not-be-used", TunnelPath: "/api/v1/machines/tunnel/connect"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := runConnect(ctx, []string{"--local-only", "--state-dir", state, "--workspace", t.TempDir()}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if outbound.Load() != 0 {
+		t.Fatalf("local-only contacted saved Gaoge server %d times", outbound.Load())
+	}
+	if err := os.WriteFile(credentials, []byte("invalid tunnel credentials"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveConnectCredentials(ctx, connectOptions{localOnly: true, credentialsFile: credentials}, nil); err != nil {
+		t.Fatalf("local-only read invalid saved tunnel credentials: %v", err)
+	}
 }
 
 func TestConnectDaemonArgsPropagateLocalListener(t *testing.T) {
@@ -233,6 +429,85 @@ func TestConnectDaemonArgsPropagateLocalListener(t *testing.T) {
 		t.Fatalf("persisted daemon listener = %+v, %v", saved, err)
 	}
 }
+
+func TestLocalOnlyDaemonConfigPersistsModeWithoutCredentials(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	state := filepath.Join(root, "state")
+	if err := os.Mkdir(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := daemon.NewManager(daemon.ManagerOptions{GOOS: "linux", HomeDir: root, ConfigHome: filepath.Join(root, "config"), UserConfigDir: filepath.Join(root, "user-config"), Runner: &daemonTestRunner{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := parseConnectOptions([]string{"--local-only", "--workspace", workspace, "--state-dir", state}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := runDaemonInstall(context.Background(), &output, opts, manager); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := manager.Config()
+	if err != nil || !saved.LocalOnly || strings.Contains(strings.Join(saved.ConnectArgs(), " "), "credentials-file") {
+		t.Fatalf("saved local-only config = %+v, %v", saved, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "tunnel-credentials.json")); !os.IsNotExist(err) {
+		t.Fatalf("local-only daemon touched tunnel credentials: %v", err)
+	}
+	reloaded, err := optionsFromDaemonConfig(saved)
+	if err != nil || !reloaded.localOnly || reloaded.workspace != workspace || reloaded.stateDir != state {
+		t.Fatalf("reloaded daemon options = %+v, %v", reloaded, err)
+	}
+	if !strings.Contains(output.String(), "local-only (tunnel stopped)") {
+		t.Fatalf("install result did not disclose local-only mode: %s", output.String())
+	}
+	if err := runConnectWithManager(context.Background(), []string{"--local-only", "--daemon", "--workspace", workspace, "--state-dir", state}, io.Discard, io.Discard, manager); err != nil {
+		t.Fatalf("connect --local-only --daemon: %v", err)
+	}
+	for _, action := range []string{"start", "stop", "restart"} {
+		if err := runDaemonWithManager(context.Background(), []string{action}, io.Discard, io.Discard, manager); err != nil {
+			t.Fatalf("daemon %s: %v", action, err)
+		}
+	}
+	opts, err = resolveConnectPathOptions(reloaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var textStatus bytes.Buffer
+	if err := runDaemonStatus(context.Background(), &textStatus, opts, manager); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(textStatus.String(), "credentials: not found") || !strings.Contains(textStatus.String(), "tunnel credentials are not required") {
+		t.Fatalf("local-only status misreported credentials: %s", textStatus.String())
+	}
+	var jsonStatus bytes.Buffer
+	if err := runDaemonJSONStatus(context.Background(), &jsonStatus, opts, manager); err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Service struct {
+			Installed bool `json:"installed"`
+			Running   bool `json:"running"`
+		} `json:"service"`
+		Runtime struct {
+			Available bool `json:"available"`
+			Verified  bool `json:"verified"`
+		} `json:"runtime"`
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(jsonStatus.Bytes(), &decoded); err != nil || !decoded.Service.Installed || decoded.Service.Running || decoded.Runtime.Available || decoded.Runtime.Verified || decoded.Mode != "local-only" {
+		t.Fatalf("structured status conflated manager/runtime or leaked mode: %+v, %v; %s", decoded, err, jsonStatus.String())
+	}
+	if strings.Contains(jsonStatus.String(), "tunnelToken") || strings.Contains(jsonStatus.String(), "local-management-token") {
+		t.Fatalf("structured status exposed a credential reference: %s", jsonStatus.String())
+	}
+}
+
+type daemonTestRunner struct{}
+
+func (daemonTestRunner) Run(context.Context, string, ...string) ([]byte, error) { return nil, nil }
 
 func TestDaemonStatusDoesNotCallSavedConnectedStateLive(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")

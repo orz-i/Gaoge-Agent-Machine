@@ -26,12 +26,21 @@ type connectOptions struct {
 	wslcSession                                                  string
 	wslcWorkspaceVHDBytes                                        int64
 	docker, wslc, daemon, allowInsecure, wslcAllowUnboundedPids  bool
+	localOnly                                                    bool
 }
 
 func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error) {
+	return parseConnectFlags(args, stderr, nil)
+}
+
+func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (connectOptions, error) {
 	var opts connectOptions
 	flags := flag.NewFlagSet("connect", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	if jsonOutput != nil {
+		flags.BoolVar(jsonOutput, "json", false, "report service manager and authenticated runtime status as JSON")
+	}
+	flags.BoolVar(&opts.localOnly, "local-only", false, "run local management without pairing, tunnel credentials or an outbound tunnel")
 	flags.StringVar(&opts.serverURL, "server", "", "Gaoge server HTTPS origin (defaults to saved credentials)")
 	flags.StringVar(&opts.pair, "pair", "", "one-time pairing token")
 	flags.StringVar(&opts.credentialsFile, "credentials-file", "", "private credentials file (default: <state-dir>/tunnel-credentials.json)")
@@ -67,6 +76,9 @@ func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error
 }
 
 func validateConnectOptions(opts *connectOptions) error {
+	if opts.localOnly && (opts.pair != "" || opts.serverURL != "") {
+		return errors.New("--local-only cannot be combined with --pair or --server")
+	}
 	if err := connectstate.ValidateLocalAddress(opts.localListen); err != nil {
 		return fmt.Errorf("--local-listen %w", err)
 	}
@@ -118,13 +130,8 @@ func validateContainerConnectOptions(opts *connectOptions) error {
 	if opts.docker && opts.dockerScope == "" {
 		return errors.New("--docker requires --docker-scope and at least one --image")
 	}
-	if opts.wslcSession != "" || opts.wslcWorkspaceVHDBytes != 0 || opts.wslcAllowUnboundedPids {
-		if opts.containerRuntime != "wslc" {
-			return errors.New("WSLC flags require --container-runtime=wslc")
-		}
-		if !opts.wslcAllowUnboundedPids {
-			return errors.New("--wslc-allow-unbounded-pids is required with --container-runtime=wslc")
-		}
+	if err := validateWSLCConnectOptions(opts); err != nil {
+		return err
 	}
 	if opts.dockerScope == "" && (opts.dockerHost != "" || len(opts.images) > 0 || opts.containerRuntime == "wslc") {
 		return errors.New("container flags require --docker-scope")
@@ -132,7 +139,24 @@ func validateContainerConnectOptions(opts *connectOptions) error {
 	return nil
 }
 
+func validateWSLCConnectOptions(opts *connectOptions) error {
+	if opts.wslcSession == "" && opts.wslcWorkspaceVHDBytes == 0 && !opts.wslcAllowUnboundedPids {
+		return nil
+	}
+	if opts.containerRuntime != "wslc" {
+		return errors.New("WSLC flags require --container-runtime=wslc")
+	}
+	if !opts.wslcAllowUnboundedPids {
+		return errors.New("--wslc-allow-unbounded-pids is required with --container-runtime=wslc")
+	}
+	return nil
+}
+
 func runConnect(ctx context.Context, args []string, stdout, stderr io.Writer) (err error) {
+	return runConnectWithManager(ctx, args, stdout, stderr, nil)
+}
+
+func runConnectWithManager(ctx context.Context, args []string, stdout, stderr io.Writer, manager *daemon.Manager) (err error) {
 	if len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
 		_, err := fmt.Fprintln(stdout, connectUsage)
 		return err
@@ -145,15 +169,15 @@ func runConnect(ctx context.Context, args []string, stdout, stderr io.Writer) (e
 	if err != nil {
 		return err
 	}
+	return runConnectOptions(ctx, opts, stdout, stderr, manager)
+}
+
+func runConnectOptions(ctx context.Context, opts connectOptions, stdout, stderr io.Writer, manager *daemon.Manager) (err error) {
 	token, err := connectstate.TokenForStart(opts.stateDir)
 	if err != nil {
 		return fmt.Errorf("load local management credential: %w", err)
 	}
-	rawWorker, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	worker, err := absolutePath(rawWorker)
+	worker, err := connectWorkerPath()
 	if err != nil {
 		return err
 	}
@@ -186,12 +210,23 @@ func runConnect(ctx context.Context, args []string, stdout, stderr io.Writer) (e
 		if err := service.Close(); err != nil {
 			return err
 		}
-		return installConnectDaemon(ctx, stdout, worker, opts, credentials, config)
+		return installConnectDaemon(ctx, stdout, worker, opts, credentials, config, manager)
 	}
 	return runConnectListeners(ctx, opts, service, localRuntime, credentials, token, stdout, stderr)
 }
 
+func connectWorkerPath() (string, error) {
+	worker, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return absolutePath(worker)
+}
+
 func resolveConnectCredentials(ctx context.Context, opts connectOptions, service *server.Server) (tunnel.Credentials, error) {
+	if opts.localOnly {
+		return tunnel.Credentials{}, nil
+	}
 	if opts.pair != "" {
 		backends, machines, capabilityErr := service.Capabilities(ctx)
 		if capabilityErr != nil {
@@ -231,21 +266,22 @@ func tunnelCapabilities(backends []string, machines []v1.Machine) tunnel.Capabil
 	return result
 }
 
-func installConnectDaemon(ctx context.Context, stdout io.Writer, worker string, opts connectOptions, credentials tunnel.Credentials, config server.Config) error {
+func installConnectDaemon(ctx context.Context, stdout io.Writer, worker string, opts connectOptions, credentials tunnel.Credentials, config server.Config, manager *daemon.Manager) error {
 	paths, err := absoluteDaemonPaths(worker, opts)
 	if err != nil {
 		return err
 	}
-	manager, err := daemon.NewManager(daemon.ManagerOptions{})
-	if err != nil {
-		return err
+	if manager == nil {
+		manager, err = daemon.NewManager(daemon.ManagerOptions{})
+		if err != nil {
+			return err
+		}
 	}
-	statusConfig := daemon.Config{Executable: paths.executable, CredentialsFile: paths.credentials, Workspace: paths.workspace, StateDir: paths.state, ExtraArgs: connectDaemonArgs(opts, config)}
+	statusConfig := daemon.Config{Executable: paths.executable, CredentialsFile: paths.credentials, Workspace: paths.workspace, StateDir: paths.state, LocalOnly: opts.localOnly, ExtraArgs: connectDaemonArgs(opts, config)}
 	if err := manager.Install(ctx, statusConfig); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "GAM background service installed and started\nnode ID: %s\nserver URL: %s\nworkspace: %s\nlog: %s\n", credentials.NodePublicID, credentials.ServerURL, paths.workspace, statusConfig.LogPath())
-	return err
+	return writeDaemonInstalled(stdout, statusConfig, credentials)
 }
 
 type absoluteDaemonConfig struct {
@@ -298,4 +334,4 @@ func splitCommaValues(values imageFlags) imageFlags {
 	return result
 }
 
-const connectUsage = "usage: gam connect [--daemon] [--server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--browser-executable PATH --browser-origin ORIGIN]"
+const connectUsage = "usage: gam connect [--daemon] [--local-only | --server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--browser-executable PATH --browser-origin ORIGIN]"

@@ -21,8 +21,14 @@ func (m *Manager) saveConfig(c Config) error {
 }
 
 func (m *Manager) loadConfig() (Config, error) {
+	return LoadConfig(m.configPath())
+}
+
+// LoadConfig reads an owner-only saved service configuration. The Windows task
+// action uses this exact path to run connect in its own process, without a child.
+func LoadConfig(path string) (Config, error) {
 	var c Config
-	data, err := platform.ReadPrivateFile(m.configPath())
+	data, err := platform.ReadPrivateFile(path)
 	if err != nil {
 		return c, err
 	}
@@ -31,6 +37,9 @@ func (m *Manager) loadConfig() (Config, error) {
 	}
 	return c, nil
 }
+
+// ConnectArgs returns the non-secret connect arguments used by service definitions.
+func (c Config) ConnectArgs() []string { return c.connectArgs() }
 
 // Config returns the last installed service configuration from its private file.
 func (m *Manager) Config() (Config, error) { return m.loadConfig() }

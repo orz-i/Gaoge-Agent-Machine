@@ -55,7 +55,7 @@ func commandExitCode(err error, stderr io.Writer) int {
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		_, err := fmt.Fprintln(stdout, "usage: gam version | serve ... | connect ... | daemon <install|uninstall|status> ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm,search-files,patch-file} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
+		_, err := fmt.Fprintln(stdout, "usage: gam version | serve ... | connect [--local-only] ... | daemon <install|start|stop|restart|uninstall|status> ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm,search-files,patch-file} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
 		return err
 	}
 	switch args[0] {
@@ -103,18 +103,8 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if args[0] == "run" || args[0] == "tty" {
-		if flags.NArg() < 1 || *timeout < 0 {
-			return errors.New("command required and timeout must be nonnegative")
-		}
-	} else {
-		want := 1
-		if args[0] == "info" {
-			want = 0
-		}
-		if flags.NArg() != want {
-			return errors.New("incorrect number of positional arguments")
-		}
+	if err := validateLocalArguments(args[0], flags.NArg(), *timeout < 0); err != nil {
+		return err
 	}
 	m, err := machine.OpenLocal(*workspace)
 	if err != nil {
@@ -141,6 +131,23 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return err
 	}
 	return runLocalFile(m, args[0], flags.Arg(0), stdin, stdout)
+}
+
+func validateLocalArguments(action string, count int, negativeTimeout bool) error {
+	if action == "run" || action == "tty" {
+		if count < 1 || negativeTimeout {
+			return errors.New("command required and timeout must be nonnegative")
+		}
+		return nil
+	}
+	want := 1
+	if action == "info" {
+		want = 0
+	}
+	if count != want {
+		return errors.New("incorrect number of positional arguments")
+	}
+	return nil
 }
 
 func runLocalFile(m *machine.Local, action, name string, stdin io.Reader, stdout io.Writer) error {

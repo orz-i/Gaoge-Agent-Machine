@@ -112,6 +112,10 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	if flags.NArg() != 0 {
 		return opts, errors.New("unexpected positional arguments")
 	}
+	return validateServeOptions(opts, images, browserOrigins)
+}
+
+func validateServeOptions(opts serveOptions, images, browserOrigins imageFlags) (serveOptions, error) {
 	if opts.config.MaxUploadBytes < 0 || opts.config.MaxUploadBytes > machine.MaxUploadCeilingBytes {
 		return opts, fmt.Errorf("--max-upload-bytes must be between 1 and %d (0 uses the default)", machine.MaxUploadCeilingBytes)
 	}

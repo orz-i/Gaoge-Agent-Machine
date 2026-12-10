@@ -3,15 +3,20 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf16"
 
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
@@ -190,21 +195,214 @@ func TestManagerWindowsUsesEncodedPowerShellAndLongTaskAction(t *testing.T) {
 	if err := manager.Install(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
-	if len(runner.calls) != 1 || runner.calls[0].executable != "powershell.exe" || runner.calls[0].args[3] != "-EncodedCommand" {
+	if len(runner.calls) != 2 || runner.calls[1].executable != "powershell.exe" || runner.calls[1].args[3] != "-EncodedCommand" {
 		t.Fatalf("Windows task registration = %+v", runner.calls)
 	}
-	script, err := decodePowerShell(runner.calls[0].args[4])
+	script, err := decodePowerShell(runner.calls[1].args[4])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(script, "Register-ScheduledTask") || !strings.Contains(script, "Start-ScheduledTask") || !strings.Contains(script, "-RunLevel Limited") || !strings.Contains(script, "-RestartCount 999") {
+	if !strings.Contains(script, "Register-ScheduledTask") || !strings.Contains(script, "Start-ScheduledTask") || !strings.Contains(script, "-RunLevel Limited") || !strings.Contains(script, "-RestartCount 999") || !strings.Contains(script, "daemon run --config") {
 		t.Fatalf("task registration script is incomplete:\n%s", script)
 	}
-	if !fileExists(filepath.Join(c.StateDir, "run-gam-connect.ps1")) {
-		t.Fatal("private Windows launcher was not created")
+	if strings.Contains(script, "New-Object System.Diagnostics.ProcessStartInfo") {
+		t.Fatal("Windows task launches GAM through an unmanaged wrapper child")
 	}
 	if err := manager.Uninstall(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManagerLinuxStartStopRestartUseSavedManagedService(t *testing.T) {
+	root := t.TempDir()
+	runner := &fakeRunner{result: func(call commandCall) ([]byte, error) {
+		if reflect.DeepEqual(call.args, []string{"--user", "is-active", LinuxUnitName}) {
+			return []byte("active\n"), nil
+		}
+		return nil, nil
+	}}
+	manager, err := NewManager(ManagerOptions{GOOS: "linux", HomeDir: root, ConfigHome: filepath.Join(root, ".config"), UserConfigDir: filepath.Join(root, ".user-config"), Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Install(context.Background(), testConfig(root)); err != nil {
+		t.Fatal(err)
+	}
+	runner.calls = nil
+	if err := manager.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(runner.calls, []commandCall{{executable: "systemctl", args: []string{"--user", "start", LinuxUnitName}}}) {
+		t.Fatalf("start commands = %+v", runner.calls)
+	}
+	runner.calls = nil
+	if err := manager.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(runner.calls, []commandCall{{executable: "systemctl", args: []string{"--user", "stop", LinuxUnitName}}}) {
+		t.Fatalf("stop commands = %+v", runner.calls)
+	}
+	runner.calls = nil
+	if err := manager.Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []commandCall{
+		{executable: "systemctl", args: []string{"--user", "stop", LinuxUnitName}},
+		{executable: "systemctl", args: []string{"--user", "start", LinuxUnitName}},
+	}
+	if !reflect.DeepEqual(runner.calls, want) {
+		t.Fatalf("restart commands = %+v, want %+v", runner.calls, want)
+	}
+	if _, err := manager.Config(); err != nil {
+		t.Fatalf("control unexpectedly removed saved config: %v", err)
+	}
+}
+
+func TestManagerLaunchdStartStopUsePerUserDomain(t *testing.T) {
+	root := t.TempDir()
+	runner := &fakeRunner{result: func(call commandCall) ([]byte, error) {
+		if call.executable == "launchctl" && call.args[0] == "print" {
+			return nil, nil
+		}
+		return nil, nil
+	}}
+	manager, err := NewManager(ManagerOptions{GOOS: "darwin", HomeDir: root, UserConfigDir: filepath.Join(root, ".config"), UID: "501", Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Install(context.Background(), testConfig(root)); err != nil {
+		t.Fatal(err)
+	}
+	runner.calls = nil
+	if err := manager.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(runner.calls, []commandCall{{executable: "launchctl", args: []string{"print", "gui/501/" + LaunchdLabel}}, {executable: "launchctl", args: []string{"kickstart", "gui/501/" + LaunchdLabel}}}) {
+		t.Fatalf("launchd start calls = %+v", runner.calls)
+	}
+	runner.calls = nil
+	if err := manager.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(runner.calls, []commandCall{{executable: "launchctl", args: []string{"bootout", "gui/501/" + LaunchdLabel}}}) {
+		t.Fatalf("launchd stop calls = %+v", runner.calls)
+	}
+}
+
+func TestManagerWindowsControlsOnlyDirectManagedGAMTask(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "private-state")
+	if err := platform.MkdirAllPrivate(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	runtimeState := connectstate.New(stateDir)
+	if err := runtimeState.Start(strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	shutdownRequested := atomic.Bool{}
+	shutdown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/management/status" {
+			if err := json.NewEncoder(w).Encode(runtimeState.Snapshot()); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/management/shutdown" {
+			http.NotFound(w, r)
+			return
+		}
+		shutdownRequested.Store(true)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer shutdown.Close()
+	if err := runtimeState.SetLocalAPI(strings.TrimPrefix(shutdown.URL, "http://")); err != nil {
+		t.Fatal(err)
+	}
+	c := Config{Executable: filepath.Join(root, "gam.exe"), Workspace: filepath.Join(root, "workspace"), StateDir: stateDir, LocalOnly: true}
+	stateQueries := 0
+	runner := &fakeRunner{result: func(call commandCall) ([]byte, error) {
+		if len(call.args) > 0 && call.args[len(call.args)-1] == windowsTaskActionCommand {
+			data, err := json.Marshal(struct{ Execute, Arguments string }{c.Executable, windowsServiceArguments(filepath.Join(root, "config", "gam", "daemon.json"))})
+			return data, err
+		}
+		if len(call.args) > 0 && call.args[len(call.args)-1] == windowsTaskStateCommand {
+			stateQueries++
+			if stateQueries == 1 {
+				return []byte("missing"), nil
+			}
+			if stateQueries == 2 {
+				return []byte("Running"), nil
+			}
+			return []byte("Ready"), nil
+		}
+		return nil, nil
+	}}
+	manager, err := NewManager(ManagerOptions{GOOS: "windows", HomeDir: root, UserConfigDir: filepath.Join(root, "config"), Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Install(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	runner.calls = nil
+	if err := manager.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.calls[len(runner.calls)-1]; got.executable != "schtasks.exe" || !reflect.DeepEqual(got.args, []string{"/Run", "/TN", WindowsTask}) {
+		t.Fatalf("Windows start did not target GAM task: %+v", runner.calls)
+	}
+	runner.calls = nil
+	if err := manager.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range runner.calls {
+		if call.executable == "schtasks.exe" && len(call.args) > 0 && call.args[0] == "/End" {
+			t.Fatalf("Windows stop forcibly ended the task instead of requesting shutdown: %+v", runner.calls)
+		}
+	}
+	if len(runner.calls) < 4 || runner.calls[2].args[len(runner.calls[2].args)-1] != windowsDisableTaskCommand || !shutdownRequested.Load() {
+		t.Fatalf("Windows stop did not disable only the saved task and request graceful shutdown: %+v", runner.calls)
+	}
+	if _, err := manager.Config(); err != nil {
+		t.Fatalf("Windows control removed saved config: %v", err)
+	}
+	if err := runtimeState.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManagerWindowsRefusesUnverifiedLegacyChildTaskReplacement(t *testing.T) {
+	root := t.TempDir()
+	manager, err := NewManager(ManagerOptions{GOOS: "windows", HomeDir: root, UserConfigDir: filepath.Join(root, "config"), Runner: &fakeRunner{result: func(call commandCall) ([]byte, error) {
+		switch call.args[len(call.args)-1] {
+		case windowsTaskStateCommand:
+			return []byte("Running"), nil
+		case windowsTaskActionCommand:
+			return []byte(`{"Execute":"powershell.exe","Arguments":"legacy wrapper"}`), nil
+		default:
+			return nil, nil
+		}
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := testConfig(root)
+	if err := manager.saveConfig(previous); err != nil {
+		t.Fatal(err)
+	}
+	wanted := previous
+	wanted.LocalOnly = true
+	err = manager.Install(context.Background(), wanted)
+	if err == nil || !strings.Contains(err.Error(), "legacy Windows wrapper") {
+		t.Fatalf("replacement claimed an unsafe wrapper was controlled: %v", err)
+	}
+	saved, err := manager.Config()
+	if err != nil || saved.LocalOnly {
+		t.Fatalf("failed replacement overwrote previous config: %+v %v", saved, err)
 	}
 }
 

@@ -31,6 +31,7 @@ type Config struct {
 	CredentialsFile string
 	Workspace       string
 	StateDir        string
+	LocalOnly       bool `json:"localOnly,omitempty"`
 	ExtraArgs       []string
 }
 
@@ -38,9 +39,13 @@ type Config struct {
 func (c Config) LogPath() string { return filepath.Join(c.StateDir, "gam-connect.log") }
 
 func (c Config) validate() error {
-	for _, value := range []string{c.Executable, c.CredentialsFile, c.Workspace, c.StateDir} {
+	paths := []string{c.Executable, c.Workspace, c.StateDir}
+	if !c.LocalOnly || c.CredentialsFile != "" {
+		paths = append(paths, c.CredentialsFile)
+	}
+	for _, value := range paths {
 		if value == "" || invalidArgument(value) {
-			return errors.New("daemon executable, credentials file, workspace and state directory are required valid paths")
+			return errors.New("daemon executable, workspace and state directory are required valid paths")
 		}
 	}
 	for _, value := range c.ExtraArgs {
@@ -56,7 +61,12 @@ func invalidArgument(value string) bool {
 }
 
 func (c Config) connectArgs() []string {
-	args := []string{"connect", "--credentials-file", c.CredentialsFile, "--workspace", c.Workspace, "--state-dir", c.StateDir}
+	args := []string{"connect", "--workspace", c.Workspace, "--state-dir", c.StateDir}
+	if c.LocalOnly {
+		args = append(args, "--local-only")
+	} else {
+		args = append(args, "--credentials-file", c.CredentialsFile)
+	}
 	return append(args, c.ExtraArgs...)
 }
 
@@ -98,7 +108,7 @@ func RenderLaunchdPlist(c Config) ([]byte, error) {
 	for _, arg := range append([]string{c.Executable}, c.connectArgs()...) {
 		writePlistString(&out, "", arg)
 	}
-	out.WriteString("</array>\n<key>RunAtLoad</key>\n<true/>\n<key>KeepAlive</key>\n<true/>\n")
+	out.WriteString("</array>\n<key>RunAtLoad</key>\n<true/>\n<key>KeepAlive</key>\n<true/>\n<key>AbandonProcessGroup</key>\n<true/>\n")
 	writePlistString(&out, "StandardOutPath", c.LogPath())
 	writePlistString(&out, "StandardErrorPath", c.LogPath())
 	out.WriteString("</dict>\n</plist>\n")
@@ -114,20 +124,6 @@ func writePlistString(out *strings.Builder, key, value string) {
 	out.WriteString("<string>")
 	out.WriteString(html.EscapeString(value))
 	out.WriteString("</string>\n")
-}
-
-// RenderWindowsWrapper returns a PowerShell launcher that passes arguments
-// directly to gam.exe without shell command-line interpolation.
-func RenderWindowsWrapper(c Config) ([]byte, error) {
-	if err := c.validate(); err != nil {
-		return nil, err
-	}
-	args := c.connectArgs()
-	for i, arg := range args {
-		args[i] = quoteWindowsArgument(arg)
-	}
-	script := fmt.Sprintf("$ErrorActionPreference = 'Stop'\n$start = New-Object System.Diagnostics.ProcessStartInfo\n$start.FileName = %s\n$start.Arguments = %s\n$start.WorkingDirectory = %s\n$start.UseShellExecute = $false\n$start.CreateNoWindow = $true\n$process = [System.Diagnostics.Process]::Start($start)\ntry {\n    $process.WaitForExit()\n    exit $process.ExitCode\n} finally {\n    $process.Dispose()\n}\n", powershellQuote(c.Executable), powershellQuote(strings.Join(args, " ")), powershellQuote(c.Workspace))
-	return []byte(script), nil
 }
 
 func powershellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
@@ -244,6 +240,11 @@ type Status struct {
 func (m *Manager) Install(ctx context.Context, c Config) error {
 	if err := c.validate(); err != nil {
 		return err
+	}
+	if m.options.GOOS == "windows" {
+		if err := m.prepareWindowsReplacement(ctx); err != nil {
+			return err
+		}
 	}
 	if err := platform.MkdirAllPrivate(c.StateDir); err != nil {
 		return err
@@ -371,12 +372,19 @@ func (m *Manager) uninstallWindows(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if status.Running {
-		if _, err := m.options.Runner.Run(ctx, "schtasks.exe", "/End", "/TN", WindowsTask); err != nil {
-			return fmt.Errorf("stop GAM connect task: %w", err)
-		}
-	}
 	if status.Installed {
+		config, loadErr := m.loadConfig()
+		if loadErr != nil {
+			return loadErr
+		}
+		if err := m.requireDirectWindowsTask(ctx, config); err != nil {
+			return err
+		}
+		if status.Running {
+			if err := m.stopWindows(ctx, config); err != nil {
+				return err
+			}
+		}
 		if _, err := m.options.Runner.Run(ctx, "schtasks.exe", "/Delete", "/TN", WindowsTask, "/F"); err != nil {
 			return fmt.Errorf("remove GAM connect task: %w", err)
 		}
@@ -501,7 +509,7 @@ func (m *Manager) windowsStatus(ctx context.Context) (Status, error) {
 	return status, nil
 }
 
-const windowsTaskStateCommand = "$task = Get-ScheduledTask -TaskName 'GaogeAgentMachineConnect' -ErrorAction SilentlyContinue; if ($null -eq $task) { 'missing' } else { [string]$task.State }"
+const windowsTaskStateCommand = "$ErrorActionPreference = 'Stop'; $task = Get-ScheduledTask -TaskName 'GaogeAgentMachineConnect' -ErrorAction SilentlyContinue; if ($null -eq $task) { 'missing' } else { $scheduler = New-Object -ComObject Schedule.Service; $scheduler.Connect(); if ($scheduler.GetFolder('\\').GetTask('GaogeAgentMachineConnect').GetInstances(0).Count -gt 0) { 'Running' } else { [string]$task.State } }"
 
 func (m *Manager) linuxUnitPath() string {
 	return filepath.Join(m.options.ConfigHome, "systemd", "user", LinuxUnitName)
