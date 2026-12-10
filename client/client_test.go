@@ -2,11 +2,14 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 type responseBody struct {
@@ -33,6 +36,7 @@ func TestClientReturnsResponseCloseErrors(t *testing.T) {
 		call        func(*Client) error
 	}{
 		{name: "JSON", data: "[]", call: func(c *Client) error { _, err := c.ListMachines(context.Background()); return err }},
+		{name: "management status", data: `{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`, call: func(c *Client) error { _, err := c.ManagementStatus(context.Background()); return err }},
 		{name: "empty response", call: func(c *Client) error { return c.StopMachine(context.Background(), "local") }},
 		{name: "upload", data: `{"bytes":4}`, call: func(c *Client) error {
 			_, err := c.Upload(context.Background(), "local", "file", strings.NewReader("data"))
@@ -69,5 +73,60 @@ func TestClientPreservesHTTPErrorWhenBodyCloseFails(t *testing.T) {
 	var apiErr *APIError
 	if !body.closed || !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Detail.Code != "denied" || apiErr.Detail.Message != "outside policy" {
 		t.Fatalf("HTTP error changed during cleanup: closed=%v err=%v", body.closed, err)
+	}
+}
+
+func TestManagementStatusUsesAuthenticatedFormalEndpoint(t *testing.T) {
+	status := v1.ConnectStatus{
+		Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true,
+		LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"},
+		TunnelState: v1.TunnelConnected,
+	}
+	body, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{base: "http://127.0.0.1", token: "secret", http: &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/management/status" {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
+			t.Fatalf("authorization = %q", got)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+	})}}
+
+	got, err := c.ManagementStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != status {
+		t.Fatalf("status = %+v, want %+v", got, status)
+	}
+}
+
+func TestManagementStatusReturnsAPIError(t *testing.T) {
+	c := &Client{base: "http://127.0.0.1", token: "secret", http: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{"code":"not_found","message":"status unavailable"}`))}, nil
+	})}}
+	_, err := c.ManagementStatus(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Detail.Code != "not_found" {
+		t.Fatalf("error = %v, want APIError 404", err)
+	}
+}
+
+func TestManagementStatusRejectsInvalidFormalResponse(t *testing.T) {
+	for _, body := range []string{
+		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":true,"address":"127.0.0.1:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z"}`,
+		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false,"address":null},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`,
+		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","extra":true}`,
+	} {
+		c := &Client{base: "http://127.0.0.1", token: "secret", http: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}}
+		if _, err := c.ManagementStatus(context.Background()); err == nil {
+			t.Fatalf("invalid management response was accepted: %s", body)
+		}
 	}
 }

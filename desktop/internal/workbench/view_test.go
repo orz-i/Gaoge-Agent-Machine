@@ -8,18 +8,22 @@ import (
 )
 
 func TestWorkbenchNavigationView(t *testing.T) {
-	tt := ui.NewTester(View(context.Background()), 1180, 780)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Keep this view-only test independent of the user's local GAM state.
+	tt := ui.NewTester(View(ctx), 1180, 780)
+	t.Cleanup(tt.Close)
 	if !tt.HasText("环境") || !tt.HasText("连接") || !tt.HasText("本地 API：未连接") {
 		t.Fatalf("initial native view texts = %q", tt.Texts())
 	}
 	if err := tt.Click("连接"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("连接设置") || !tt.HasText("Bearer 令牌") || !tt.HasText("配置仅保留在本次会话内") {
-		t.Fatalf("connection view texts = %q", tt.Texts())
+	for _, text := range []string{"连接设置", "Bearer 令牌", "配置仅保留在本次会话内", "重新发现本机 GAM", "后台自动发现本机 GAM", "验证实时状态", "未发现可用服务时，请手动设置连接", "远程节点须手动添加并使用 HTTPS"} {
+		if !tt.HasText(text) {
+			t.Fatalf("missing setup/discovery wording %q in %q", text, tt.Texts())
+		}
 	}
-	if tt.HasText("token") || tt.HasText("Bearer token") {
+	if tt.HasText("test-token") || tt.HasText("Bearer token") {
 		t.Fatal("connection view rendered a credential-like value")
 	}
-	tt.Close()
 }

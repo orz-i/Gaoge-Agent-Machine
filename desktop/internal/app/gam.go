@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"time"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
-	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/management"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 )
 
 // API never starts GAM, handles tunnel credentials or implements host behavior.
@@ -20,7 +22,6 @@ type API interface {
 type gamAPI struct {
 	profile Profile
 	client  *client.Client
-	status  *http.Client
 }
 
 func NewGAM(profile Profile) (API, error) {
@@ -30,26 +31,11 @@ func NewGAM(profile Profile) (API, error) {
 	if err != nil {
 		return nil, errors.New("无法创建 GAM 客户端，请检查连接设置")
 	}
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		c.Close()
-		return nil, errors.New("无法创建 GAM HTTP 传输")
-	}
-	tr := transport.Clone()
-	tr.Proxy = nil
-	tr.ResponseHeaderTimeout = 5 * time.Second
-	return &gamAPI{profile: profile, client: c, status: &http.Client{
-		Transport: tr,
-		Timeout:   8 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}, nil
+	return &gamAPI{profile: profile, client: c}, nil
 }
 
 func (g *gamAPI) Close() {
 	g.client.Close()
-	g.status.CloseIdleConnections()
 }
 
 func (g *gamAPI) OpenTerminal(ctx context.Context, id string, cols, rows int) (*TerminalConn, error) {
@@ -88,59 +74,72 @@ func (g *gamAPI) readStatus(ctx context.Context) Status {
 		result.LastError, result.LastErrorAt = message, time.Now()
 		return result
 	}
-	// There is no management/status method in the shared client in this
-	// checkout. Keep this temporary authenticated transport isolated here;
-	// replace it with that method when the backend/client contract lands.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.profile.info.Endpoint+management.StatusPath, nil)
+	report, err := g.client.ManagementStatus(ctx)
 	if err != nil {
-		return fail("状态接口不可用")
+		return fail(safeStatusError(err))
 	}
-	req.Header.Set("Authorization", "Bearer "+g.profile.token)
-	req.Header.Set("Accept", "application/json")
-	resp, err := g.status.Do(req)
-	if err != nil {
-		return fail("状态接口不可用；请求失败或超时")
+	if err := validateManagementStatus(report); err != nil {
+		return fail("状态接口不可用；响应格式无效")
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fail("状态接口不可用；身份验证失败")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fail("状态接口不可用")
-	}
-	report, err := management.Decode(resp.Body)
-	if err != nil {
-		return fail("状态接口不可用；响应格式尚不支持")
-	}
-	result.Service = serviceState(report.Process)
-	result.LocalAPI = connectionState(report.LocalAPI)
-	result.Tunnel = connectionState(report.Tunnel)
-	if report.HasError {
-		result.LastError = "管理服务报告错误（详细信息请在服务端查看）"
-		result.LastErrorAt = report.LastErrorAt
-		if result.LastErrorAt.IsZero() {
-			result.LastErrorAt = time.Now()
-		}
-	}
+	result.Service = processState(report.ProcessRunning)
+	result.LocalAPI = localAPIState(report.LocalAPI.Listening)
+	result.Tunnel = connectionState(string(report.TunnelState))
 	return result
 }
 
-func serviceState(state string) State {
-	switch State(state) {
-	case Running, Stopped, Starting, Failed:
-		return State(state)
-	default:
-		return Unknown
+func processState(running bool) State {
+	if running {
+		return Running
 	}
+	return Stopped
+}
+
+func localAPIState(listening bool) State {
+	if listening {
+		return Connected
+	}
+	return Disconnected
 }
 
 func connectionState(state string) State {
 	switch State(state) {
-	case Connected, Disconnected, Connecting, Disabled, Failed:
+	case Stopped, Connected, Disconnected, Connecting, Disabled, Failed:
 		return State(state)
 	default:
 		return Unknown
 	}
+}
+
+func validateManagementStatus(status v1.ConnectStatus) error {
+	if status.Version != 1 || status.InstanceID == "" || status.PID <= 0 || status.StartedAt.IsZero() || status.UpdatedAt.IsZero() {
+		return errors.New("invalid management status")
+	}
+	switch status.TunnelState {
+	case v1.TunnelConnecting, v1.TunnelConnected, v1.TunnelDisconnected, v1.TunnelStopped:
+	default:
+		return errors.New("invalid management tunnel state")
+	}
+	if status.LocalAPI.Listening || status.LocalAPI.Address != "" {
+		if err := connectstate.ValidateLocalAddress(status.LocalAPI.Address); err != nil {
+			return err
+		}
+		address, err := netip.ParseAddrPort(status.LocalAPI.Address)
+		if err != nil || address.Port() == 0 {
+			return errors.New("invalid management listener port")
+		}
+	}
+	return nil
+}
+
+func safeStatusError(err error) string {
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden {
+			return "状态接口不可用；身份验证失败"
+		}
+		return "状态接口不可用"
+	}
+	return "状态接口不可用；请求失败或超时"
 }
 
 // Do not render raw client/URL/server errors: they may contain credentials.

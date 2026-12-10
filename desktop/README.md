@@ -32,12 +32,47 @@ go build -trimpath -o bin/gam-workbench.exe ./cmd/gam-workbench
 
 插件原生库测试可通过 MyGo 测试验证其发布 manifest 的下载和 SHA-256；测试库缺失或
 不匹配时会报错，不能忽略错误：
-
 ```powershell
 cd desktop
 go test github.com/egoist/mygo/plugins/terminal -run 'TestKeys|TestPaint' -count=1
 ```
 
+## 本机发现与管理状态
+
+原生 MyGo UI 提供：
+
+- 顶部工具栏：设置连接、刷新、断开；
+- 左侧导航：环境、工作区、任务、连接；
+- 主区域：机器表格、机器详情 / 连接状态 / 终端标签页；
+- 底部：服务/进程、本地 API、隧道、刷新时间；
+- 连接表单：地址、名称和 Bearer 令牌仅存在本次进程会话，令牌始终使用
+  MyGo 的密码输入控件，不写入 UI 文本、日志或配置文件。
+
+启动时控制器会在后台检查默认用户状态目录
+`os.UserConfigDir()/gam`。本机发现只读取最终约定的私有
+`<state-dir>/management.json` 和 `<state-dir>/local-management-token`，通过私有文件校验、回环地址
+校验和实时认证状态核对 `InstanceID`、`PID`、`StartedAt`；发现失败时仍显示
+普通设置表单。令牌只存在于本次会话的内存 profile，不会显示、写入
+`ProfileInfo`/snapshot 或持久化到工作台；不会读取 `tunnel-credentials.json`。
+
+## API 边界
+
+`internal/app` 只持有连接 profile、轮询控制器和无凭据的 UI snapshot。
+GAM adapter 调用现有的 `client.New`、`ListMachines` 和 `ManagementStatus`，不
+读取 tunnel credentials、不启动 `gam`、不复制 host business logic。管理状态
+使用正式的 authenticated endpoint：
+
+```text
+GET /v1/management/status
+Authorization: Bearer <profile token>
+```
+
+响应是 `api/v1.ConnectStatus`；`process_running` 映射为服务运行中/已停止，
+`local_api.listening` 和 `tunnel_state` 分别独立显示。机器列表 HTTP 成功
+不会推断隧道或本地 API 已连接；状态接口缺失、失败或无效响应会显示安全的
+不可用信息，不渲染服务端原始错误。轮询、启动发现和请求取消在 `Controller`
+中运行，不在 UI callback 里执行网络 I/O。连接设置中的“重新发现本机 GAM”
+会触发同一后台发现流程。
 ## Windows 便携发布包
 
 从仓库根目录执行（只构建本地文件；不发布、不安装 GUI、不安装 service、不生成
@@ -89,8 +124,6 @@ go run ./cmd/portable -arch amd64
   MyGo tester 验证输出、键盘、resize 和退出，不启动 GUI 或 shell；缺库/ABI 错误会
   使测试失败。WebSocket 和 controller 生命周期也有自动化测试。IME、DPI、多显示器、
   真实 GUI、生产签名/分发尚未人工验证。
-- `/v1/management/status` 仍是暂定 wire reader；状态 schema 将由后续集成提交对齐，
-  本次未改动它。
 
 工作台无全局注册、服务安装、browser shell 或本地 terminal process。所有生成的
 `bin/`、`build/`、`dist/` 和 MyGo Windows staging 文件由 `.gitignore` 排除。

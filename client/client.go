@@ -135,6 +135,56 @@ func (c *Client) ListMachines(ctx context.Context) ([]v1.Machine, error) {
 	return r, err
 }
 
+// ManagementStatus returns the authenticated local connect runtime status.
+func (c *Client) ManagementStatus(ctx context.Context) (status v1.ConnectStatus, err error) {
+	resp, err := c.request(ctx, "GET", "/management/status", "", nil)
+	if err != nil {
+		return v1.ConnectStatus{}, err
+	}
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
+	const maxStatusBytes = 16 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStatusBytes+1))
+	if err != nil || len(body) > maxStatusBytes {
+		return v1.ConnectStatus{}, errors.New("invalid management status")
+	}
+	var wire struct {
+		Version        *int    `json:"version"`
+		InstanceID     *string `json:"instance_id"`
+		PID            *int    `json:"pid"`
+		ProcessRunning *bool   `json:"process_running"`
+		LocalAPI       *struct {
+			Listening *bool           `json:"listening"`
+			Address   json.RawMessage `json:"address"`
+		} `json:"local_api"`
+		TunnelState *v1.TunnelState `json:"tunnel_state"`
+		StartedAt   *time.Time      `json:"started_at"`
+		UpdatedAt   *time.Time      `json:"updated_at"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return v1.ConnectStatus{}, errors.New("invalid management status")
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return v1.ConnectStatus{}, errors.New("invalid management status")
+	}
+	if wire.Version == nil || wire.InstanceID == nil || wire.PID == nil || wire.ProcessRunning == nil || wire.LocalAPI == nil || wire.LocalAPI.Listening == nil || wire.TunnelState == nil || wire.StartedAt == nil || wire.UpdatedAt == nil {
+		return v1.ConnectStatus{}, errors.New("invalid management status")
+	}
+	var address string
+	if len(wire.LocalAPI.Address) != 0 {
+		if bytes.Equal(bytes.TrimSpace(wire.LocalAPI.Address), []byte("null")) || json.Unmarshal(wire.LocalAPI.Address, &address) != nil {
+			return v1.ConnectStatus{}, errors.New("invalid management status")
+		}
+	}
+	return v1.ConnectStatus{
+		Version: *wire.Version, InstanceID: *wire.InstanceID, PID: *wire.PID,
+		ProcessRunning: *wire.ProcessRunning,
+		LocalAPI:       v1.LocalAPIStatus{Listening: *wire.LocalAPI.Listening, Address: address},
+		TunnelState:    *wire.TunnelState, StartedAt: *wire.StartedAt, UpdatedAt: *wire.UpdatedAt,
+	}, nil
+}
+
 func (c *Client) CreateMachine(ctx context.Context, req v1.CreateMachine) (v1.Machine, error) {
 	var r v1.Machine
 	err := c.json(ctx, "POST", "/machines", req, &r)

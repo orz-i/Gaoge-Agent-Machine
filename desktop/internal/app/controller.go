@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -15,10 +17,12 @@ type Controller struct {
 	mu                 sync.Mutex
 	ctx                context.Context
 	factory            func(Profile) (API, error)
+	discover           func(context.Context) (Profile, error)
 	publish            func(Snapshot)
 	interval           time.Duration
 	state              Snapshot
 	session            *session
+	profileRevision    uint64
 	closed             bool
 	terminalGeneration uint64
 	terminalCancel     context.CancelFunc
@@ -33,10 +37,24 @@ type session struct {
 }
 
 func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
-	return &Controller{ctx: ctx, publish: publish, factory: NewGAM, interval: 5 * time.Second, state: InitialSnapshot()}
+	return &Controller{
+		ctx: ctx, publish: publish, factory: NewGAM, interval: 5 * time.Second,
+		discover: func(ctx context.Context) (Profile, error) {
+			configDir, err := os.UserConfigDir()
+			if err != nil {
+				return Profile{}, err
+			}
+			return discoverLocalProfile(ctx, filepath.Join(configDir, "gam"), defaultLocalProfileName)
+		},
+		state: InitialSnapshot(),
+	}
 }
 
 func (c *Controller) Connect(profile Profile) error {
+	return c.connect(profile, false, nil)
+}
+
+func (c *Controller) connect(profile Profile, onlyIfUnconfigured bool, expectedRevision *uint64) error {
 	api, err := c.factory(profile)
 	if err != nil {
 		return err
@@ -47,6 +65,16 @@ func (c *Controller) Connect(profile Profile) error {
 		api.Close()
 		return errors.New("工作台已关闭")
 	}
+	if onlyIfUnconfigured && c.state.Configured {
+		c.mu.Unlock()
+		api.Close()
+		return nil
+	}
+	if expectedRevision != nil && c.profileRevision != *expectedRevision {
+		c.mu.Unlock()
+		api.Close()
+		return nil
+	}
 	if c.session != nil {
 		c.session.cancel()
 	}
@@ -54,6 +82,7 @@ func (c *Controller) Connect(profile Profile) error {
 	ctx, cancel := context.WithCancel(c.ctx)
 	sess := &session{ctx: ctx, api: api, cancel: cancel, refresh: make(chan struct{}, 1), done: make(chan struct{})}
 	c.session = sess
+	c.profileRevision++
 	revision := c.state.Revision + 1
 	c.state = InitialSnapshot()
 	c.state.Revision = revision
@@ -63,6 +92,38 @@ func (c *Controller) Connect(profile Profile) error {
 	c.publish(snapshot)
 	go c.run(ctx, sess, api)
 	return nil
+}
+
+// DiscoverLocal starts a non-blocking check of the default per-user GAM state
+// directory. Failure is intentionally silent so the normal setup view remains.
+func (c *Controller) DiscoverLocal() {
+	c.discoverLocal(true)
+}
+
+// RediscoverLocal explicitly replaces the current session after a fresh local
+// state check. It is used only by the user-triggered rediscovery action.
+func (c *Controller) RediscoverLocal() {
+	c.discoverLocal(false)
+}
+
+func (c *Controller) discoverLocal(onlyIfUnconfigured bool) {
+	c.mu.Lock()
+	if c.closed || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	ctx := c.ctx
+	revision := c.profileRevision
+	c.mu.Unlock()
+	go func() {
+		discoveryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		profile, err := c.discover(discoveryCtx)
+		if err != nil || discoveryCtx.Err() != nil {
+			return
+		}
+		_ = c.connect(profile, onlyIfUnconfigured, &revision)
+	}()
 }
 
 func (c *Controller) Refresh() {
@@ -87,6 +148,7 @@ func (c *Controller) Disconnect() {
 		c.session = nil
 	}
 	c.closeTerminalLocked()
+	c.profileRevision++
 	revision := c.state.Revision + 1
 	c.state = InitialSnapshot()
 	c.state.Revision = revision

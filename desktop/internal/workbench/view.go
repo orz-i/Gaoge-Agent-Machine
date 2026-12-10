@@ -15,6 +15,7 @@ import (
 // Actions keeps the view testable without a network or a running GAM service.
 type Actions interface {
 	Connect(app.Profile) error
+	RediscoverLocal()
 	Refresh()
 	Disconnect()
 	SelectMachine(string)
@@ -38,6 +39,7 @@ func View(parent context.Context) func() {
 				}
 			})
 		})
+		controller.DiscoverLocal()
 		ui.OnCleanup(func() {
 			alive = false
 			cancel()
@@ -150,7 +152,12 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 					page.Set("machines")
 				})
 				ui.Button("清除输入").OnClick(func() { token.Set(""); formError.Set("") })
+				ui.Button("重新发现本机 GAM").OnClick(func() {
+					actions.RediscoverLocal()
+					formError.Set("")
+				})
 			})
+			ui.Text("启动时在后台自动发现本机 GAM，并验证实时状态；未发现可用服务时，请手动设置连接。远程节点须手动添加并使用 HTTPS。").Style(muted)
 			ui.Text(func() string {
 				if !state.Get().Configured {
 					return "尚未配置连接"

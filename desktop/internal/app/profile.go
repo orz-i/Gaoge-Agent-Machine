@@ -21,7 +21,8 @@ const (
 )
 
 // Profile is session-only. Its secret cannot be serialized or formatted by
-// callers. No tunnel configuration, environment or credential files are read.
+// callers. Discovery reads only private local management state; tunnel
+// configuration and tunnel credentials are never read.
 type Profile struct {
 	info  ProfileInfo
 	token string
