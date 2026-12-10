@@ -150,6 +150,10 @@ func TestWorkflowLifecycleAndWorkspacesUseExactTargets(t *testing.T) {
 		if err := c.ManageMachine(MachineCommand{Target: before.Target(), Kind: kind, Create: v1.CreateMachine{Image: "allowed:image", Workspace: "w-1"}}); err != nil {
 			t.Fatal(err)
 		}
+		started := controllerSnapshot(t, c)
+		if !started.MachineAction.Busy {
+			t.Fatalf("%s did not publish busy state", kind)
+		}
 		want := kind + ":m-1"
 		if kind == "create" {
 			want = kind
@@ -158,7 +162,7 @@ func TestWorkflowLifecycleAndWorkspacesUseExactTargets(t *testing.T) {
 			t.Fatalf("call = %q, want %q", got, want)
 		}
 		waitSnapshot(t, states, func(s Snapshot) bool {
-			return s.Revision > before.Revision && !s.MachineAction.Busy && s.MachineAction.Message != ""
+			return s.Revision > started.Revision && !s.MachineAction.Busy && s.MachineAction.Message != ""
 		})
 	}
 	for _, kind := range []string{"list", "create", "remove"} {
@@ -389,17 +393,26 @@ func TestWorkflowTaskUnknownCancelQueryAndNoReplay(t *testing.T) {
 	if err := c.ManageTask(target.Profile, key, "cancel"); err != nil {
 		t.Fatal(err)
 	}
+	cancelling := controllerSnapshot(t, c)
+	if !cancelling.Tasks[0].Busy || !cancelling.Tasks[0].CancelPending {
+		t.Fatal("cancel did not publish busy state")
+	}
 	await(t, cancelStarted)
 	if task := controllerSnapshot(t, c).Tasks[0]; !task.CancelPending || !task.Busy {
 		t.Fatal("missing cancelling state")
 	}
 	close(release)
-	waitSnapshot(t, states, func(s Snapshot) bool { return len(s.Tasks) == 1 && !s.Tasks[0].Busy && s.Tasks[0].CancelPending })
+	waitSnapshot(t, states, func(s Snapshot) bool {
+		return s.Revision > cancelling.Revision && len(s.Tasks) == 1 && !s.Tasks[0].Busy && !s.Tasks[0].CancelPending && s.Tasks[0].Unconfirmed
+	})
 	queryState.Store(v1.OperationFailed)
 	if err := c.ManageTask(target.Profile, key, "query"); err != nil {
 		t.Fatal(err)
 	}
-	s = waitSnapshot(t, states, func(s Snapshot) bool { return len(s.Tasks) == 1 && s.Tasks[0].Receipt.Terminal() })
+	querying := controllerSnapshot(t, c)
+	s = waitSnapshot(t, states, func(s Snapshot) bool {
+		return s.Revision > querying.Revision && len(s.Tasks) == 1 && !s.Tasks[0].Busy && s.Tasks[0].Receipt.Terminal()
+	})
 	if got := s.Tasks[0]; got.Unconfirmed || got.CancelPending || got.Receipt.ExitCode == nil || *got.Receipt.ExitCode != 23 {
 		t.Fatalf("receipt=%+v", got)
 	}

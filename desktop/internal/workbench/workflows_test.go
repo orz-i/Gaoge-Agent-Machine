@@ -93,7 +93,7 @@ func TestWorkflowViewsNavigateWorkspaceConfirmAndLifecycleForms(t *testing.T) {
 	viewClick(t, tt, "创建工作区")
 	viewClick(t, tt, "workspace-exact")
 	viewClick(t, tt, "删除工作区…")
-	if !tt.HasText("目标工作区 ID：workspace-exact") || !tt.HasText("工作区卷及全部数据") || !tt.HasText("拒绝仍被容器使用") || len(a.workspaces) != 2 {
+	if !tt.HasText("目标工作区 ID：workspace-exact") || !tt.HasText("工作区卷及全部数据") || !tt.HasText("容器挂载的工作区数据") || len(a.workspaces) != 2 {
 		t.Fatal("workspace removal lacked exact confirmation")
 	}
 	tt.Key(0, ui.KeyEnter) // destructive action is not the default
@@ -224,6 +224,19 @@ func TestWorkflowTaskViewFormsUnknownCancellationAndExit(t *testing.T) {
 	if a.taskCalls[2] != "cancel:machine-exact/known-id" {
 		t.Fatal(a.taskCalls)
 	}
+	viewClick(t, tt, "取消任务…")
+	next = state.Peek()
+	next.Tasks = append(next.Tasks, app.Task{ID: "other-task", MachineID: "machine-exact"})
+	next.SelectedTask = next.Tasks[1].Key()
+	state.Set(next)
+	tt.Frame()
+	if tt.HasText("确认执行") || len(a.taskCalls) != 3 {
+		t.Fatal("task confirmation survived a task selection change")
+	}
+	next = state.Peek()
+	next.SelectedTask = next.Tasks[0].Key()
+	state.Set(next)
+	tt.Frame()
 	next = state.Peek()
 	next.Tasks[0].CancelPending = true
 	state.Set(next)

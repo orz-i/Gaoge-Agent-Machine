@@ -243,7 +243,10 @@ func (c *Controller) ManageTask(profile uint64, key, kind string) error {
 		snapshot := c.changedLocked()
 		c.mu.Unlock()
 		c.publish(snapshot)
-		go c.followTask(ctx, sess, api, key, mid, id, generation, stdout, stderr)
+		go func() {
+			defer cancel()
+			c.followTask(ctx, sess, api, key, mid, id, generation, stdout, stderr)
+		}()
 		return nil
 	}
 	t.Busy, t.Error, t.Details = true, "", ""
@@ -271,7 +274,12 @@ func (c *Controller) ManageTask(profile uint64, key, kind string) error {
 			t.Message = "任务状态已更新"
 			if requestErr != nil || !accepted {
 				taskFailure(t, requestErr)
+			} else if kind == "cancel" && !t.Receipt.Terminal() {
+				t.Message = "已请求取消；尚未观察到结束，请重试查询确认"
 			}
+			// The request has returned, but a cancel response/error is not proof
+			// of termination. Show the observed receipt as unknown/running.
+			t.CancelPending = false
 		})
 	}()
 	return nil

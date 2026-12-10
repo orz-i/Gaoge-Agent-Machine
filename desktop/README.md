@@ -8,7 +8,8 @@ profile 和令牌仅保存在当前进程内存；切换 profile/机器、断开
 ## 日常管理流程
 
 1. 设置当前连接，刷新真实机器和工作区列表。工作区支持异步创建、删除；删除确认明确列出
-   ID：API 拒绝仍被容器使用的卷，成功后删除当前管理 scope 的工作区卷及其中全部数据。
+   ID：成功后删除工作区卷及其中全部数据，可能包含容器挂载的工作区数据；占用检查由
+   后端决定，可能拒绝删除。先核对绑定并备份，不依赖占用检查保护数据。
    `local` 不支持删除。创建/删除后刷新列表核对；不确定的写入不自动重试。
 2. 环境页支持容器创建、启动、停止、移除。创建输入服务端允许的已加载镜像、已有工作区
    ID 和资源 JSON（`nano_cpus`、`memory`、`pids_limit`、`network_mode`、`tmpfs_size`、
@@ -163,6 +164,10 @@ go run ./cmd/portable -arch amd64
   Tester 验证原生表单、确认 / 撤回、过期选择、文字字面显示和实际退出码。新流程测试不
   连接外部 GAM，不启动 Docker 或本机 shell。真实 Docker / guest、系统文件选择器、
   大文件中断与 GUI 手工回归仍未验证；不将自动化 fake 测试作为这些能力的验收。
+- 本阶段已执行：desktop `go test ./...`、`go vet ./...`、app / workbench race 测试、
+  `go build`，root `go test ./...`，以及 Windows amd64 便携脚本（含归档 / DLL SHA 校验）。
+  实际 client adapter 还经内存 HTTP 服务验证认证、文件传输及 SSE 路由 / 偏移；没有对真实
+  管理服务、Docker / WSLC 机器或系统选择器做人工验收。
 
 工作台无全局注册、服务安装、browser shell 或本地 terminal process。所有生成的
 `bin/`、`build/`、`dist/` 和 MyGo Windows staging 文件由 `.gitignore` 排除。

@@ -26,6 +26,10 @@ func newWorkflowUI(state *ui.Signal[app.Snapshot], actions app.WorkflowActions) 
 		w.pending = nil
 		w.error.Set("")
 	})
+	ui.Watch(func() string { return state.Get().SelectedTask }, func(_, _ string) {
+		w.open.Set(false)
+		w.pending = nil
+	})
 	return w
 }
 
@@ -154,7 +158,7 @@ func workspacesView(w *workflowUI) {
 				return !w.state.Get().Configured || w.state.Get().Workspaces.Action.Busy || selected.Get() == "" || selected.Get() == "local"
 			}).OnClick(func() {
 				profile, id := w.state.Peek().ProfileGeneration, selected.Peek()
-				w.confirm("永久删除工作区", "目标工作区 ID："+id+"。API 会拒绝仍被容器使用的工作区；成功时删除当前管理 scope 内的工作区卷及全部数据，无法撤销。", func() error {
+				w.confirm("永久删除工作区", "目标工作区 ID："+id+"。成功时删除工作区卷及全部数据，可能包含容器挂载的工作区数据，无法撤销。占用中的工作区可能被后端拒绝；请先核对机器绑定并备份。", func() error {
 					return w.actions.ManageWorkspace(profile, "remove", id)
 				})
 			})

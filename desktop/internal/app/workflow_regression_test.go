@@ -502,8 +502,8 @@ func TestWorkflowRegressionCancelRequiresObservedOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = waitSnapshot(t, states, func(s Snapshot) bool { return !s.Tasks[0].Busy && s.Tasks[0].Receipt.State == v1.OperationRunning })
-	if s.Tasks[0].Receipt.Terminal() {
-		t.Fatal("cancel acknowledgement fabricated terminal state")
+	if s.Tasks[0].Receipt.Terminal() || s.Tasks[0].CancelPending {
+		t.Fatal("cancel acknowledgement fabricated an exit or remained pending")
 	}
 	if err := c.ManageTask(target.Profile, key, "query"); err != nil {
 		t.Fatal(err)
