@@ -65,6 +65,20 @@ go test -race ./internal/app ./internal/workbench
 go build -trimpath -o bin/gam-workbench.exe ./cmd/gam-workbench
 ```
 
+真实本机服务验收为 opt-in，默认测试会跳过。从仓库根目录执行：
+
+```powershell
+go build -mod=readonly -o desktop/bin/gam-acceptance.exe ./cmd/gam
+cd desktop
+$env:GAM_WORKBENCH_SERVER_BINARY = (Resolve-Path ./bin/gam-acceptance.exe).Path
+go test -mod=readonly ./internal/app -run '^TestLocalServiceAcceptance$' -count=1 -v
+go test -race -mod=readonly ./internal/app -run '^TestLocalServiceAcceptance$' -count=1 -v
+Remove-Item Env:GAM_WORKBENCH_SERVER_BINARY
+```
+
+该测试只在临时工作区和私有状态目录启动独立前台 CLI 进程，并在结束时回收；不安装
+OS 服务、不使用用户默认配置，也不启动真实 GUI。覆盖范围见下文和[验收记录](../docs/WORKBENCH_ACCEPTANCE.md)。
+
 插件原生库测试可通过 MyGo 测试验证其发布 manifest 的下载和 SHA-256；测试库缺失或
 不匹配时会报错，不能忽略错误：
 ```powershell
@@ -178,20 +192,29 @@ go run ./cmd/portable -arch amd64
   真实 GUI、生产签名/分发尚未人工验证。
 - 工作区 / 文件 / 任务 controller 用 fake app API 验证异步意图、相对路径、全部文件
   endpoint、提交不重放、EOF 未知结果、输出字节偏移恢复与窗口关闭不取消任务；MyGo
-  Tester 验证原生表单、确认 / 撤回、过期选择、文字字面显示和实际退出码。新流程测试不
-  连接外部 GAM，不启动 Docker 或本机 shell。真实 Docker / guest、系统文件选择器、
-  大文件中断与 GUI 手工回归仍未验证；不将自动化 fake 测试作为这些能力的验收。
-- 2026-12-10 在 Windows amd64 / Go 1.27.4 验证通过：root `go test -count=1 ./...`、
+  Tester 验证原生表单、确认 / 撤回、过期选择、文字字面显示和实际退出码。上述 fake /
+  Tester 测试不启动真实服务或 workload；另有下述真实 CLI 与控制器验收。真实 Docker /
+  guest、系统文件选择器、大文件中断与 GUI 手工回归仍未验证。
+- 2026-12-10 此前基线在 Windows amd64 / Go 1.27.4 验证通过：root `go test -count=1 ./...`、
   `go run ./tools/quality lint`（零问题）、脚本检查（9 个 shell / 14 个 PowerShell）；
   root 还以 `GOTOOLCHAIN=local` 和缓存的 Go 1.26.11 完整运行测试通过。
-- desktop `go test -count=1 ./...`、`go vet ./...`、app / workbench
+- 此前基线的 desktop `go test -count=1 ./...`、`go vet ./...`、app / workbench
   `go test -race -count=1`、共享配置的严格 golangci-lint（零问题）全部通过；六个受影响的
   机器 / 文件 / 任务测试另以 `-race -count=50` 通过。固定 beta.9 插件的
   `TestKeys|TestPaint`、Windows 构建和 amd64 便携脚本（归档 / DLL SHA / build info）通过。
   Linux amd64 / Darwin arm64 的 `GOOS go build ./...` 仅编译通过，未执行。
-- 实际 client adapter 经内存 HTTP 服务验证认证、文件传输及 SSE 路由 / 偏移；没有执行
-  实际宿主服务安装或启停，也没有对真实管理服务、Docker / WSLC 机器或系统选择器做人工验收。
-  完整命令、早期测试失败及验证边界见 [验收记录](../docs/WORKBENCH_ACCEPTANCE.md)。
+- 同日本轮真实 CLI 验收普通及 race 均通过：控制器仅提交一次并保留生成的 ID，关闭首个
+  控制器 / client 后重新发现同一前台服务、重建空任务索引的控制器；原 ID 查询仍为 running，
+  stdout / stderr 按已消费字节偏移续接，最终保留原始 `failed/23` 回执且副作用一次。
+  新控制器按该 ID 恢复回执和保留输出也通过；同时验证正式管理状态、鉴权和 Unicode 文件操作。
+  完整 app 测试、包含真实验收的 app race、app vet、desktop 严格 lint 和 root quality lint 通过。
+- 协调方另以显式 Go 1.27.4 驱动完成 desktop 全模块 `govulncheck`，结果为
+  `No vulnerabilities found`。本轮未重跑此前的跨平台编译或便携打包；界面布局尚无本轮验收结论。
+- Windows CI 已接入当前 checkout 构建 CLI 后的真实验收，路径变量仅在该测试 step 设置；
+  workflow 已通过本地检查，托管 CI 尚未运行。临时前台服务的启动和认证关闭已验收；
+  OS 服务安装 / 后台启停、开机或登录自启、账号登录流程仍未验收。上述控制器测试不代表
+  真实 GUI、IME、DPI / 多屏或系统选择器人工验收通过。
+  完整命令、历史门禁和验证边界见 [验收记录](../docs/WORKBENCH_ACCEPTANCE.md)。
 
 工作台无全局注册、服务安装、browser shell 或本地 terminal process。所有生成的
 `bin/`、`build/`、`dist/` 和 MyGo Windows staging 文件由 `.gitignore` 排除。

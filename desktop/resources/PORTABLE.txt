@@ -1,15 +1,25 @@
 GAM workbench portable Windows bundle
 
-Extract the entire ZIP into a user-writable directory and run gam-workbench.exe.
-Keep gam.exe, ghostty-vt.dll, licenses/ and BUNDLE.json beside it.
-Connect explicitly to an already running GAM management endpoint with its
-Bearer token. Select a running machine with terminal capability, choose the
-terminal tab and click Open (打开终端). Close (关闭终端) ends only that PTY.
+Extract the entire ZIP into a user-writable directory.
+Keep gam-workbench.exe, gam.exe, ghostty-vt.dll, licenses/ and BUNDLE.json together.
+
+First run (PowerShell in the extracted bundle):
+  .\gam.exe connect --local-only --workspace 'D:\trusted-workspace'
+Replace the example with an existing trusted workspace. Keep this foreground
+CLI terminal open, then open gam-workbench.exe for automatic local discovery.
+If the window was opened first, click 重新发现本机 GAM after starting the CLI.
+Remote endpoints or a custom --state-dir require manual connection settings
+with the endpoint and Bearer token.
+
+Select a running machine with terminal capability, choose the terminal tab
+and click Open (打开终端). Close (关闭终端) ends only that PTY.
 Selection/profile changes, Disconnect and closing the window also close it.
 There is no automatic reconnection or input replay.
 
-The workbench does not launch gam.exe or an independent local shell.
-gam.exe is the matching standalone CLI; use it manually as documented by GAM.
-No global GUI installation, service, NSIS installer, update or publication is
-performed. This local build is unsigned. IME, DPI and multiple displays still
-require manual Windows validation. See licenses/PROVENANCE.txt and BUNDLE.json.
+The workbench does not launch gam.exe or an independent shell. It does not
+install or control services. Background installation (--daemon or gam daemon
+install) and start/stop/restart are explicit CLI choices; nothing runs them
+automatically. No global GUI installation, NSIS installer, update or publication
+is performed. This local build is unsigned. OS service installation/logon
+autostart, GUI IME, DPI and multiple displays still require Windows validation.
+See licenses/PROVENANCE.txt and BUNDLE.json.
