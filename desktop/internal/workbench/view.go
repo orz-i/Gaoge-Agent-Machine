@@ -14,6 +14,7 @@ import (
 
 // Actions keeps the view testable without a network or a running GAM service.
 type Actions interface {
+	app.WorkflowActions
 	Connect(app.Profile) error
 	RediscoverLocal()
 	Refresh()
@@ -65,6 +66,7 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 	endpoint := ui.NewSignal("")
 	token := ui.NewSignal("")
 	formError := ui.NewSignal("")
+	workflows := newWorkflowUI(state, actions)
 	refresh := func() {
 		if state.Peek().Configured && !state.Peek().Refreshing {
 			actions.Refresh()
@@ -83,11 +85,13 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 				selected.Set("")
 			})
 		}).Label("工作台工具栏").Style(s.Width(s.Fill), s.Padding(8), s.Shrink(0))
+		ui.Text(workflows.error).Style(s.TextColor(s.Palette.Danger), s.PaddingX(16))
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Sidebar(page, func() {
 				ui.SidebarSection("工作台", nil, func() {
 					ui.SidebarItem("machines", nil, "环境")
 					ui.SidebarItem("workspaces", nil, "工作区")
+					ui.SidebarItem("files", nil, "文件")
 					ui.SidebarItem("tasks", nil, "任务")
 					ui.SidebarItem("connections", nil, "连接")
 				})
@@ -98,11 +102,13 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 					case "connections":
 						connectionForm(state, actions, name, endpoint, token, formError, page, selected)
 					case "workspaces":
-						placeholder("工作区", "请在环境表中查看机器绑定的工作区。工作区管理尚未接入。")
+						workspacesView(workflows)
+					case "files":
+						filesView(workflows)
 					case "tasks":
-						placeholder("任务", "任务管理尚未接入。此验证版只读取机器与连接状态。")
+						tasksView(workflows)
 					default:
-						machinesView(state, selected, tab, actions, terminal)
+						machinesView(state, selected, tab, actions, terminal, workflows)
 					}
 				})
 			})
@@ -120,6 +126,7 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 			}).Style(muted)
 		})
 	})
+	workflows.dialog()
 }
 
 func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpoint, token, formError, page, selected *ui.Signal[string]) {
@@ -128,12 +135,12 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 			ui.Text("连接设置").Style(heading)
 			ui.Text("输入已启动 GAM 管理服务的地址与令牌。配置仅保留在本次会话内。")
 			ui.Text("连接名称")
-			ui.TextInput(name).Label("连接名称").Style(s.Width(s.Fill))
+			ui.TextInput(name).MaxLength(80).Label("连接名称").Style(s.Width(s.Fill))
 			ui.Text("API 基础地址")
-			endpointInput := ui.TextInput(endpoint).Placeholder("http://127.0.0.1:<管理端口>")
+			endpointInput := ui.TextInput(endpoint).MaxLength(2048).Placeholder("http://127.0.0.1:<管理端口>")
 			endpointInput.Label("API 基础地址").Style(s.Width(s.Fill))
 			ui.Text("Bearer 令牌")
-			ui.TextInput(token).Password(true).Label("Bearer 令牌").Style(s.Width(s.Fill))
+			ui.TextInput(token).MaxLength(8192).Password(true).Label("Bearer 令牌").Style(s.Width(s.Fill))
 			ui.Text("HTTP 仅支持回环 IP；远程地址须为 HTTPS。令牌不会显示或写入文件。 ").Style(muted)
 			ui.Text(formError).Style(s.TextColor(s.Palette.Danger))
 			ui.Row().Style(s.Gap(8)).Children(func() {
@@ -168,9 +175,10 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 	})
 }
 
-func machinesView(state *ui.Signal[app.Snapshot], selected *ui.Signal[string], tab *ui.Signal[int], actions Actions, terminal *terminalBinding) {
+func machinesView(state *ui.Signal[app.Snapshot], selected *ui.Signal[string], tab *ui.Signal[int], actions Actions, terminal *terminalBinding, workflows *workflowUI) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10)).Children(func() {
 		ui.Text("环境").Style(heading)
+		machineControls(workflows)
 		ui.Text(func() string {
 			if !state.Get().Configured {
 				return "请先设置连接，读取真实机器列表。"
@@ -205,15 +213,16 @@ func machinesView(state *ui.Signal[app.Snapshot], selected *ui.Signal[string], t
 			}
 			ui.Text(text).Style(s.NoWrap(true))
 		}).Select(selected).RowLabel(func(m app.Machine) string { return m.ID }).Label("机器列表").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(100))
-		ui.Tabs(tab, "机器详情", "连接状态", "终端")
+		ui.Tabs(tab, "机器详情", "连接状态", "终端", "文件")
 		ui.TabPanels(tab,
 			func() { machineDetails(state, selected) },
 			func() { connectionDetails(state) },
 			func() {
 				terminalPanel(state, selected, actions, terminal)
 			},
+			func() { filesView(workflows) },
 		).Style(s.Width(s.Fill), s.Height(func() s.Length {
-			if tab.Get() == 2 {
+			if tab.Get() >= 2 {
 				return s.Px(320)
 			}
 			return s.Px(200)
@@ -256,13 +265,6 @@ func connectionDetails(state *ui.Signal[app.Snapshot]) {
 			})
 			ui.Text("连接状态仅采用管理状态接口的显式报告；机器列表可用不代表隧道已连接。 ").Style(muted)
 		})
-	})
-}
-
-func placeholder(title, detail string) {
-	ui.Column().Style(panel).Children(func() {
-		ui.Text(title).Style(heading)
-		ui.Text(detail).Style(muted)
 	})
 }
 

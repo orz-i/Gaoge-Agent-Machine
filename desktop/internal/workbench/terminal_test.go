@@ -11,6 +11,7 @@ import (
 )
 
 type terminalTestActions struct {
+	app.WorkflowActions
 	opened, closed int
 	cols, rows     int
 	err            error

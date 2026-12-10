@@ -14,18 +14,26 @@ import (
 // submit commands; networking never runs on the MyGo thread. Publications may
 // come from any goroutine, so the UI must dispatch them to its own context.
 type Controller struct {
-	mu                 sync.Mutex
-	ctx                context.Context
-	factory            func(Profile) (API, error)
-	discover           func(context.Context) (Profile, error)
-	publish            func(Snapshot)
-	interval           time.Duration
-	state              Snapshot
-	session            *session
-	profileRevision    uint64
-	closed             bool
-	terminalGeneration uint64
-	terminalCancel     context.CancelFunc
+	mu                  sync.Mutex
+	ctx                 context.Context
+	factory             func(Profile) (API, error)
+	discover            func(context.Context) (Profile, error)
+	publish             func(Snapshot)
+	interval            time.Duration
+	state               Snapshot
+	session             *session
+	profileRevision     uint64
+	closed              bool
+	terminalGeneration  uint64
+	terminalCancel      context.CancelFunc
+	profileGeneration   uint64
+	selectionGeneration uint64
+	selectionCtx        context.Context
+	selectionCancel     context.CancelFunc
+	fileGeneration      uint64
+	fileCancel          context.CancelFunc
+	watchGeneration     uint64
+	watchCancel         context.CancelFunc
 }
 
 type session struct {
@@ -34,6 +42,7 @@ type session struct {
 	cancel  context.CancelFunc
 	refresh chan struct{}
 	done    chan struct{}
+	redact  func(string) string
 }
 
 func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
@@ -79,14 +88,20 @@ func (c *Controller) connect(profile Profile, onlyIfUnconfigured bool, expectedR
 		c.session.cancel()
 	}
 	c.closeTerminalLocked()
+	c.closeSelectionLocked()
+	c.stopTaskOutputLocked()
 	ctx, cancel := context.WithCancel(c.ctx)
-	sess := &session{ctx: ctx, api: api, cancel: cancel, refresh: make(chan struct{}, 1), done: make(chan struct{})}
+	sess := &session{ctx: ctx, api: api, cancel: cancel, refresh: make(chan struct{}, 1), done: make(chan struct{}), redact: profile.redact}
 	c.session = sess
 	c.profileRevision++
 	revision := c.state.Revision + 1
 	c.state = InitialSnapshot()
 	c.state.Revision = revision
 	c.state.Configured, c.state.Refreshing, c.state.Profile = true, true, profile.Info()
+	c.profileGeneration++
+	c.state.ProfileGeneration = c.profileGeneration
+	c.selectionCtx, c.selectionCancel = context.WithCancel(ctx)
+	c.state.SelectionGeneration = c.selectionGeneration
 	snapshot := c.snapshotLocked()
 	c.mu.Unlock()
 	c.publish(snapshot)
@@ -149,9 +164,14 @@ func (c *Controller) Disconnect() {
 	}
 	c.closeTerminalLocked()
 	c.profileRevision++
+	c.closeSelectionLocked()
+	c.stopTaskOutputLocked()
+	c.profileGeneration++
 	revision := c.state.Revision + 1
 	c.state = InitialSnapshot()
 	c.state.Revision = revision
+	c.state.ProfileGeneration = c.profileGeneration
+	c.state.SelectionGeneration = c.selectionGeneration
 	snapshot := c.snapshotLocked()
 	c.mu.Unlock()
 	c.publish(snapshot)
@@ -162,6 +182,8 @@ func (c *Controller) Close() {
 	defer c.mu.Unlock()
 	c.closed = true
 	c.closeTerminalLocked()
+	c.closeSelectionLocked()
+	c.stopTaskOutputLocked()
 	if c.session != nil {
 		c.session.cancel()
 		c.session = nil
@@ -229,6 +251,7 @@ func (c *Controller) update(sess *session, apply func(*Snapshot)) bool {
 func (c *Controller) snapshotLocked() Snapshot {
 	snapshot := c.state
 	snapshot.Machines = slices.Clone(snapshot.Machines)
+	c.cloneWorkflowsLocked(&snapshot)
 	if snapshot.Terminal.Outcome.Result != nil {
 		result := *snapshot.Terminal.Outcome.Result
 		snapshot.Terminal.Outcome.Result = &result
@@ -245,7 +268,15 @@ func (c *Controller) SelectMachine(id string) {
 		return
 	}
 	c.closeTerminalLocked()
+	c.closeSelectionLocked()
+	if c.session != nil {
+		c.selectionCtx, c.selectionCancel = context.WithCancel(c.session.ctx)
+	}
+	c.stopTaskOutputLocked()
 	c.state.SelectedMachine = id
+	c.state.SelectionGeneration = c.selectionGeneration
+	c.state.Files = FilesState{MachineID: id, Path: "."}
+	c.state.MachineAction = ActionState{}
 	c.state.Revision++
 	snapshot := c.snapshotLocked()
 	c.mu.Unlock()
