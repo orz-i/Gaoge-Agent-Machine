@@ -9,6 +9,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 )
 
@@ -196,8 +197,10 @@ func machinesView(state *ui.Signal[app.Snapshot], selected *ui.Signal[string], t
 			return "选择机器查看详情；Ctrl+R 刷新"
 		}).Style(muted)
 		columns := []ui.TableColumn{
-			{Title: "机器", MinWidth: 160}, {Title: "后端", Width: 110},
-			{Title: "状态", Width: 100}, {Title: "工作区", MinWidth: 150},
+			{Title: "机器", MinWidth: 160},
+			{Title: "后端", Width: 110},
+			{Title: "状态", Width: 100},
+			{Title: "工作区", MinWidth: 150},
 		}
 		ui.Table(func() []app.Machine { return state.Get().Machines }, func(m app.Machine) string { return m.ID }, columns, func(m app.Machine, col int) {
 			var text string

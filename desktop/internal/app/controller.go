@@ -16,6 +16,7 @@ import (
 type Controller struct {
 	mu                  sync.Mutex
 	ctx                 context.Context
+	cancel              context.CancelFunc
 	factory             func(Profile) (API, error)
 	discover            func(context.Context) (Profile, error)
 	publish             func(Snapshot)
@@ -46,8 +47,9 @@ type session struct {
 }
 
 func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
+	ctx, cancel := context.WithCancel(ctx)
 	return &Controller{
-		ctx: ctx, publish: publish, factory: NewGAM, interval: 5 * time.Second,
+		ctx: ctx, cancel: cancel, publish: publish, factory: NewGAM, interval: 5 * time.Second,
 		discover: func(ctx context.Context) (Profile, error) {
 			configDir, err := os.UserConfigDir()
 			if err != nil {
@@ -123,11 +125,13 @@ func (c *Controller) RediscoverLocal() {
 
 func (c *Controller) discoverLocal(onlyIfUnconfigured bool) {
 	c.mu.Lock()
-	if c.closed || c.ctx.Err() != nil {
+	if c.closed || c.ctx.Err() != nil || (onlyIfUnconfigured && c.state.Configured) {
 		c.mu.Unlock()
 		return
 	}
 	ctx := c.ctx
+	// A newer rediscovery supersedes any earlier automatic/manual discovery.
+	c.profileRevision++
 	revision := c.profileRevision
 	c.mu.Unlock()
 	go func() {
@@ -137,7 +141,9 @@ func (c *Controller) discoverLocal(onlyIfUnconfigured bool) {
 		if err != nil || discoveryCtx.Err() != nil {
 			return
 		}
-		_ = c.connect(profile, onlyIfUnconfigured, &revision)
+		if err := c.connect(profile, onlyIfUnconfigured, &revision); err != nil {
+			return // Automatic discovery leaves the setup view available on failure.
+		}
 	}()
 }
 
@@ -181,6 +187,7 @@ func (c *Controller) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
+	c.cancel()
 	c.closeTerminalLocked()
 	c.closeSelectionLocked()
 	c.stopTaskOutputLocked()
@@ -299,7 +306,7 @@ func (c *Controller) closeTerminalLocked() {
 		c.terminalCancel = nil
 	}
 	if conn := c.state.Terminal.Conn; conn != nil {
-		go conn.Close()
+		go conn.Close() //nolint:errcheck // Obsolete socket cleanup can race its existing close; no operation is retried.
 	}
 	c.state.Terminal = TerminalState{}
 }
@@ -364,7 +371,7 @@ func (c *Controller) OpenTerminal(cols, rows int) error {
 			}
 		}) {
 			if conn != nil {
-				_ = conn.Close()
+				_ = conn.Close() //nolint:errcheck // A late socket must close even if cancellation already closed it.
 			}
 			return
 		}

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 )
@@ -23,14 +24,17 @@ func (a *workflowViewActions) ManageMachine(cmd app.MachineCommand) error {
 	a.machines = append(a.machines, cmd)
 	return nil
 }
+
 func (a *workflowViewActions) ManageWorkspace(_ uint64, kind, id string) error {
 	a.workspaces = append(a.workspaces, kind+":"+id)
 	return nil
 }
+
 func (a *workflowViewActions) BrowseFiles(_ app.Target, p string) error {
 	a.browse = append(a.browse, p)
 	return nil
 }
+
 func (a *workflowViewActions) OperateFile(cmd app.FileCommand) error {
 	a.files = append(a.files, cmd)
 	return nil
@@ -44,6 +48,7 @@ func (a *workflowViewActions) SubmitTask(_ app.Target, argv, cwd string) (string
 	a.taskCalls = append(a.taskCalls, "submit")
 	return "generated-id", nil
 }
+
 func (a *workflowViewActions) TrackTask(_ app.Target, id string) error {
 	a.taskCalls = append(a.taskCalls, "track:"+id)
 	return nil
@@ -57,7 +62,8 @@ func (a *workflowViewActions) StopTaskOutput() {}
 
 func workflowViewTester(t *testing.T) (*ui.Tester, *ui.Signal[app.Snapshot], *workflowViewActions) {
 	t.Helper()
-	state := ui.NewSignalFunc(app.Snapshot{Configured: true, ProfileGeneration: 1, SelectionGeneration: 2, SelectedMachine: "machine-exact",
+	state := ui.NewSignalFunc(app.Snapshot{
+		Configured: true, ProfileGeneration: 1, SelectionGeneration: 2, SelectedMachine: "machine-exact",
 		Machines:   []app.Machine{{ID: "machine-exact", Backend: "container", State: "running", Workspace: "workspace-exact", Terminal: true}},
 		Workspaces: app.WorkspacesState{Loaded: true, Items: []v1.Workspace{{ID: "workspace-exact"}, {ID: "local"}}},
 		Files:      app.FilesState{MachineID: "machine-exact", Path: ".", Loaded: true, Entries: []v1.Entry{{Name: "src", Directory: true}}},
@@ -74,6 +80,7 @@ func viewClick(t *testing.T, tt *ui.Tester, label string) {
 		t.Fatal(err)
 	}
 }
+
 func viewFill(t *testing.T, tt *ui.Tester, label, text string) {
 	t.Helper()
 	if err := tt.Focus(label); err != nil {

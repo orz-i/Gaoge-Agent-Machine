@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 )
@@ -39,10 +40,12 @@ func (f *nativeRegressionActions) ManageWorkspace(profile uint64, kind, id strin
 	}{profile, kind, id})
 	return nil
 }
+
 func (f *nativeRegressionActions) ManageMachine(cmd app.MachineCommand) error {
 	f.machines = append(f.machines, cmd)
 	return nil
 }
+
 func (f *nativeRegressionActions) BrowseFiles(target app.Target, name string) error {
 	f.browses = append(f.browses, struct {
 		target app.Target
@@ -50,6 +53,7 @@ func (f *nativeRegressionActions) BrowseFiles(target app.Target, name string) er
 	}{target, name})
 	return nil
 }
+
 func (f *nativeRegressionActions) OperateFile(cmd app.FileCommand) error {
 	f.files = append(f.files, cmd)
 	return nil

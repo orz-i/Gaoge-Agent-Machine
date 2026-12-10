@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
@@ -51,7 +52,9 @@ func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 			if len(body.Machines) != 1 || body.Machines[0].ID != "local" || body.Machines[0].OS != runtime.GOOS || body.Machines[0].Arch != runtime.GOARCH || body.Machines[0].DefaultShell != shell {
 				t.Error("CLI pairing request is missing local machine environment metadata")
 			}
-			_, _ = io.WriteString(w, `{"data":{"nodePublicID":"machnode_cli","tunnelToken":"tunnel-secret","tunnelPath":"/api/v1/machines/tunnel/connect"}}`)
+			if _, err := io.WriteString(w, `{"data":{"nodePublicID":"machnode_cli","tunnelToken":"tunnel-secret","tunnelPath":"/api/v1/machines/tunnel/connect"}}`); err != nil {
+				t.Error(err)
+			}
 			return
 		}
 		if r.URL.Path != "/api/v1/machines/tunnel/connect" || r.Header.Get("Authorization") != "Bearer tunnel-secret" || r.Header.Get("X-GAM-Node-ID") != "machnode_cli" {

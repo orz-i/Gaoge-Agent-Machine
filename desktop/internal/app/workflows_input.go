@@ -87,7 +87,7 @@ func validateMachineConfig(cmd v1.CreateMachine) error {
 	if !validID(cmd.Workspace) || cmd.Workspace == "local" || strings.TrimSpace(cmd.Image) == "" || len(cmd.Image) > 512 || strings.ContainsFunc(cmd.Image, unicode.IsControl) {
 		return errors.New("请输入服务端允许的镜像和容器工作区 ID")
 	}
-	if cmd.NanoCPUs < 0 || (cmd.NanoCPUs > 0 && (cmd.NanoCPUs < 10_000_000 || cmd.NanoCPUs > 92_233_720_368_547)) || cmd.Memory < 0 || (cmd.Memory > 0 && cmd.Memory < 6<<20) || cmd.PidsLimit < 0 || cmd.TmpfsSize < 0 || cmd.ShmSize < 0 || (cmd.NetworkMode != "" && cmd.NetworkMode != "none" && cmd.NetworkMode != "bridge") {
+	if !validMachineCompute(cmd) || cmd.PidsLimit < 0 || cmd.TmpfsSize < 0 || cmd.ShmSize < 0 || (cmd.NetworkMode != "" && cmd.NetworkMode != "none" && cmd.NetworkMode != "bridge") {
 		return errors.New("资源限制无效；零值使用服务端有限默认值，network_mode 仅支持 none / bridge")
 	}
 	return nil
@@ -126,4 +126,11 @@ func boundedText(text string, n int) string {
 		text = text[:len(text)-1]
 	}
 	return text
+}
+
+func validMachineCompute(cmd v1.CreateMachine) bool {
+	if cmd.NanoCPUs < 0 || (cmd.NanoCPUs > 0 && (cmd.NanoCPUs < 10_000_000 || cmd.NanoCPUs > 92_233_720_368_547)) || cmd.Memory < 0 || (cmd.Memory > 0 && cmd.Memory < 6<<20) {
+		return false
+	}
+	return true
 }

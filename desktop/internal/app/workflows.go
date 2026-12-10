@@ -147,21 +147,7 @@ func (c *Controller) ManageMachine(cmd MachineCommand) error {
 		err = errors.New("机器操作进行中；请等待或刷新")
 	}
 	if err == nil {
-		switch cmd.Kind {
-		case "create":
-			err = validateMachineConfig(cmd.Create)
-			if err == nil && !ContainerAvailable(c.state) {
-				err = errors.New("容器后端能力尚未确定；请先刷新机器和工作区")
-			}
-		case "start", "stop", "remove":
-			for _, m := range c.state.Machines {
-				if m.ID == cmd.Target.MachineID && !ContainerMachine(m) {
-					err = errors.New("服务端不允许管理此机器的生命周期")
-				}
-			}
-		default:
-			err = errors.New("未知机器操作")
-		}
+		err = c.validateMachineActionLocked(cmd)
 	}
 	if err != nil {
 		c.mu.Unlock()
@@ -175,22 +161,7 @@ func (c *Controller) ManageMachine(cmd MachineCommand) error {
 	c.publish(snapshot)
 	go func() {
 		defer cancel()
-		message := "机器操作已响应；请以刷新后的状态为准"
-		var requestErr error
-		switch cmd.Kind {
-		case "create":
-			var m v1.Machine
-			m, requestErr = api.CreateMachine(ctx, cmd.Create)
-			if requestErr == nil {
-				message = "服务端返回机器 ID：" + boundedText(m.ID, 256) + "；请刷新确认状态"
-			}
-		case "start":
-			requestErr = api.StartMachine(ctx, cmd.Target.MachineID)
-		case "stop":
-			requestErr = api.StopMachine(ctx, cmd.Target.MachineID)
-		case "remove":
-			requestErr = api.RemoveMachine(ctx, cmd.Target.MachineID)
-		}
+		message, requestErr := manageMachine(ctx, api, cmd)
 		c.update(sess, func(s *Snapshot) {
 			if selection != c.selectionGeneration {
 				return
@@ -209,6 +180,47 @@ func (c *Controller) ManageMachine(cmd MachineCommand) error {
 	return nil
 }
 
+func (c *Controller) validateMachineActionLocked(cmd MachineCommand) error {
+	switch cmd.Kind {
+	case "create":
+		if err := validateMachineConfig(cmd.Create); err != nil {
+			return err
+		}
+		if !ContainerAvailable(c.state) {
+			return errors.New("容器后端能力尚未确定；请先刷新机器和工作区")
+		}
+	case "start", "stop", "remove":
+		for _, m := range c.state.Machines {
+			if m.ID == cmd.Target.MachineID && !ContainerMachine(m) {
+				return errors.New("服务端不允许管理此机器的生命周期")
+			}
+		}
+	default:
+		return errors.New("未知机器操作")
+	}
+	return nil
+}
+
+func manageMachine(ctx context.Context, api WorkflowAPI, cmd MachineCommand) (string, error) {
+	message := "机器操作已响应；请以刷新后的状态为准"
+	var requestErr error
+	switch cmd.Kind {
+	case "create":
+		var m v1.Machine
+		m, requestErr = api.CreateMachine(ctx, cmd.Create)
+		if requestErr == nil {
+			message = "服务端返回机器 ID：" + boundedText(m.ID, 256) + "；请刷新确认状态"
+		}
+	case "start":
+		requestErr = api.StartMachine(ctx, cmd.Target.MachineID)
+	case "stop":
+		requestErr = api.StopMachine(ctx, cmd.Target.MachineID)
+	case "remove":
+		requestErr = api.RemoveMachine(ctx, cmd.Target.MachineID)
+	}
+	return message, requestErr
+}
+
 func (c *Controller) ManageWorkspace(profile uint64, kind, id string) error {
 	c.mu.Lock()
 	sess, api, err := c.workflowLocked(profile)
@@ -216,19 +228,7 @@ func (c *Controller) ManageWorkspace(profile uint64, kind, id string) error {
 		err = errors.New("工作区请求进行中")
 	}
 	if err == nil {
-		switch kind {
-		case "list", "create":
-		case "remove":
-			found := false
-			for _, w := range c.state.Workspaces.Items {
-				found = found || (w.ID == id && id != "local" && validID(id))
-			}
-			if !found {
-				err = errors.New("请重新选择可删除的容器工作区")
-			}
-		default:
-			err = errors.New("未知工作区操作")
-		}
+		err = c.validateWorkspaceActionLocked(kind, id)
 	}
 	if err != nil {
 		c.mu.Unlock()
@@ -274,5 +274,22 @@ func (c *Controller) ManageWorkspace(profile uint64, kind, id string) error {
 			}
 		})
 	}()
+	return nil
+}
+
+func (c *Controller) validateWorkspaceActionLocked(kind, id string) error {
+	switch kind {
+	case "list", "create":
+	case "remove":
+		found := false
+		for _, w := range c.state.Workspaces.Items {
+			found = found || (w.ID == id && id != "local" && validID(id))
+		}
+		if !found {
+			return errors.New("请重新选择可删除的容器工作区")
+		}
+	default:
+		return errors.New("未知工作区操作")
+	}
 	return nil
 }

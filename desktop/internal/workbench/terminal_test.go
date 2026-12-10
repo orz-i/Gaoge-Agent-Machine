@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
@@ -18,6 +19,7 @@ type terminalTestActions struct {
 }
 
 func (a *terminalTestActions) Connect(app.Profile) error { return nil }
+func (a *terminalTestActions) RediscoverLocal()          {}
 func (a *terminalTestActions) Refresh()                  {}
 func (a *terminalTestActions) Disconnect()               {}
 func (a *terminalTestActions) SelectMachine(string)      {}

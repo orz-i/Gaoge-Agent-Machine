@@ -48,12 +48,12 @@ func newDiscoveryFixture(t *testing.T) *discoveryFixture {
 			w.Header().Set("Location", f.server.URL+"/redirect-target")
 			w.WriteHeader(f.responseCode)
 			if f.responseBody != "" {
-				_, _ = w.Write([]byte(f.responseBody))
+				writeFixture(t, w, f.responseBody)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(f.live)
+			encodeFixture(t, w, f.live)
 		case "/v1/machines":
-			_, _ = w.Write([]byte(`[{"id":"` + discoveryToken + `","state":"running"}]`))
+			writeFixture(t, w, `[{"id":"`+discoveryToken+`","state":"running"}]`)
 		default:
 			t.Error("unexpected discovery request (including redirect)")
 			http.NotFound(w, r)

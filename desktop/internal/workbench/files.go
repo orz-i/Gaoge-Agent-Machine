@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 )
@@ -97,49 +98,7 @@ func filesView(w *workflowUI) {
 					ui.Button("停止文件请求").Disabled(func() bool { return !w.state.Get().Files.Action.Busy }).OnClick(w.actions.CancelFiles)
 				})
 				actionStatus(func() app.ActionState { return w.state.Get().Files.Action })
-				ui.Text(func() string {
-					f := w.state.Get().Files
-					if !f.Loaded {
-						return "尚未读取目录；不会自动读取文件内容"
-					}
-					text := fmt.Sprintf("目录 %s · 显示 %d 项", f.Path, len(f.Entries))
-					if f.ListLimited {
-						text += "（仅显示前 1000 项；API 无分页，请缩小目录）"
-					}
-					return text
-				}).Style(muted)
-				ui.Table(func() []v1.Entry { return w.state.Get().Files.Entries }, func(e v1.Entry) string { return e.Name },
-					[]ui.TableColumn{{Title: "名称", MinWidth: 220}, {Title: "类型", Width: 90}, {Title: "字节", Width: 110}}, func(e v1.Entry, col int) {
-						switch col {
-						case 0:
-							ui.Text(e.Name)
-						case 1:
-							if e.Directory {
-								ui.Text("目录")
-							} else {
-								ui.Text(e.Mode)
-							}
-						case 2:
-							ui.Text(fmt.Sprint(e.Size))
-						}
-					}).Select(selected).RowLabel(func(e v1.Entry) string { return e.Name }).Label("文件列表").Style(s.Width(s.Fill), s.Height(180))
-				ui.Button("进入选中目录").Disabled(func() bool {
-					if disabled() {
-						return true
-					}
-					for _, e := range w.state.Get().Files.Entries {
-						if e.Name == selected.Get() && e.Directory {
-							return false
-						}
-					}
-					return true
-				}).OnClick(func() {
-					joined, err := app.JoinRemotePath(w.state.Peek().Files.Path, selected.Peek())
-					if err == nil {
-						err = w.actions.BrowseFiles(w.state.Peek().Target(), joined)
-					}
-					w.result(err)
-				})
+				directoryListing(w, selected, disabled)
 				ui.Text("目标路径（相对工作区，可手动编辑）")
 				ui.TextInput(remote).MaxLength(app.MaxPathBytes).Label("文件目标路径").Style(s.Width(s.Fill))
 				ui.Tabs(tab, "文件与传输", "搜索文本", "精确补丁")
@@ -193,8 +152,10 @@ func searchForm(w *workflowUI, disabled func() bool, nav *ui.Signal[string]) {
 		ui.TextInput(glob).MaxLength(512).Placeholder("可选 glob，如 *.go").Label("搜索 glob").Style(s.Width(s.Fill))
 		ui.Checkbox(ignoreCase, "忽略大小写")
 		ui.Button("搜索").Disabled(disabled).OnClick(func() {
-			w.result(w.actions.OperateFile(app.FileCommand{Target: w.state.Peek().Target(), Kind: "search", Path: nav.Peek(),
-				Search: v1.SearchFilesRequest{Query: query.Peek(), Glob: glob.Peek(), IgnoreCase: ignoreCase.Peek()}}))
+			w.result(w.actions.OperateFile(app.FileCommand{
+				Target: w.state.Peek().Target(), Kind: "search", Path: nav.Peek(),
+				Search: v1.SearchFilesRequest{Query: query.Peek(), Glob: glob.Peek(), IgnoreCase: ignoreCase.Peek()},
+			}))
 		})
 		ui.Text("搜索范围为上方目录路径；最多显示 100 条。服务端跳过大于 1 MiB / 二进制文件及 .git、node_modules。 ").Style(muted)
 		ui.Text(func() string {
@@ -237,5 +198,51 @@ func patchForm(w *workflowUI, disabled func() bool, remote *ui.Signal[string]) {
 			w.confirm("应用精确补丁", fmt.Sprintf("机器：%s\n工作区相对路径：%s\n%s；原文 %d 字节 → 新文 %d 字节。确认前请核对表单，应用后无法通过桌面撤销。", cmd.Target.MachineID, cmd.Path, scope, len(cmd.Patch.OldText), len(cmd.Patch.NewText)),
 				func() error { return w.actions.OperateFile(cmd) })
 		})
+	})
+}
+
+func directoryListing(w *workflowUI, selected *ui.Signal[string], disabled func() bool) {
+	ui.Text(func() string {
+		f := w.state.Get().Files
+		if !f.Loaded {
+			return "尚未读取目录；不会自动读取文件内容"
+		}
+		text := fmt.Sprintf("目录 %s · 显示 %d 项", f.Path, len(f.Entries))
+		if f.ListLimited {
+			text += "（仅显示前 1000 项；API 无分页，请缩小目录）"
+		}
+		return text
+	}).Style(muted)
+	ui.Table(func() []v1.Entry { return w.state.Get().Files.Entries }, func(e v1.Entry) string { return e.Name },
+		[]ui.TableColumn{{Title: "名称", MinWidth: 220}, {Title: "类型", Width: 90}, {Title: "字节", Width: 110}}, func(e v1.Entry, col int) {
+			switch col {
+			case 0:
+				ui.Text(e.Name)
+			case 1:
+				if e.Directory {
+					ui.Text("目录")
+				} else {
+					ui.Text(e.Mode)
+				}
+			case 2:
+				ui.Text(fmt.Sprint(e.Size))
+			}
+		}).Select(selected).RowLabel(func(e v1.Entry) string { return e.Name }).Label("文件列表").Style(s.Width(s.Fill), s.Height(180))
+	ui.Button("进入选中目录").Disabled(func() bool {
+		if disabled() {
+			return true
+		}
+		for _, e := range w.state.Get().Files.Entries {
+			if e.Name == selected.Get() && e.Directory {
+				return false
+			}
+		}
+		return true
+	}).OnClick(func() {
+		joined, err := app.JoinRemotePath(w.state.Peek().Files.Path, selected.Peek())
+		if err == nil {
+			err = w.actions.BrowseFiles(w.state.Peek().Target(), joined)
+		}
+		w.result(err)
 	})
 }

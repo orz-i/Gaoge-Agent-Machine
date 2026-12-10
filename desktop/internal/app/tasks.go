@@ -68,8 +68,10 @@ func (c *Controller) SubmitTask(target Target, argv, cwd string) (string, error)
 	// Generate and record exactly once, before the sole PUT attempt. Transport
 	// failure never causes replay, even if the server may have accepted it.
 	id := "desktop-" + hex.EncodeToString(random[:])
-	task := Task{ID: id, MachineID: target.MachineID, Busy: true, Unconfirmed: true,
-		Message: "正在提交；任务 ID 已分配", Receipt: v1.OperationReceipt{ID: id, State: v1.OperationUnknown}}
+	task := Task{
+		ID: id, MachineID: target.MachineID, Busy: true, Unconfirmed: true,
+		Message: "正在提交；任务 ID 已分配", Receipt: v1.OperationReceipt{ID: id, State: v1.OperationUnknown},
+	}
 	c.stopTaskOutputLocked()
 	c.state.Tasks = append(c.state.Tasks, task)
 	c.state.SelectedTask = task.Key()
@@ -106,8 +108,10 @@ func (c *Controller) TrackTask(target Target, id string) error {
 		if len(c.state.Tasks) >= maxSessionTasks {
 			err = errors.New("本次会话任务索引已达 200 条")
 		} else {
-			c.state.Tasks = append(c.state.Tasks, Task{ID: id, MachineID: target.MachineID, Unconfirmed: true,
-				Receipt: v1.OperationReceipt{ID: id, State: v1.OperationUnknown}})
+			c.state.Tasks = append(c.state.Tasks, Task{
+				ID: id, MachineID: target.MachineID, Unconfirmed: true,
+				Receipt: v1.OperationReceipt{ID: id, State: v1.OperationUnknown},
+			})
 		}
 	}
 	if err != nil {
@@ -155,7 +159,7 @@ func (c *Controller) updateTask(sess *session, key string, apply func(*Task)) bo
 
 func applyReceipt(t *Task, r v1.OperationReceipt) bool {
 	if r.ID != t.ID || (r.MachineID != "" && r.MachineID != t.MachineID) ||
-		(t.Receipt.Generation != "" && r.Generation != t.Receipt.Generation) {
+		(t.Receipt.Generation != "" && r.Generation != t.Receipt.Generation) || len(r.Generation) > 128 {
 		return false
 	}
 	if r.ExitCode != nil {
@@ -167,20 +171,22 @@ func applyReceipt(t *Task, r v1.OperationReceipt) bool {
 	if r.Error != "" {
 		r.Error = "服务端报告任务错误；详情请在服务端查看"
 	}
-	r.Generation = boundedText(r.Generation, 128)
 	r.Signal = boundedText(r.Signal, 64)
 	switch r.State {
 	case v1.OperationAccepted, v1.OperationRunning, v1.OperationSucceeded, v1.OperationFailed, v1.OperationCancelled, v1.OperationUnknown:
 	default:
 		r.State = v1.OperationUnknown
 	}
-	if t.Receipt.Terminal() && !r.Terminal() {
-		return true // a stale response cannot erase an observed exit
+	cancelPending := t.CancelPending
+	if t.Receipt.Terminal() {
+		return true // a stale response cannot change an observed exit
 	}
 	t.Receipt = r
 	t.Unconfirmed = r.State != v1.OperationAccepted && r.State != v1.OperationRunning && !r.Terminal()
 	if r.Terminal() {
 		t.CancelPending = false
+	} else if cancelPending {
+		t.CancelPending = true
 	}
 	t.Error, t.Details = "", ""
 	return true
@@ -202,26 +208,8 @@ func (c *Controller) ManageTask(profile uint64, key, kind string) error {
 	c.mu.Lock()
 	sess, api, err := c.workflowLocked(profile)
 	t := c.taskLocked(key)
-	if err == nil && t == nil {
-		err = errors.New("请选择本次会话中的任务")
-	}
-	if err == nil && t.Busy {
-		err = errors.New("此任务请求进行中；请等待")
-	}
 	if err == nil {
-		switch kind {
-		case "query":
-		case "cancel":
-			if t.Receipt.Terminal() {
-				err = errors.New("已观察到最终结果，无需取消")
-			}
-		case "output":
-			if c.state.SelectedTask != key {
-				err = errors.New("任务选择已变化；请重新选择")
-			}
-		default:
-			err = errors.New("未知任务操作")
-		}
+		err = c.validateTaskActionLocked(t, key, kind)
 	}
 	if err != nil {
 		c.mu.Unlock()
@@ -249,6 +237,7 @@ func (c *Controller) ManageTask(profile uint64, key, kind string) error {
 		}()
 		return nil
 	}
+	previousCancelPending := t.CancelPending
 	t.Busy, t.Error, t.Details = true, "", ""
 	t.Message = "正在查询任务…"
 	if kind == "cancel" {
@@ -274,14 +263,39 @@ func (c *Controller) ManageTask(profile uint64, key, kind string) error {
 			t.Message = "任务状态已更新"
 			if requestErr != nil || !accepted {
 				taskFailure(t, requestErr)
+				if kind == "cancel" {
+					// A failed cancel is unconfirmed; an earlier acknowledgement
+					// remains pending until we observe a terminal receipt.
+					t.CancelPending = previousCancelPending && !t.Receipt.Terminal()
+				}
 			} else if kind == "cancel" && !t.Receipt.Terminal() {
 				t.Message = "已请求取消；尚未观察到结束，请重试查询确认"
 			}
-			// The request has returned, but a cancel response/error is not proof
-			// of termination. Show the observed receipt as unknown/running.
-			t.CancelPending = false
 		})
 	}()
+	return nil
+}
+
+func (c *Controller) validateTaskActionLocked(t *Task, key, kind string) error {
+	if t == nil {
+		return errors.New("请选择本次会话中的任务")
+	}
+	if t.Busy {
+		return errors.New("此任务请求进行中；请等待")
+	}
+	switch kind {
+	case "query":
+	case "cancel":
+		if t.Receipt.Terminal() {
+			return errors.New("已观察到最终结果，无需取消")
+		}
+	case "output":
+		if c.state.SelectedTask != key {
+			return errors.New("任务选择已变化；请重新选择")
+		}
+	default:
+		return errors.New("未知任务操作")
+	}
 	return nil
 }
 
@@ -379,6 +393,7 @@ func (c *Controller) followTask(ctx context.Context, sess *session, api Workflow
 	// One bounded read per stream also supports output recovery when a final
 	// receipt was already observed. Events continues from these exact cursors.
 	offsets := []int64{stdout, stderr}
+	complete := true
 	for i, stream := range []string{"stdout", "stderr"} {
 		readCtx, readCancel := context.WithTimeout(ctx, 15*time.Second)
 		chunk, readErr := api.ReadOutput(readCtx, mid, id, stream, offsets[i], taskChunkSize)
@@ -396,46 +411,54 @@ func (c *Controller) followTask(ctx context.Context, sess *session, api Workflow
 			return
 		}
 		offsets[i] = chunk.NextOffset
+		complete = complete && chunk.Complete
 	}
+	if receipt.Terminal() && complete {
+		return // All retained output is consumed; SSE need not be available.
+	}
+	followErr = c.followTaskEvents(ctx, sess, api, key, mid, id, generation, offsets)
+}
+
+func (c *Controller) followTaskEvents(ctx context.Context, sess *session, api WorkflowAPI, key, mid, id string, generation uint64, offsets []int64) (err error) {
 	stream, err := api.Events(ctx, mid, id, offsets[0], offsets[1])
 	if err != nil {
-		followErr = err
-		return
+		return err
 	}
 	var once sync.Once
-	closeStream := func() { once.Do(func() { _ = stream.Close() }) }
-	defer closeStream()
+	var closeErr error
+	closeStream := func() { once.Do(func() { closeErr = stream.Close() }) }
+	defer func() {
+		closeStream()
+		err = errors.Join(err, closeErr)
+	}()
 	stopClose := context.AfterFunc(ctx, closeStream)
 	defer stopClose()
 	for {
 		event, nextErr := stream.Next()
 		if nextErr != nil {
-			followErr = nextErr
-			return
+			return nextErr
 		}
 		if event.Error != nil {
-			followErr = errors.New("server output error")
-			return
+			return errors.New("server output error")
 		}
 		accepted, terminal := true, false
 		if !c.updateWatch(sess, key, generation, func(t *Task) {
-			if event.Chunk != nil {
-				accepted = appendOutput(t, event.Stream, *event.Chunk)
-			}
 			if event.Receipt != nil {
-				accepted = applyReceipt(t, *event.Receipt) && accepted
+				accepted = applyReceipt(t, *event.Receipt)
 				terminal = event.Receipt.Terminal() || event.Receipt.State == v1.OperationUnknown
+			}
+			if accepted && event.Chunk != nil {
+				accepted = appendOutput(t, event.Stream, *event.Chunk)
 			}
 			t.Message = "正在接收输出；可停止观察而不取消任务"
 		}) {
-			return
+			return nil
 		}
 		if !accepted {
-			followErr = io.ErrUnexpectedEOF
-			return
+			return io.ErrUnexpectedEOF
 		}
 		if terminal {
-			return
+			return nil
 		}
 	}
 }

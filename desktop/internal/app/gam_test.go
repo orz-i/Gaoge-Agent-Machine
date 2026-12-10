@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,9 +21,9 @@ func TestGAMAdapterReadsMachinesAndManagementStatus(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/machines":
-			_, _ = w.Write([]byte(`[{"id":"m-1","backend":"docker","state":"running","workspace":"w-1","os":"linux","arch":"amd64"}]`))
+			encodeFixture(t, w, []v1.Machine{{ID: "m-1", Backend: "docker", State: v1.Running, Workspace: "w-1", OS: "linux", Arch: "amd64", Terminal: true}})
 		case "/v1/management/status":
-			_ = json.NewEncoder(w).Encode(v1.ConnectStatus{
+			encodeFixture(t, w, v1.ConnectStatus{
 				Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true,
 				LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"},
 				TunnelState: v1.TunnelDisconnected,
@@ -49,6 +48,9 @@ func TestGAMAdapterReadsMachinesAndManagementStatus(t *testing.T) {
 	if snapshot.MachineError != "" || len(snapshot.Machines) != 1 || snapshot.Machines[0].ID != "m-1" {
 		t.Fatalf("machine snapshot = %+v", snapshot)
 	}
+	if snapshot.Machines[0].Backend != "docker" || !MachineEligible(snapshot.Machines[0]) || !ContainerMachine(snapshot.Machines[0]) {
+		t.Fatalf("formal docker DTO was not workflow-eligible: %+v", snapshot.Machines[0])
+	}
 	if snapshot.Status.Service != Running || snapshot.Status.LocalAPI != Connected || snapshot.Status.Tunnel != Disconnected {
 		t.Fatalf("status snapshot = %+v", snapshot.Status)
 	}
@@ -57,11 +59,11 @@ func TestGAMAdapterReadsMachinesAndManagementStatus(t *testing.T) {
 func TestGAMAdapterDoesNotInferStatusFromMachineSuccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/machines" {
-			_, _ = w.Write([]byte(`[{"id":"m-1","state":"running"}]`))
+			writeFixture(t, w, `[{"id":"m-1","state":"running"}]`)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"code":"not_found","message":"private-response-detail"}`))
+		writeFixture(t, w, `{"code":"not_found","message":"private-response-detail"}`)
 	}))
 	defer server.Close()
 
@@ -91,9 +93,9 @@ func TestGAMAdapterRedactsInvalidManagementResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/machines":
-			_, _ = w.Write([]byte(`[]`))
+			writeFixture(t, w, `[]`)
 		case "/v1/management/status":
-			_, _ = w.Write([]byte(`{"version":1,"instance_id":"i","pid":1,"process_running":true,"local_api":{"listening":true,"address":"0.0.0.0:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","detail":"` + sensitive + `"}`))
+			writeFixture(t, w, `{"version":1,"instance_id":"i","pid":1,"process_running":true,"local_api":{"listening":true,"address":"0.0.0.0:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","detail":"`+sensitive+`"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -123,9 +125,9 @@ func TestGAMAdapterMapsFormalStoppedStatus(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/machines":
-			_, _ = w.Write([]byte(`[]`))
+			writeFixture(t, w, `[]`)
 		case "/v1/management/status":
-			_ = json.NewEncoder(w).Encode(v1.ConnectStatus{
+			encodeFixture(t, w, v1.ConnectStatus{
 				Version: 1, InstanceID: "instance-stopped", PID: 42, ProcessRunning: false,
 				LocalAPI: v1.LocalAPIStatus{Listening: false}, TunnelState: v1.TunnelStopped,
 				StartedAt: now, UpdatedAt: now,

@@ -5,6 +5,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 )
@@ -92,27 +93,7 @@ func machineControls(w *workflowUI) {
 	})
 	ui.Row().Style(s.Gap(8)).Children(func() {
 		ui.Button("创建机器…").Disabled(func() bool { return !w.state.Get().Configured || w.state.Get().MachineAction.Busy }).OnClick(func() { createOpen.Set(!createOpen.Peek()) })
-		for _, op := range []struct{ kind, label string }{{"start", "启动"}, {"stop", "停止"}, {"remove", "移除机器…"}} {
-			ui.Button(op.label).Disabled(func() bool {
-				snapshot := w.state.Get()
-				m, found := selectedMachine(snapshot)
-				return !snapshot.Configured || !found || !app.ContainerMachine(m) || snapshot.MachineAction.Busy ||
-					(op.kind == "start" && m.State != "stopped") || (op.kind == "stop" && m.State != "running")
-			}).OnClick(func() {
-				snapshot := w.state.Peek()
-				cmd := app.MachineCommand{Target: snapshot.Target(), Kind: op.kind}
-				if op.kind == "remove" || op.kind == "stop" {
-					m, _ := selectedMachine(snapshot)
-					detail := "停止机器 " + m.ID + " 将中断该机器的进程和连接，可能影响运行中的任务。"
-					if op.kind == "remove" {
-						detail = "移除机器 " + m.ID + " 将删除容器及其可写层（含任务状态/输出），中断进程和连接。工作区 " + value(m.Workspace) + " 将保留，由工作区页面单独管理。"
-					}
-					w.confirm(op.label, detail, func() error { return w.actions.ManageMachine(cmd) })
-				} else {
-					w.result(w.actions.ManageMachine(cmd))
-				}
-			})
-		}
+		machineLifecycleControls(w)
 	})
 	ui.DynamicOn(createOpen.Get, func(open bool) {
 		if !open {
@@ -174,4 +155,28 @@ func workspacesView(w *workflowUI) {
 			[]ui.TableColumn{{Title: "工作区 ID", MinWidth: 280}}, func(v v1.Workspace, _ int) { ui.Text(v.ID) }).
 			Select(selected).RowLabel(func(v v1.Workspace) string { return v.ID }).Label("工作区列表").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(100))
 	})
+}
+
+func machineLifecycleControls(w *workflowUI) {
+	for _, op := range []struct{ kind, label string }{{"start", "启动"}, {"stop", "停止"}, {"remove", "移除机器…"}} {
+		ui.Button(op.label).Disabled(func() bool {
+			snapshot := w.state.Get()
+			m, found := selectedMachine(snapshot)
+			return !snapshot.Configured || !found || !app.ContainerMachine(m) || snapshot.MachineAction.Busy ||
+				(op.kind == "start" && m.State != "stopped") || (op.kind == "stop" && m.State != "running")
+		}).OnClick(func() {
+			snapshot := w.state.Peek()
+			cmd := app.MachineCommand{Target: snapshot.Target(), Kind: op.kind}
+			if op.kind == "remove" || op.kind == "stop" {
+				m, _ := selectedMachine(snapshot)
+				detail := "停止机器 " + m.ID + " 将中断该机器的进程和连接，可能影响运行中的任务。"
+				if op.kind == "remove" {
+					detail = "移除机器 " + m.ID + " 将删除容器及其可写层（含任务状态/输出），中断进程和连接。工作区 " + value(m.Workspace) + " 将保留，由工作区页面单独管理。"
+				}
+				w.confirm(op.label, detail, func() error { return w.actions.ManageMachine(cmd) })
+			} else {
+				w.result(w.actions.ManageMachine(cmd))
+			}
+		})
+	}
 }

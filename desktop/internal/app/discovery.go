@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
@@ -52,11 +53,18 @@ func discoverLocalProfile(ctx context.Context, stateDir, name string) (Profile, 
 	if err != nil {
 		return Profile{}, errors.New("无法验证本机 GAM 状态")
 	}
-	if err := validateManagementStatus(live); err != nil || !live.ProcessRunning || !live.LocalAPI.Listening || live.LocalAPI.Address != saved.LocalAPI.Address {
-		return Profile{}, errors.New("local GAM runtime is not active")
-	}
-	if live.InstanceID != saved.InstanceID || live.PID != saved.PID || !live.StartedAt.Equal(saved.StartedAt) {
-		return Profile{}, errors.New("local GAM runtime is not active")
+	if err := validateDiscoveredRuntime(live, saved); err != nil {
+		return Profile{}, err
 	}
 	return profile, nil
+}
+
+func validateDiscoveredRuntime(live, saved v1.ConnectStatus) error {
+	if err := validateManagementStatus(live); err != nil || !live.ProcessRunning || !live.LocalAPI.Listening || live.LocalAPI.Address != saved.LocalAPI.Address {
+		return errors.New("local GAM runtime is not active")
+	}
+	if live.InstanceID != saved.InstanceID || live.PID != saved.PID || !live.StartedAt.Equal(saved.StartedAt) {
+		return errors.New("local GAM runtime is not active")
+	}
+	return nil
 }

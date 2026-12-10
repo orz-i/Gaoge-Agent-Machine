@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 )
 
@@ -28,7 +29,7 @@ func bindTerminal(state *ui.Signal[app.Snapshot], actions Actions) *terminalBind
 		current := generation
 		if old := b.term.Peek(); old != nil {
 			b.term.Set(nil)
-			go old.Close()
+			go old.Close() //nolint:errcheck // The emulator closes an already-cancelled socket during replacement.
 		}
 		b.error.Set("")
 		if conn == nil {
@@ -39,11 +40,14 @@ func bindTerminal(state *ui.Signal[app.Snapshot], actions Actions) *terminalBind
 				Conn: conn, NoExitMessage: true, Scrollback: 4 << 20,
 			})
 			if err != nil {
-				_ = conn.Close()
+				_ = conn.Close() //nolint:errcheck // Failed emulator creation still disposes its socket, which may already be closed.
 			}
 			if term != nil {
 				// Dispose even if the window closes before it can execute Post.
-				go func() { <-lifetime.Done(); _ = term.Close() }()
+				go func() {
+					<-lifetime.Done()
+					_ = term.Close() //nolint:errcheck // Emulator disposal closes the cancelled socket and can race replacement cleanup.
+				}()
 			}
 			uictx.Post(func() {
 				if !alive || generation != current || state.Peek().Terminal.Conn != conn || !actions.TerminalCurrent(conn) {
@@ -66,7 +70,7 @@ func bindTerminal(state *ui.Signal[app.Snapshot], actions Actions) *terminalBind
 		alive = false
 		generation++
 		if term := b.term.Peek(); term != nil {
-			go term.Close()
+			go term.Close() //nolint:errcheck // Window disposal closes an already-cancelled terminal socket.
 		}
 	})
 	return b

@@ -11,7 +11,7 @@ if ([version]($goVersion -replace '^go', '') -lt [version]'1.27.3') {
 $oldGOOS = $env:GOOS
 $oldGOARCH = $env:GOARCH
 try {
-    Write-Host "Building matching GAM CLI and native MyGo beta.9 UI for windows/$Arch"
+    Write-Information "Building matching GAM CLI and native MyGo beta.9 UI for windows/$Arch" -InformationAction Continue
     New-Item -ItemType Directory -Force -Path (Join-Path $desktop 'bin') | Out-Null
     Push-Location $root
     try {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync/atomic"
 	"testing"
@@ -146,7 +147,9 @@ func TestControllerRejectsObsoleteTerminalOpen(t *testing.T) {
 			c.interval = time.Hour
 			c.factory = func(Profile) (API, error) { return api, nil }
 			t.Cleanup(c.Close)
-			_ = c.Connect(testProfile(t, "first"))
+			if err := c.Connect(testProfile(t, "first")); err != nil {
+				t.Fatal(err)
+			}
 			waitSnapshot(t, states, func(s Snapshot) bool { return len(s.Machines) > 0 })
 			c.SelectMachine("m-1")
 			if err := c.OpenTerminal(80, 24); err != nil {
@@ -157,7 +160,9 @@ func TestControllerRejectsObsoleteTerminalOpen(t *testing.T) {
 			case "selection":
 				c.SelectMachine("m-2")
 			case "profile":
-				_ = c.Connect(testProfile(t, "second"))
+				if err := c.Connect(testProfile(t, "second")); err != nil {
+					t.Fatal(err)
+				}
 			case "disconnect":
 				c.Disconnect()
 			case "dispose":
@@ -201,12 +206,16 @@ func TestControllerRejectsObsoletePollAndStopsSession(t *testing.T) {
 		return newAPI, nil
 	}
 	defer c.Close()
-	_ = c.Connect(testProfile(t, "first"))
+	if err := c.Connect(testProfile(t, "first")); err != nil {
+		t.Fatal(err)
+	}
 	await(t, started)
 	c.mu.Lock()
 	oldSession := c.session
 	c.mu.Unlock()
-	_ = c.Connect(testProfile(t, "second"))
+	if err := c.Connect(testProfile(t, "second")); err != nil {
+		t.Fatal(err)
+	}
 	latest := waitSnapshot(t, states, func(s Snapshot) bool { return len(s.Machines) == 4 })
 	close(release)
 	await(t, oldSession.done)
@@ -225,9 +234,11 @@ func TestControllerRejectsObsoletePollAndStopsSession(t *testing.T) {
 
 func TestTransportEOFNeverCreatesProcessResult(t *testing.T) {
 	conn := fakeConn(&fakeTerminalStream{next: func() (v1.TerminalMessage, error) { return v1.TerminalMessage{}, io.EOF }})
-	defer conn.Close()
-	_, _ = conn.Read(make([]byte, 1))
-	if got := conn.Outcome(); got.Result != nil || got.Err != io.EOF {
+	defer closeFixture(t, conn)
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("EOF read = %d, %v", n, err)
+	}
+	if got := conn.Outcome(); got.Result != nil || !errors.Is(got.Err, io.EOF) {
 		t.Fatalf("transport EOF = %+v", got)
 	}
 }

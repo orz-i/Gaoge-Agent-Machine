@@ -120,7 +120,7 @@ func TestManagementStatusRejectsInvalidFormalResponse(t *testing.T) {
 	for _, body := range []string{
 		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":true,"address":"127.0.0.1:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z"}`,
 		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false,"address":null},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`,
-		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","extra":true}`,
+		`{"version":1,"instance_id":"instance","pid":1,"process_running":"true","local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`,
 	} {
 		c := &Client{base: "http://127.0.0.1", token: "secret", http: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -128,5 +128,35 @@ func TestManagementStatusRejectsInvalidFormalResponse(t *testing.T) {
 		if _, err := c.ManagementStatus(context.Background()); err == nil {
 			t.Fatalf("invalid management response was accepted: %s", body)
 		}
+	}
+}
+
+func TestManagementStatusToleratesAdditiveFieldsButRequiresKnownFields(t *testing.T) {
+	const body = `{"version":1,"instance_id":"instance","pid":1,"process_running":false,"local_api":{"listening":false,"future_listener":{"state":"idle"}},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","future_status":[1,{"ok":true}]}`
+	c := &Client{base: "http://127.0.0.1", token: "secret", http: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	status, err := c.ManagementStatus(context.Background())
+	if err != nil || status.Version != 1 || status.InstanceID != "instance" || status.PID != 1 || status.ProcessRunning || status.LocalAPI.Listening || status.TunnelState != v1.TunnelStopped || status.StartedAt.IsZero() || status.UpdatedAt.IsZero() {
+		t.Fatalf("additive response = %+v, %v", status, err)
+	}
+	for _, field := range []string{"version", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"} {
+		t.Run(field, func(t *testing.T) {
+			var wire map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(body), &wire); err != nil {
+				t.Fatal(err)
+			}
+			delete(wire, field)
+			data, err := json.Marshal(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.http.Transport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+			})
+			if _, err := c.ManagementStatus(context.Background()); err == nil {
+				t.Fatal("additive fields masked a missing required field")
+			}
+		})
 	}
 }

@@ -10,7 +10,11 @@ if ! printf '%s\n' "$go_version" | awk -F. '$1 == "go1" && ($2 > 27 || ($2 == 27
   exit 1
 fi
 arch=${1:-amd64}
-case "$arch" in amd64|arm64) ;; *) echo 'architecture must be amd64 or arm64' >&2; exit 1 ;; esac
+case "$arch" in amd64 | arm64) ;; *)
+  echo 'architecture must be amd64 or arm64' >&2
+  exit 1
+  ;;
+esac
 mkdir -p "$desktop/bin"
 echo "Building matching GAM CLI and native MyGo beta.9 UI for windows/$arch"
 cd "$root"

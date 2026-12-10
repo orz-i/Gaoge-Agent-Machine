@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
@@ -72,20 +73,7 @@ func Run(ctx context.Context, cfg Config) error {
 	for ctx.Err() == nil {
 		stateChanged(v1.TunnelConnecting)
 		started := time.Now()
-		conn, resp, dialErr := dialer.DialContext(ctx, endpoint, headers)
-		if dialErr != nil {
-			if resp != nil {
-				if closeErr := resp.Body.Close(); closeErr != nil {
-					dialErr = errors.Join(dialErr, closeErr)
-				}
-			}
-			err = fmt.Errorf("connect tunnel: %w", dialErr)
-		} else if ctx.Err() != nil {
-			closeTunnelConnection(conn)
-		} else {
-			stateChanged(v1.TunnelConnected)
-			err = serveConnection(ctx, conn, cfg)
-		}
+		err = connectTunnel(ctx, &dialer, endpoint, headers, cfg, stateChanged)
 		if ctx.Err() != nil {
 			break
 		}
@@ -104,7 +92,25 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		delay = min(delay*2, maxReconnectDelay)
 	}
-	return nil //nolint:nilerr // Run deliberately reconnects after connection errors and returns successfully only on cancellation.
+	return nil
+}
+
+func connectTunnel(ctx context.Context, dialer *websocket.Dialer, endpoint string, headers http.Header, cfg Config, stateChanged func(v1.TunnelState)) error {
+	conn, resp, dialErr := dialer.DialContext(ctx, endpoint, headers)
+	if dialErr != nil {
+		if resp != nil {
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				dialErr = errors.Join(dialErr, closeErr)
+			}
+		}
+		return fmt.Errorf("connect tunnel: %w", dialErr)
+	} else if ctx.Err() != nil {
+		closeTunnelConnection(conn)
+		return ctx.Err()
+	} else {
+		stateChanged(v1.TunnelConnected)
+		return serveConnection(ctx, conn, cfg)
+	}
 }
 
 type controlFrame struct {

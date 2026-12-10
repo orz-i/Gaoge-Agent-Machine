@@ -132,7 +132,7 @@ func guestUploadWithLimit(ctx context.Context, run guestRunFunc, id, name string
 	stream := &uploadStreamReader{src: countingReader{io.LimitReader(src, limit+1), count}}
 	err = guestFileWith(ctx, run, id, "write", name, stream, nil,
 		"--max-upload-bytes", strconv.FormatInt(limit, 10), "--chunked")
-	if stream.err != nil && stream.err != io.EOF {
+	if stream.err != nil && !errors.Is(stream.err, io.EOF) {
 		err = errors.Join(err, stream.err)
 	}
 	if count.n > limit {

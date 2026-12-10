@@ -6,6 +6,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
 )
 
@@ -110,27 +111,7 @@ func tasksView(w *workflowUI) {
 }
 
 func taskDetails(w *workflowUI) {
-	ui.Row().Style(s.Gap(8)).Children(func() {
-		for _, op := range []struct{ kind, label string }{{"query", "重试查询"}, {"output", "恢复输出"}, {"cancel", "取消任务…"}} {
-			ui.Button(op.label).Disabled(func() bool {
-				task, found := currentTask(w.state.Get())
-				return !found || !w.state.Get().Configured || task.Busy || (op.kind == "cancel" && task.Receipt.Terminal()) || (op.kind == "output" && task.Streaming)
-			}).OnClick(func() {
-				snapshot := w.state.Peek()
-				task, found := currentTask(snapshot)
-				if !found {
-					return
-				}
-				run := func() error { return w.actions.ManageTask(snapshot.ProfileGeneration, task.Key(), op.kind) }
-				if op.kind == "cancel" {
-					w.confirm("取消持久任务", "机器："+task.MachineID+"\n任务 ID："+task.ID+"\n将向服务端请求取消进程。请求响应不保证已取消；请查询最终结果。", run)
-				} else {
-					w.result(run())
-				}
-			})
-		}
-		ui.Button("停止观察输出").Disabled(func() bool { t, _ := currentTask(w.state.Get()); return !t.Streaming }).OnClick(w.actions.StopTaskOutput)
-	})
+	taskActions(w)
 	ui.Text(func() string {
 		t, found := currentTask(w.state.Get())
 		if !found {
@@ -179,4 +160,28 @@ func taskDetails(w *workflowUI) {
 			}).Style(s.Padding(8))
 		})
 	}
+}
+
+func taskActions(w *workflowUI) {
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		for _, op := range []struct{ kind, label string }{{"query", "重试查询"}, {"output", "恢复输出"}, {"cancel", "取消任务…"}} {
+			ui.Button(op.label).Disabled(func() bool {
+				task, found := currentTask(w.state.Get())
+				return !found || !w.state.Get().Configured || task.Busy || (op.kind == "cancel" && task.Receipt.Terminal()) || (op.kind == "output" && task.Streaming)
+			}).OnClick(func() {
+				snapshot := w.state.Peek()
+				task, found := currentTask(snapshot)
+				if !found {
+					return
+				}
+				run := func() error { return w.actions.ManageTask(snapshot.ProfileGeneration, task.Key(), op.kind) }
+				if op.kind == "cancel" {
+					w.confirm("取消持久任务", "机器："+task.MachineID+"\n任务 ID："+task.ID+"\n将向服务端请求取消进程。请求响应不保证已取消；请查询最终结果。", run)
+				} else {
+					w.result(run())
+				}
+			})
+		}
+		ui.Button("停止观察输出").Disabled(func() bool { t, _ := currentTask(w.state.Get()); return !t.Streaming }).OnClick(w.actions.StopTaskOutput)
+	})
 }

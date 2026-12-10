@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/workbench"
 )
 

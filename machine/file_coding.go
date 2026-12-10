@@ -31,11 +31,13 @@ var (
 	ErrFileTooLarge       = errors.New("file exceeds coding size limit")
 )
 
-type SearchFilesRequest = v1.SearchFilesRequest
-type SearchFileMatch = v1.SearchFileMatch
-type SearchFilesResponse = v1.SearchFilesResponse
-type PatchFileRequest = v1.PatchFileRequest
-type PatchFileResponse = v1.PatchFileResponse
+type (
+	SearchFilesRequest  = v1.SearchFilesRequest
+	SearchFileMatch     = v1.SearchFileMatch
+	SearchFilesResponse = v1.SearchFilesResponse
+	PatchFileRequest    = v1.PatchFileRequest
+	PatchFileResponse   = v1.PatchFileResponse
+)
 
 type codingFileError struct {
 	kind    error
@@ -160,42 +162,52 @@ func (m *Local) SearchFiles(ctx context.Context, req SearchFilesRequest) (out Se
 		query = strings.ToLower(query)
 	}
 	err = fs.WalkDir(root.FS(), filepath.ToSlash(req.Path), func(name string, entry fs.DirEntry, walkErr error) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if m.ctx.Err() != nil {
-			return ErrClosed
-		}
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.Name() == ".git" || entry.Name() == "node_modules" {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return nil
-		}
-		if req.Glob != "" {
-			target := name
-			if !strings.Contains(req.Glob, "/") {
-				target = path.Base(name)
-			}
-			if matched, _ := path.Match(req.Glob, target); !matched {
-				return nil
-			}
-		}
-		return m.searchFile(ctx, root, name, query, req, &out)
+		return m.searchEntry(ctx, root, req, query, &out, name, entry, walkErr)
 	})
 	if errors.Is(err, fs.SkipAll) {
 		err = nil
 	}
 	return out, err
+}
+
+func (m *Local) searchEntry(ctx context.Context, root *os.Root, req SearchFilesRequest, query string, out *SearchFilesResponse, name string, entry fs.DirEntry, walkErr error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.ctx.Err() != nil {
+		return ErrClosed
+	}
+	if walkErr != nil {
+		return walkErr
+	}
+	if entry.Name() == ".git" || entry.Name() == "node_modules" {
+		if entry.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	}
+	if entry.IsDir() {
+		return nil
+	}
+	if !entry.Type().IsRegular() {
+		return nil
+	}
+	matched, err := matchSearchFile(req.Glob, name)
+	if err != nil || !matched {
+		return err
+	}
+	return m.searchFile(ctx, root, name, query, req, out)
+}
+
+func matchSearchFile(glob, name string) (bool, error) {
+	if glob != "" {
+		target := name
+		if !strings.Contains(glob, "/") {
+			target = path.Base(name)
+		}
+		return path.Match(glob, target)
+	}
+	return true, nil
 }
 
 func (m *Local) searchFile(ctx context.Context, root *os.Root, name, query string, req SearchFilesRequest, out *SearchFilesResponse) (err error) {
@@ -219,6 +231,10 @@ func (m *Local) searchFile(ctx context.Context, root *os.Root, name, query strin
 	if len(data) > MaxSearchFileBytes || bytes.ContainsRune(data[:min(len(data), 8192)], 0) {
 		return nil
 	}
+	return scanSearchMatches(ctx, data, name, query, req, out)
+}
+
+func scanSearchMatches(ctx context.Context, data []byte, name, query string, req SearchFilesRequest, out *SearchFilesResponse) error {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 4096), MaxSearchFileBytes+1)
 	for line := 1; scanner.Scan(); line++ {
@@ -289,50 +305,18 @@ func (m *Local) PatchFile(ctx context.Context, req PatchFileRequest) (out PatchF
 	}
 	defer func() { err = errors.Join(err, parent.Close()) }()
 	base := filepath.Base(name)
-	info, err := parent.Stat(base)
+	data, info, err := m.readPatchSource(ctx, parent, base)
 	if err != nil {
 		return out, err
 	}
-	if !info.Mode().IsRegular() {
-		return out, &codingFileError{ErrInvalidFileRequest, "patch requires a regular text file"}
-	}
-	if info.Size() > MaxPatchFileBytes {
-		return out, ErrFileTooLarge
-	}
-	f, err := parent.Open(base)
+	data, count, err := replacePatchText(data, req)
 	if err != nil {
 		return out, err
 	}
-	info, statErr := f.Stat()
-	if statErr != nil || !info.Mode().IsRegular() {
-		return out, errors.Join(statErr, &codingFileError{ErrInvalidFileRequest, "patch requires a regular text file"}, f.Close())
-	}
-	data, readErr := io.ReadAll(io.LimitReader(codingReader{ctx, m, f}, MaxPatchFileBytes+1))
-	if err = errors.Join(readErr, f.Close()); err != nil {
-		return out, err
-	}
-	if len(data) > MaxPatchFileBytes {
-		return out, ErrFileTooLarge
-	}
-	if bytes.ContainsRune(data, 0) {
-		return out, &codingFileError{ErrInvalidFileRequest, "patch requires a regular text file"}
-	}
-	count := bytes.Count(data, []byte(req.OldText))
-	if count == 0 {
-		return out, &codingFileError{ErrConflict, "old_text not found"}
-	}
-	if count > 1 && !req.ReplaceAll {
-		return out, &codingFileError{ErrConflict, "old_text is ambiguous; provide more context or set replace_all"}
-	}
-	size := int64(len(data)) + int64(count)*(int64(len(req.NewText))-int64(len(req.OldText)))
-	if size > MaxPatchFileBytes {
-		return out, ErrFileTooLarge
-	}
-	data = bytes.ReplaceAll(data, []byte(req.OldText), []byte(req.NewText))
 	var token [16]byte
 	rand.Read(token[:])
 	tmp := ".gam-patch-" + hex.EncodeToString(token[:])
-	f, err = parent.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := parent.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return out, err
 	}
@@ -341,14 +325,7 @@ func (m *Local) PatchFile(ctx context.Context, req PatchFileRequest) (out PatchF
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	_, err = io.Copy(f, codingReader{ctx, m, bytes.NewReader(data)})
-	if err == nil {
-		err = f.Chmod(info.Mode().Perm())
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
+	if err = m.writePatchContents(ctx, f, data, info.Mode().Perm()); err != nil {
 		return out, err
 	}
 	m.mu.RLock()
@@ -362,5 +339,64 @@ func (m *Local) PatchFile(ctx context.Context, req PatchFileRequest) (out PatchF
 	if err = parent.Rename(tmp, base); err != nil {
 		return out, err
 	}
-	return PatchFileResponse{Path: filepath.ToSlash(name), Replacements: count, Bytes: size}, nil
+	return PatchFileResponse{Path: filepath.ToSlash(name), Replacements: count, Bytes: int64(len(data))}, nil
+}
+
+func (m *Local) readPatchSource(ctx context.Context, parent *os.Root, base string) ([]byte, os.FileInfo, error) {
+	info, err := parent.Stat(base)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, &codingFileError{ErrInvalidFileRequest, "patch requires a regular text file"}
+	}
+	if info.Size() > MaxPatchFileBytes {
+		return nil, nil, ErrFileTooLarge
+	}
+	f, err := parent.Open(base)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, statErr := f.Stat()
+	if statErr != nil || !info.Mode().IsRegular() {
+		return nil, nil, errors.Join(statErr, &codingFileError{ErrInvalidFileRequest, "patch requires a regular text file"}, f.Close())
+	}
+	data, readErr := io.ReadAll(io.LimitReader(codingReader{ctx, m, f}, MaxPatchFileBytes+1))
+	if err := errors.Join(readErr, f.Close()); err != nil {
+		return nil, nil, err
+	}
+	if len(data) > MaxPatchFileBytes {
+		return nil, nil, ErrFileTooLarge
+	}
+	if bytes.ContainsRune(data, 0) {
+		return nil, nil, &codingFileError{ErrInvalidFileRequest, "patch requires a regular text file"}
+	}
+	return data, info, nil
+}
+
+func replacePatchText(data []byte, req PatchFileRequest) ([]byte, int, error) {
+	count := bytes.Count(data, []byte(req.OldText))
+	if count == 0 {
+		return nil, 0, &codingFileError{ErrConflict, "old_text not found"}
+	}
+	if count > 1 && !req.ReplaceAll {
+		return nil, 0, &codingFileError{ErrConflict, "old_text is ambiguous; provide more context or set replace_all"}
+	}
+	size := int64(len(data)) + int64(count)*(int64(len(req.NewText))-int64(len(req.OldText)))
+	if size > MaxPatchFileBytes {
+		return nil, 0, ErrFileTooLarge
+	}
+	data = bytes.ReplaceAll(data, []byte(req.OldText), []byte(req.NewText))
+	return data, count, nil
+}
+
+func (m *Local) writePatchContents(ctx context.Context, f *os.File, data []byte, mode os.FileMode) error {
+	_, err := io.Copy(f, codingReader{ctx, m, bytes.NewReader(data)})
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }

@@ -38,18 +38,23 @@ type workflowFake struct {
 func (f *workflowFake) CreateMachine(ctx context.Context, r v1.CreateMachine) (v1.Machine, error) {
 	return f.create(ctx, r)
 }
+
 func (f *workflowFake) StartMachine(ctx context.Context, id string) error {
 	return f.lifecycle(ctx, "start", id)
 }
+
 func (f *workflowFake) StopMachine(ctx context.Context, id string) error {
 	return f.lifecycle(ctx, "stop", id)
 }
+
 func (f *workflowFake) RemoveMachine(ctx context.Context, id string) error {
 	return f.lifecycle(ctx, "remove", id)
 }
+
 func (f *workflowFake) ListWorkspaces(ctx context.Context) ([]v1.Workspace, error) {
 	return f.workspaces(ctx, "list", "")
 }
+
 func (f *workflowFake) CreateWorkspace(ctx context.Context) (v1.Workspace, error) {
 	r, err := f.workspaces(ctx, "create", "")
 	if len(r) == 0 {
@@ -57,43 +62,56 @@ func (f *workflowFake) CreateWorkspace(ctx context.Context) (v1.Workspace, error
 	}
 	return r[0], err
 }
+
 func (f *workflowFake) RemoveWorkspace(ctx context.Context, id string) error {
 	_, err := f.workspaces(ctx, "remove", id)
 	return err
 }
+
 func (f *workflowFake) List(ctx context.Context, mid, p string) ([]v1.Entry, error) {
 	return f.list(ctx, mid, p)
 }
+
 func (f *workflowFake) MkdirAll(ctx context.Context, mid, p string) error {
 	return f.file(ctx, "mkdir", mid, p)
 }
+
 func (f *workflowFake) RemoveFile(ctx context.Context, mid, p string) error {
 	return f.file(ctx, "remove", mid, p)
 }
+
 func (f *workflowFake) SearchFiles(ctx context.Context, mid string, r v1.SearchFilesRequest) (v1.SearchFilesResponse, error) {
 	return f.search(ctx, mid, r)
 }
+
 func (f *workflowFake) PatchFile(ctx context.Context, mid string, r v1.PatchFileRequest) (v1.PatchFileResponse, error) {
 	return f.patch(ctx, mid, r)
 }
+
 func (f *workflowFake) Upload(ctx context.Context, mid, p string, src io.Reader) (int64, error) {
 	return f.upload(ctx, mid, p, src)
 }
+
 func (f *workflowFake) Download(ctx context.Context, mid, p string, dst io.Writer) (int64, error) {
 	return f.download(ctx, mid, p, dst)
 }
+
 func (f *workflowFake) SubmitOperation(ctx context.Context, mid, id string, r v1.OperationRequest) (v1.OperationReceipt, error) {
 	return f.submit(ctx, mid, id, r)
 }
+
 func (f *workflowFake) QueryOperation(ctx context.Context, mid, id string) (v1.OperationReceipt, error) {
 	return f.query(ctx, mid, id)
 }
+
 func (f *workflowFake) CancelOperation(ctx context.Context, mid, id string) (v1.OperationReceipt, error) {
 	return f.cancel(ctx, mid, id)
 }
+
 func (f *workflowFake) ReadOutput(ctx context.Context, mid, id, stream string, offset int64, limit int) (v1.OutputChunk, error) {
 	return f.output(ctx, mid, id, stream, offset, limit)
 }
+
 func (f *workflowFake) Events(ctx context.Context, mid, id string, stdout, stderr int64) (OperationEvents, error) {
 	return f.events(ctx, mid, id, stdout, stderr)
 }
@@ -111,8 +129,8 @@ func workflowController(t *testing.T, fake WorkflowAPI) (*Controller, chan Snaps
 	a := &workflowTestAPI{workflows: fake}
 	a.read = func(context.Context) Snapshot {
 		return Snapshot{Machines: []Machine{
-			{ID: "m-1", Backend: "container", State: "running", Workspace: "w-1", Terminal: true},
-			{ID: "m-2", Backend: "container", State: "running", Workspace: "w-2", Terminal: true},
+			{ID: "m-1", Backend: "docker", State: "running", Workspace: "w-1", Terminal: true},
+			{ID: "m-2", Backend: "docker", State: "running", Workspace: "w-2", Terminal: true},
 			{ID: "local", Backend: "local", State: "running", Workspace: "local"},
 		}}
 	}
@@ -128,17 +146,42 @@ func workflowController(t *testing.T, fake WorkflowAPI) (*Controller, chan Snaps
 	return c, states
 }
 
+func TestMachinePredicatesAcceptFormalDockerBackend(t *testing.T) {
+	machine := Machine{ID: "docker-machine", Backend: "docker", State: "running", Terminal: true}
+	if !MachineEligible(machine) || !ContainerMachine(machine) {
+		t.Fatal("formal docker backend was rejected")
+	}
+	machine.Terminal = false
+	if MachineEligible(machine) {
+		t.Fatal("docker machine without terminal capability was accepted")
+	}
+}
+
 func TestWorkflowLifecycleAndWorkspacesUseExactTargets(t *testing.T) {
 	calls := make(chan string, 20)
+	machineRelease := make(chan struct{})
 	f := &workflowFake{
-		create: func(_ context.Context, r v1.CreateMachine) (v1.Machine, error) {
+		create: func(ctx context.Context, r v1.CreateMachine) (v1.Machine, error) {
 			if r.Workspace != "w-1" || r.Image != "allowed:image" {
 				t.Errorf("create = %+v", r)
 			}
 			calls <- "create"
-			return v1.Machine{ID: "created"}, nil
+			select {
+			case <-machineRelease:
+				return v1.Machine{ID: "created"}, nil
+			case <-ctx.Done():
+				return v1.Machine{}, ctx.Err()
+			}
 		},
-		lifecycle: func(_ context.Context, kind, id string) error { calls <- kind + ":" + id; return nil },
+		lifecycle: func(ctx context.Context, kind, id string) error {
+			calls <- kind + ":" + id
+			select {
+			case <-machineRelease:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
 		workspaces: func(_ context.Context, kind, id string) ([]v1.Workspace, error) {
 			calls <- kind + ":" + id
 			return []v1.Workspace{{ID: "w-1"}, {ID: "local"}}, nil
@@ -161,6 +204,7 @@ func TestWorkflowLifecycleAndWorkspacesUseExactTargets(t *testing.T) {
 		if got := await(t, calls); got != want {
 			t.Fatalf("call = %q, want %q", got, want)
 		}
+		machineRelease <- struct{}{}
 		waitSnapshot(t, states, func(s Snapshot) bool {
 			return s.Revision > started.Revision && !s.MachineAction.Busy && s.MachineAction.Message != ""
 		})
@@ -247,17 +291,19 @@ func TestWorkflowFilesTransferSearchPatchAndBounds(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "source")
 	dest := filepath.Join(dir, "dest")
-	if err := os.WriteFile(source, []byte("payload"), 0600); err != nil {
+	if err := os.WriteFile(source, []byte("payload"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dest, []byte("old destination"), 0600); err != nil {
+	if err := os.WriteFile(dest, []byte("old destination"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, cmd := range []FileCommand{
-		{Kind: "mkdir", Path: "src/new"}, {Kind: "remove", Path: "src/a"},
+		{Kind: "mkdir", Path: "src/new"},
+		{Kind: "remove", Path: "src/a"},
 		{Kind: "search", Path: "src", Search: v1.SearchFilesRequest{Query: "token"}},
 		{Kind: "patch", Path: "src/a", Patch: v1.PatchFileRequest{OldText: "old", NewText: "new"}},
-		{Kind: "upload", Path: "src/a", LocalPath: source}, {Kind: "download", Path: "src/a", LocalPath: dest},
+		{Kind: "upload", Path: "src/a", LocalPath: source},
+		{Kind: "download", Path: "src/a", LocalPath: dest},
 	} {
 		before := controllerSnapshot(t, c)
 		cmd.Target = before.Target()
@@ -266,7 +312,10 @@ func TestWorkflowFilesTransferSearchPatchAndBounds(t *testing.T) {
 		}
 		await(t, called)
 		s = waitSnapshot(t, states, func(s Snapshot) bool { return s.Revision > before.Revision && !s.Files.Action.Busy })
-		b, _ := json.Marshal(s)
+		b, marshalErr := json.Marshal(s)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
 		if strings.Contains(string(b), "fixture-token") {
 			t.Fatal("snapshot leaked credential")
 		}
@@ -276,17 +325,23 @@ func TestWorkflowFilesTransferSearchPatchAndBounds(t *testing.T) {
 		t.Fatalf("download %q %v", b, err)
 	}
 	f.download = func(_ context.Context, _, _ string, w io.Writer) (int64, error) {
-		_, _ = io.WriteString(w, "partial")
+		writeFixture(t, w, "partial")
 		return 7, errors.New("fixture-token")
 	}
 	if _, err := downloadFile(context.Background(), f, FileCommand{LocalPath: dest}); err == nil {
 		t.Fatal("download failure lost")
 	}
-	b, _ = os.ReadFile(dest)
+	b, err = os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(b) != "download" {
 		t.Fatal("failed download replaced destination")
 	}
-	left, _ := filepath.Glob(filepath.Join(dir, ".gam-download-*"))
+	left, err := filepath.Glob(filepath.Join(dir, ".gam-download-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(left) != 0 {
 		t.Fatal("partial download leaked")
 	}
@@ -363,7 +418,11 @@ func TestWorkflowTaskUnknownCancelQueryAndNoReplay(t *testing.T) {
 			return v1.OperationReceipt{}, errors.New("fixture-token")
 		},
 		query: func(_ context.Context, _, id string) (v1.OperationReceipt, error) {
-			state := queryState.Load().(v1.OperationState)
+			state, ok := queryState.Load().(v1.OperationState)
+			if !ok {
+				t.Error("invalid fixture query state")
+				return v1.OperationReceipt{}, errors.New("invalid fixture state")
+			}
 			r := v1.OperationReceipt{ID: id, State: state}
 			if r.Terminal() {
 				n := 23
@@ -402,21 +461,24 @@ func TestWorkflowTaskUnknownCancelQueryAndNoReplay(t *testing.T) {
 		t.Fatal("missing cancelling state")
 	}
 	close(release)
-	waitSnapshot(t, states, func(s Snapshot) bool {
-		return s.Revision > cancelling.Revision && len(s.Tasks) == 1 && !s.Tasks[0].Busy && !s.Tasks[0].CancelPending && s.Tasks[0].Unconfirmed
+	s = waitSnapshot(t, states, func(s Snapshot) bool {
+		return s.Revision > cancelling.Revision && len(s.Tasks) == 1 && !s.Tasks[0].Busy && !s.Tasks[0].CancelPending && s.Tasks[0].Unconfirmed && s.Tasks[0].Receipt.State == v1.OperationUnknown
 	})
 	queryState.Store(v1.OperationFailed)
+	beforeQuery := controllerSnapshot(t, c).Revision
 	if err := c.ManageTask(target.Profile, key, "query"); err != nil {
 		t.Fatal(err)
 	}
-	querying := controllerSnapshot(t, c)
 	s = waitSnapshot(t, states, func(s Snapshot) bool {
-		return s.Revision > querying.Revision && len(s.Tasks) == 1 && !s.Tasks[0].Busy && s.Tasks[0].Receipt.Terminal()
+		return s.Revision > beforeQuery && len(s.Tasks) == 1 && !s.Tasks[0].Busy && s.Tasks[0].Receipt.Terminal()
 	})
 	if got := s.Tasks[0]; got.Unconfirmed || got.CancelPending || got.Receipt.ExitCode == nil || *got.Receipt.ExitCode != 23 {
 		t.Fatalf("receipt=%+v", got)
 	}
-	b, _ := json.Marshal(s)
+	b, marshalErr := json.Marshal(s)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
 	if strings.Contains(string(b), "fixture-token") {
 		t.Fatal("error leaked token")
 	}
@@ -471,9 +533,10 @@ func TestWorkflowTaskSSEReconnectUsesConsumedStdoutStderrOffsets(t *testing.T) {
 			}
 			data := ""
 			if stream == "stdout" {
-				if offset == 0 {
+				switch offset {
+				case 0:
 					data = "a"
-				} else if offset == 3 {
+				case 3:
 					data = "d"
 				}
 			} else if offset == 0 {
@@ -571,7 +634,9 @@ func TestWorkflowTaskObservationClosesStreamWithoutCancel(t *testing.T) {
 			case "task":
 				c.SelectTask("")
 			case "profile":
-				_ = c.Connect(testProfile(t, "replacement"))
+				if err := c.Connect(testProfile(t, "replacement")); err != nil {
+					t.Fatal(err)
+				}
 			case "disconnect":
 				c.Disconnect()
 			case "close":

@@ -1,0 +1,100 @@
+name: Desktop
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: desktop
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: "1"
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+      - name: Enable Windows race compiler
+        run: '"C:\msys64\mingw64\bin" >> $env:GITHUB_PATH'
+      - name: Install pinned desktop linter
+        working-directory: .
+        run: ./scripts/install-quality-tools.ps1 -Tools golangci-lint
+      - name: Strict desktop lint
+        run: ../.cache/quality/bin/golangci-lint.exe run --config ../.golangci.yml ./...
+      - name: Independent desktop tests, including native tester and terminal DLL
+        run: go test -count=1 ./...
+      - name: Vet desktop module
+        run: go vet ./...
+      - name: Race desktop controllers and native views
+        run: go test -race -count=1 ./internal/app ./internal/workbench
+      - name: Exercise pinned MyGo terminal plugin
+        run: go test github.com/egoist/mygo/plugins/terminal -run 'TestKeys|TestPaint' -count=1
+      - name: Build desktop module
+        run: go build -trimpath -o bin/gam-workbench.exe ./cmd/gam-workbench
+      - name: Build and verify portable beta.9 bundle and matching GAM
+        working-directory: .
+        run: ./scripts/build-workbench.ps1 -Arch amd64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: workbench-windows-amd64
+          path: |
+            desktop/bin/portable/gam-workbench-windows-amd64.zip
+            desktop/bin/portable/windows-amd64/BUNDLE.json
+          if-no-files-found: error
+
+  compile:
+    name: Compile only (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      GOFLAGS: -mod=readonly
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+      - name: Compile desktop packages without native execution
+        run: go build ./...
+      - name: Compile desktop tests without claiming native acceptance
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'desktop-tests'
+          New-Item -ItemType Directory -Force -Path $output | Out-Null
+          $index = 0
+          foreach ($package in (go list ./...)) {
+            if ($LASTEXITCODE -ne 0) { throw "go list failed: $LASTEXITCODE" }
+            $index++
+            go test -c -o (Join-Path $output "$index.test") $package
+            if ($LASTEXITCODE -ne 0) { throw "test compilation failed for $package" }
+          }

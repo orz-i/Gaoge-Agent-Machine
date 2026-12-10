@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
 )
@@ -22,7 +24,10 @@ import (
 // no independent PTY or local shell is used by this fixture.
 func terminalFixture(t *testing.T, serve func(*websocket.Conn)) *client.Client {
 	t.Helper()
+	var handlers sync.WaitGroup
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
 		if r.URL.Path != "/v1/machines/m-1/terminal" || r.Header.Get("Authorization") != "Bearer fixture-token" {
 			t.Errorf("unexpected terminal request: %s, auth matches: %v", r.URL.Path, r.Header.Get("Authorization") == "Bearer fixture-token")
 			http.Error(w, "unexpected request", http.StatusUnauthorized)
@@ -33,12 +38,21 @@ func terminalFixture(t *testing.T, serve func(*websocket.Conn)) *client.Client {
 			t.Error(err)
 			return
 		}
-		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		defer closeFixture(t, conn)
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Error(err)
+			return
+		}
 		serve(conn)
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		server.Close()
+		handlers.Wait() // Upgraded WebSockets are not joined by httptest.Server.Close.
+	})
 	c, err := client.New(server.URL, "fixture-token")
 	if err != nil {
 		t.Fatal(err)
@@ -94,8 +108,10 @@ func TestTerminalWebSocketStreamAndObservedExit(t *testing.T) {
 		}
 		frames <- resize
 		for _, msg := range []v1.TerminalMessage{
-			{Type: "output"}, {Type: "output", Data: output[:7]},
-			{Type: "output", Data: output[7:]}, {Type: "exit", Result: &result},
+			{Type: "output"},
+			{Type: "output", Data: output[:7]},
+			{Type: "output", Data: output[7:]},
+			{Type: "exit", Result: &result},
 		} {
 			if err := ws.WriteJSON(msg); err != nil {
 				serverErr <- err
@@ -110,7 +126,7 @@ func TestTerminalWebSocketStreamAndObservedExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer closeFixture(t, conn)
 	start := await(t, frames)
 	if start.Type != "start" || start.Cols != 103 || start.Rows != 29 || start.Command == nil || len(start.Command.Args) != 0 || start.Command.Dir != "" {
 		t.Fatalf("initial frame = %+v", start)
@@ -137,7 +153,7 @@ func TestTerminalWebSocketStreamAndObservedExit(t *testing.T) {
 		n, err := conn.Read(buf)
 		received = append(received, buf[:n]...)
 		if err != nil {
-			if err != io.EOF {
+			if !errors.Is(err, io.EOF) {
 				t.Fatal(err)
 			}
 			break
@@ -157,7 +173,7 @@ func TestTerminalWebSocketStreamAndObservedExit(t *testing.T) {
 		t.Fatalf("observed outcome = %+v", outcome)
 	}
 	outcome.Result.ExitCode = 0
-	_ = conn.Close()
+	closeFixture(t, conn)
 	if conn.Outcome().Result.ExitCode != 23 || conn.Outcome().Closed {
 		t.Fatal("caller or transport Close overwrote observed process result")
 	}
@@ -174,11 +190,22 @@ func TestTerminalWebSocketDisconnectAndServerError(t *testing.T) {
 				}
 				switch ending {
 				case "error":
-					_ = ws.WriteJSON(v1.TerminalMessage{Type: "error", Error: &v1.Error{Code: "failed", Message: "fixture failed"}})
+					if err := ws.WriteJSON(v1.TerminalMessage{Type: "error", Error: &v1.Error{Code: "failed", Message: "fixture failed"}}); err != nil {
+						t.Error(err)
+					}
 				case "invalid-exit":
-					_ = ws.WriteJSON(v1.TerminalMessage{Type: "exit"})
+					if err := ws.WriteJSON(v1.TerminalMessage{Type: "exit"}); err != nil {
+						t.Error(err)
+					}
 				case "oversize":
-					_ = ws.WriteJSON(v1.TerminalMessage{Type: "output", Data: make([]byte, 256<<10)})
+					if err := ws.WriteJSON(v1.TerminalMessage{Type: "output", Data: make([]byte, 256<<10)}); err != nil {
+						// The reader rejects the frame header before the oversized payload
+						// finishes writing, so a socket write failure is expected.
+						var networkErr net.Error
+						if !errors.As(err, &networkErr) {
+							t.Error(err)
+						}
+					}
 				}
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -187,7 +214,7 @@ func TestTerminalWebSocketDisconnectAndServerError(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer closeFixture(t, conn)
 			if _, err := io.ReadAll(conn); err == nil {
 				t.Fatal("unexpected disconnect/error became successful EOF")
 			}
@@ -225,7 +252,7 @@ func TestTerminalWebSocketCloseAndCancelInterruptReads(t *testing.T) {
 				// A concurrent WebSocket reader may report the expected local
 				// close as "use of closed network connection"; prompt closure,
 				// not that transport detail, is the contract under test.
-				_ = conn.Close()
+				closeFixture(t, conn)
 			} else {
 				cancel()
 			}
@@ -235,7 +262,7 @@ func TestTerminalWebSocketCloseAndCancelInterruptReads(t *testing.T) {
 			if err := await(t, serverClosed); err == nil {
 				t.Fatal("server WebSocket was not closed")
 			}
-			_ = conn.Close()
+			closeFixture(t, conn)
 			if outcome := conn.Outcome(); outcome.Result != nil || (action == "close" && !outcome.Closed) {
 				t.Fatalf("local termination invented exit: %+v", outcome)
 			}
@@ -284,7 +311,7 @@ func TestTerminalDimensionsAndWriteFailureCounts(t *testing.T) {
 		return nil
 	}}
 	conn := fakeConn(s)
-	defer conn.Close()
+	defer closeFixture(t, conn)
 	for _, dims := range [][2]int{{0, 24}, {80, 0}, {-1, 24}, {80, -1}, {65536, 24}, {80, 65536}} {
 		if err := conn.Resize(dims[0], dims[1]); err == nil {
 			t.Fatalf("accepted resize %v", dims)
@@ -315,7 +342,7 @@ func TestTerminalPullReadsAndDataWithError(t *testing.T) {
 		return v1.TerminalMessage{Type: "output", Data: []byte("abc")}, sentinel
 	}}
 	conn := fakeConn(s)
-	defer conn.Close()
+	defer closeFixture(t, conn)
 	if n, err := conn.Read(nil); n != 0 || err != nil || calls != 0 {
 		t.Fatal("zero read pulled a frame")
 	}
@@ -336,11 +363,11 @@ func TestTerminalPullReadsAndDataWithError(t *testing.T) {
 
 func TestTerminalObservedExitSurvivesConcurrentTransportFailure(t *testing.T) {
 	conn := fakeConn(&fakeTerminalStream{})
-	defer conn.Close()
+	defer closeFixture(t, conn)
 	sentinel := errors.New("writer disconnected")
 	conn.finish(TerminalOutcome{Err: sentinel})
 	conn.finish(TerminalOutcome{Result: &v1.ProcessResult{ExitCode: 31}})
-	if got := conn.Outcome(); got.Result == nil || got.Result.ExitCode != 31 || got.Err != sentinel {
+	if got := conn.Outcome(); got.Result == nil || got.Result.ExitCode != 31 || !errors.Is(got.Err, sentinel) {
 		t.Fatalf("observed exit or transport evidence lost: %+v", got)
 	}
 }
@@ -360,7 +387,7 @@ func TestTerminalCloseUnblocksWriteAndResizeFailures(t *testing.T) {
 			}
 			var wg sync.WaitGroup
 			for range 8 {
-				wg.Go(func() { _ = conn.Close() })
+				wg.Go(func() { closeFixture(t, conn) })
 			}
 			wg.Wait()
 			if s.closed.Load() != 1 || conn.Outcome().Result != nil {

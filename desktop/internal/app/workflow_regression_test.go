@@ -44,12 +44,15 @@ type regressionWorkflowAPI struct {
 func (f *regressionWorkflowAPI) CreateMachine(ctx context.Context, req v1.CreateMachine) (v1.Machine, error) {
 	return f.createMachine(ctx, req)
 }
+
 func (f *regressionWorkflowAPI) StartMachine(ctx context.Context, id string) error {
 	return f.startMachine(ctx, id)
 }
+
 func (f *regressionWorkflowAPI) StopMachine(ctx context.Context, id string) error {
 	return f.stopMachine(ctx, id)
 }
+
 func (f *regressionWorkflowAPI) RemoveMachine(ctx context.Context, id string) error {
 	return f.removeMachine(ctx, id)
 }
@@ -57,45 +60,59 @@ func (f *regressionWorkflowAPI) RemoveMachine(ctx context.Context, id string) er
 func (f *regressionWorkflowAPI) ListWorkspaces(ctx context.Context) ([]v1.Workspace, error) {
 	return f.workspaceList(ctx)
 }
+
 func (f *regressionWorkflowAPI) CreateWorkspace(ctx context.Context) (v1.Workspace, error) {
 	return f.workspaceCreate(ctx)
 }
+
 func (f *regressionWorkflowAPI) RemoveWorkspace(ctx context.Context, id string) error {
 	return f.workspaceRemove(ctx, id)
 }
+
 func (f *regressionWorkflowAPI) List(ctx context.Context, mid, name string) ([]v1.Entry, error) {
 	return f.list(ctx, mid, name)
 }
+
 func (f *regressionWorkflowAPI) MkdirAll(ctx context.Context, mid, name string) error {
 	return f.mkdir(ctx, mid, name)
 }
+
 func (f *regressionWorkflowAPI) RemoveFile(ctx context.Context, mid, name string) error {
 	return f.remove(ctx, mid, name)
 }
+
 func (f *regressionWorkflowAPI) Upload(ctx context.Context, mid, name string, src io.Reader) (int64, error) {
 	return f.upload(ctx, mid, name, src)
 }
+
 func (f *regressionWorkflowAPI) Download(ctx context.Context, mid, name string, dst io.Writer) (int64, error) {
 	return f.download(ctx, mid, name, dst)
 }
+
 func (f *regressionWorkflowAPI) SearchFiles(ctx context.Context, mid string, req v1.SearchFilesRequest) (v1.SearchFilesResponse, error) {
 	return f.search(ctx, mid, req)
 }
+
 func (f *regressionWorkflowAPI) PatchFile(ctx context.Context, mid string, req v1.PatchFileRequest) (v1.PatchFileResponse, error) {
 	return f.patch(ctx, mid, req)
 }
+
 func (f *regressionWorkflowAPI) SubmitOperation(ctx context.Context, mid, id string, req v1.OperationRequest) (v1.OperationReceipt, error) {
 	return f.submit(ctx, mid, id, req)
 }
+
 func (f *regressionWorkflowAPI) QueryOperation(ctx context.Context, mid, id string) (v1.OperationReceipt, error) {
 	return f.query(ctx, mid, id)
 }
+
 func (f *regressionWorkflowAPI) CancelOperation(ctx context.Context, mid, id string) (v1.OperationReceipt, error) {
 	return f.cancel(ctx, mid, id)
 }
+
 func (f *regressionWorkflowAPI) ReadOutput(ctx context.Context, mid, id, stream string, offset int64, limit int) (v1.OutputChunk, error) {
 	return f.output(ctx, mid, id, stream, offset, limit)
 }
+
 func (f *regressionWorkflowAPI) Events(ctx context.Context, mid, id string, stdout, stderr int64) (OperationEvents, error) {
 	return f.events(ctx, mid, id, stdout, stderr)
 }
@@ -107,9 +124,10 @@ func (f *regressionAppAPI) Close()                 {}
 func (f *regressionAppAPI) Read(context.Context) Snapshot {
 	return Snapshot{Machines: []Machine{
 		{ID: "local", Backend: "local", State: "running", Workspace: "local", Terminal: true},
-		{ID: "container", Backend: "container", State: "stopped", Workspace: "gam-workspace-test"},
+		{ID: "container", Backend: "docker", State: "stopped", Workspace: "gam-workspace-test"},
 	}}
 }
+
 func (f *regressionAppAPI) OpenTerminal(context.Context, string, int, int) (*TerminalConn, error) {
 	return nil, errors.New("unexpected terminal open")
 }
@@ -231,7 +249,7 @@ func TestWorkflowRegressionFilesAndLocalTransfer(t *testing.T) {
 	waitSnapshot(t, states, func(s Snapshot) bool { return s.Files.Loaded && !s.Files.Action.Busy })
 	localDir := t.TempDir()
 	source, dest := filepath.Join(localDir, "source.txt"), filepath.Join(localDir, "destination.txt")
-	if err := os.WriteFile(source, []byte("source bytes"), 0600); err != nil {
+	if err := os.WriteFile(source, []byte("source bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, cmd := range []FileCommand{
@@ -314,6 +332,7 @@ func (s *regressionEvents) Next() (v1.OutputEvent, error) {
 	}
 	return v1.OutputEvent{}, io.EOF
 }
+
 func (s *regressionEvents) Close() error {
 	s.once.Do(func() {
 		if s.closed != nil {
@@ -477,7 +496,7 @@ func TestWorkflowRegressionMachineLifecycleRetainsWorkspace(t *testing.T) {
 }
 
 func TestWorkflowRegressionCancelRequiresObservedOutcome(t *testing.T) {
-	var submits, cancels atomic.Int32
+	var submits, cancels, queries atomic.Int32
 	api := &regressionWorkflowAPI{
 		submit: func(_ context.Context, mid, id string, _ v1.OperationRequest) (v1.OperationReceipt, error) {
 			submits.Add(1)
@@ -488,7 +507,14 @@ func TestWorkflowRegressionCancelRequiresObservedOutcome(t *testing.T) {
 			return v1.OperationReceipt{ID: id, MachineID: mid, State: v1.OperationRunning}, nil
 		},
 		query: func(_ context.Context, mid, id string) (v1.OperationReceipt, error) {
-			return v1.OperationReceipt{ID: id, MachineID: mid, State: v1.OperationCancelled}, nil
+			switch queries.Add(1) {
+			case 1:
+				return v1.OperationReceipt{ID: id, MachineID: mid, State: v1.OperationRunning}, nil
+			case 2:
+				return v1.OperationReceipt{}, errors.New("query acknowledgement lost")
+			default:
+				return v1.OperationReceipt{ID: id, MachineID: mid, State: v1.OperationCancelled}, nil
+			}
 		},
 	}
 	c, states := regressionController(t, api)
@@ -502,13 +528,27 @@ func TestWorkflowRegressionCancelRequiresObservedOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = waitSnapshot(t, states, func(s Snapshot) bool { return !s.Tasks[0].Busy && s.Tasks[0].Receipt.State == v1.OperationRunning })
-	if s.Tasks[0].Receipt.Terminal() || s.Tasks[0].CancelPending {
-		t.Fatal("cancel acknowledgement fabricated an exit or remained pending")
+	if s.Tasks[0].Receipt.Terminal() || !s.Tasks[0].CancelPending {
+		t.Fatal("cancel acknowledgement must remain pending until an observed terminal receipt")
+	}
+	for _, uncertain := range []bool{false, true} {
+		before := controllerSnapshot(t, c).Revision
+		if err := c.ManageTask(target.Profile, key, "query"); err != nil {
+			t.Fatal(err)
+		}
+		s = waitSnapshot(t, states, func(s Snapshot) bool { return s.Revision > before && !s.Tasks[0].Busy })
+		task := s.Tasks[0]
+		if !task.CancelPending || task.Receipt.Terminal() || task.Unconfirmed != uncertain {
+			t.Fatalf("query cleared acknowledged cancellation or invented an outcome: %+v", task)
+		}
 	}
 	if err := c.ManageTask(target.Profile, key, "query"); err != nil {
 		t.Fatal(err)
 	}
-	waitSnapshot(t, states, func(s Snapshot) bool { return s.Tasks[0].Receipt.State == v1.OperationCancelled })
+	final := waitSnapshot(t, states, func(s Snapshot) bool { return s.Tasks[0].Receipt.State == v1.OperationCancelled && !s.Tasks[0].Busy })
+	if final.Tasks[0].CancelPending || final.Tasks[0].Unconfirmed {
+		t.Fatal("observed cancellation did not clear pending state")
+	}
 	if submits.Load() != 1 || cancels.Load() != 1 {
 		t.Fatalf("submit/cancel = %d/%d", submits.Load(), cancels.Load())
 	}

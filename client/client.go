@@ -147,6 +147,10 @@ func (c *Client) ManagementStatus(ctx context.Context) (status v1.ConnectStatus,
 	if err != nil || len(body) > maxStatusBytes {
 		return v1.ConnectStatus{}, errors.New("invalid management status")
 	}
+	return decodeManagementStatus(body)
+}
+
+func decodeManagementStatus(body []byte) (v1.ConnectStatus, error) {
 	var wire struct {
 		Version        *int    `json:"version"`
 		InstanceID     *string `json:"instance_id"`
@@ -161,21 +165,20 @@ func (c *Client) ManagementStatus(ctx context.Context) (status v1.ConnectStatus,
 		UpdatedAt   *time.Time      `json:"updated_at"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
+	// Versioned responses may grow additive fields. Presence and types of
+	// known required fields are still checked below.
 	if err := decoder.Decode(&wire); err != nil {
 		return v1.ConnectStatus{}, errors.New("invalid management status")
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return v1.ConnectStatus{}, errors.New("invalid management status")
 	}
 	if wire.Version == nil || wire.InstanceID == nil || wire.PID == nil || wire.ProcessRunning == nil || wire.LocalAPI == nil || wire.LocalAPI.Listening == nil || wire.TunnelState == nil || wire.StartedAt == nil || wire.UpdatedAt == nil {
 		return v1.ConnectStatus{}, errors.New("invalid management status")
 	}
-	var address string
-	if len(wire.LocalAPI.Address) != 0 {
-		if bytes.Equal(bytes.TrimSpace(wire.LocalAPI.Address), []byte("null")) || json.Unmarshal(wire.LocalAPI.Address, &address) != nil {
-			return v1.ConnectStatus{}, errors.New("invalid management status")
-		}
+	address, err := decodeManagementAddress(wire.LocalAPI.Address)
+	if err != nil {
+		return v1.ConnectStatus{}, err
 	}
 	return v1.ConnectStatus{
 		Version: *wire.Version, InstanceID: *wire.InstanceID, PID: *wire.PID,
@@ -183,6 +186,16 @@ func (c *Client) ManagementStatus(ctx context.Context) (status v1.ConnectStatus,
 		LocalAPI:       v1.LocalAPIStatus{Listening: *wire.LocalAPI.Listening, Address: address},
 		TunnelState:    *wire.TunnelState, StartedAt: *wire.StartedAt, UpdatedAt: *wire.UpdatedAt,
 	}, nil
+}
+
+func decodeManagementAddress(raw json.RawMessage) (string, error) {
+	var address string
+	if len(raw) != 0 {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &address) != nil {
+			return "", errors.New("invalid management status")
+		}
+	}
+	return address, nil
 }
 
 func (c *Client) CreateMachine(ctx context.Context, req v1.CreateMachine) (v1.Machine, error) {

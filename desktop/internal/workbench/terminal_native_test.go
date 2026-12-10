@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/gorilla/websocket"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
@@ -32,8 +35,15 @@ func TestNativeTerminalViewOverGAMWebSocket(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		defer ws.Close()
-		_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+		defer func() {
+			if err := ws.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Error(err)
+			}
+		}()
+		if err := ws.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Error(err)
+			return
+		}
 		go func() {
 			defer close(serverClosed)
 			for {
@@ -51,7 +61,10 @@ func TestNativeTerminalViewOverGAMWebSocket(t *testing.T) {
 		for {
 			select {
 			case msg := <-output:
-				_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if err := ws.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Error(err)
+					return
+				}
 				if err := ws.WriteJSON(msg); err != nil {
 					return
 				}
@@ -72,7 +85,11 @@ func TestNativeTerminalViewOverGAMWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Error(err)
+		}
+	}()
 	state := ui.NewSignalFunc(app.Snapshot{
 		Configured: true, SelectedMachine: "m-1",
 		Machines: []app.Machine{{ID: "m-1", State: "running", Terminal: true}},

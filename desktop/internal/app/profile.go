@@ -40,28 +40,9 @@ func NewProfile(name, endpoint, token string) (Profile, error) {
 	if name == "" || len([]rune(name)) > 80 || strings.ContainsFunc(name, unicode.IsControl) {
 		return Profile{}, errors.New("连接名称须为 1–80 个可见字符")
 	}
-	u, err := url.Parse(endpoint)
-	if err != nil || len(endpoint) > 2048 {
-		return Profile{}, errors.New("请输入有效的 API 基础地址")
-	}
-	if u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(endpoint, "#") || (u.Path != "" && u.Path != "/") || u.RawPath != "" {
-		return Profile{}, errors.New("API 地址只能包含 HTTP(S) 协议、主机与端口")
-	}
-	if strings.HasSuffix(u.Host, ":") {
-		return Profile{}, errors.New("API 端口须为 1–65535")
-	}
-	if port := u.Port(); port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return Profile{}, errors.New("API 端口须为 1–65535")
-		}
-	}
-	kind := RemoteEndpoint
-	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsLoopback() {
-		kind = LocalEndpoint
-	}
-	if u.Scheme != "https" && (u.Scheme != "http" || kind != LocalEndpoint) {
-		return Profile{}, errors.New("HTTP 仅允许回环 IP；远程端点必须使用 HTTPS")
+	u, kind, err := parseProfileEndpoint(endpoint)
+	if err != nil {
+		return Profile{}, err
 	}
 	// RFC 6750 b64token; reject header injection and accidental pasted whitespace.
 	if token == "" || len(token) > 8192 || !validToken(token) {
@@ -73,6 +54,40 @@ func NewProfile(name, endpoint, token string) (Profile, error) {
 	return Profile{info: ProfileInfo{Name: name, Endpoint: strings.TrimSuffix(u.String(), "/"), Kind: kind}, token: token}, nil
 }
 
+func parseProfileEndpoint(endpoint string) (*url.URL, EndpointKind, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || len(endpoint) > 2048 {
+		return nil, "", errors.New("请输入有效的 API 基础地址")
+	}
+	if err := validateEndpointAddress(u, endpoint); err != nil {
+		return nil, "", err
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return nil, "", errors.New("API 端口须为 1–65535")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, "", errors.New("API 端口须为 1–65535")
+		}
+	}
+	kind := RemoteEndpoint
+	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsLoopback() {
+		kind = LocalEndpoint
+	}
+	if u.Scheme != "https" && (u.Scheme != "http" || kind != LocalEndpoint) {
+		return nil, "", errors.New("HTTP 仅允许回环 IP；远程端点必须使用 HTTPS")
+	}
+	return u, kind, nil
+}
+
+func validateEndpointAddress(u *url.URL, endpoint string) error {
+	if u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(endpoint, "#") || (u.Path != "" && u.Path != "/") || u.RawPath != "" {
+		return errors.New("API 地址只能包含 HTTP(S) 协议、主机与端口")
+	}
+	return nil
+}
+
 func validToken(token string) bool {
 	padding := false
 	for i, c := range token {
@@ -80,7 +95,8 @@ func validToken(token string) bool {
 			padding = true
 			continue
 		}
-		if padding || !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~+/", c)) {
+		valid := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~+/", c)
+		if padding || !valid {
 			return false
 		}
 	}

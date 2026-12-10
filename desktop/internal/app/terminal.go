@@ -45,8 +45,10 @@ type TerminalConn struct {
 	closeErr   error
 }
 
-var _ io.ReadWriteCloser = (*TerminalConn)(nil)
-var _ interface{ Resize(cols, rows int) error } = (*TerminalConn)(nil)
+var (
+	_ io.ReadWriteCloser                        = (*TerminalConn)(nil)
+	_ interface{ Resize(cols, rows int) error } = (*TerminalConn)(nil)
+)
 
 func terminalSize(cols, rows int) (machine.TerminalSize, error) {
 	if cols < 1 || cols > 65535 || rows < 1 || rows > 65535 {
@@ -72,7 +74,9 @@ func OpenTerminal(ctx context.Context, c *client.Client, id string, cols, rows i
 
 func newTerminalConn(ctx context.Context, cancel context.CancelFunc, stream terminalStream) *TerminalConn {
 	t := &TerminalConn{stream: stream, cancel: cancel, done: make(chan struct{})}
-	context.AfterFunc(ctx, func() { _ = t.Close() })
+	context.AfterFunc(ctx, func() {
+		_ = t.Close() //nolint:errcheck // Cancellation cleanup may race the socket close already recorded by TerminalConn.
+	})
 	return t
 }
 
