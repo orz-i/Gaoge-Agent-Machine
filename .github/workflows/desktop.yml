@@ -49,6 +49,13 @@ jobs:
         run: go vet ./...
       - name: Race desktop controllers and native views
         run: go test -race -count=1 ./internal/app ./internal/workbench
+      - name: Build matching GAM for local service acceptance
+        working-directory: .
+        run: go build -mod=readonly -o desktop/bin/gam-acceptance.exe ./cmd/gam
+      - name: Accept local service and task recovery
+        env:
+          GAM_WORKBENCH_SERVER_BINARY: ${{ github.workspace }}\desktop\bin\gam-acceptance.exe
+        run: go test -race -mod=readonly ./internal/app -run '^TestLocalServiceAcceptance$' -count=1 -v
       - name: Exercise pinned MyGo terminal plugin
         run: go test github.com/egoist/mygo/plugins/terminal -run 'TestKeys|TestPaint' -count=1
       - name: Build desktop module
