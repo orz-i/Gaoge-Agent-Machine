@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -40,17 +41,31 @@ func TestLocalServiceAcceptance(t *testing.T) {
 	acceptanceManagement(t, ctx, profile, saved)
 	acceptanceUnauthorized(t, ctx, profile.Info().Endpoint)
 	firstAPI, first := acceptanceAPI(t, profile)
-	firstController, _ := acceptanceController(t, ctx, profile)
+	firstController, firstUpdates := acceptanceController(t, ctx, profile)
 	acceptanceFiles(t, ctx, first)
 
-	const knownID = "workbench-acceptance-once"
+	command := acceptanceCommand()
+	argv, err := json.Marshal(command.Args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var knownID string
 	// Register cancellation before the sole submission, including ambiguous PUT
 	// failures. Only failure cleanup may cancel this exact durable operation.
-	t.Cleanup(func() { service.cancelFailedOperation(t, knownID) })
-	original, err := first.SubmitOperation(ctx, "local", knownID, v1.OperationRequest{Command: acceptanceCommand()})
+	t.Cleanup(func() {
+		if knownID != "" {
+			service.cancelFailedOperation(t, knownID)
+		}
+	})
+	knownID, err = firstController.SubmitTask(acceptanceSnapshot(firstController).Target(), string(argv), command.Dir)
 	if err != nil {
-		t.Fatalf("submit original operation: %v", err)
+		t.Fatalf("submit original operation through the desktop controller: %v", err)
 	}
+	submitted := acceptanceWaitTask(t, ctx, firstController, firstUpdates, knownID, func(task Task) bool { return !task.Busy })
+	if submitted.Error != "" || submitted.Unconfirmed {
+		t.Fatalf("first controller rejected its submission receipt: error=%q details=%q receipt=%+v", submitted.Error, submitted.Details, submitted.Receipt)
+	}
+	original := submitted.Receipt
 	if original.ID != knownID || original.Generation == "" || original.MachineID == "" || original.AcceptedAt.IsZero() {
 		t.Fatalf("submission lost operation identity: %+v", original)
 	}

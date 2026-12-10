@@ -89,6 +89,70 @@ func TestTaskReceiptRejectsDifferentGenerationAndPreservesObservedExit(t *testin
 	}
 }
 
+func TestTaskReceiptBindsLocalWorkspaceIdentity(t *testing.T) {
+	// Local identities include the canonical host path, so 128 bytes is not a
+	// protocol limit for either MachineID or Generation.
+	workspace := "/" + strings.Repeat("workspace/", 16) + ":file-identity"
+	task := Task{
+		ID: "task", MachineID: "local", Unconfirmed: true,
+		Receipt: v1.OperationReceipt{ID: "task", State: v1.OperationUnknown},
+	}
+	// A damaged/missing durable receipt can report unknown without an identity.
+	if !applyReceipt(&task, task.Receipt) || !task.Unconfirmed {
+		t.Fatal("unknown response prevented a later identity binding")
+	}
+	first := v1.OperationReceipt{ID: "task", MachineID: workspace, Generation: workspace, State: v1.OperationRunning}
+	if !applyReceipt(&task, first) || task.Receipt != first || task.Unconfirmed || task.Key() != "local/task" {
+		t.Fatalf("did not bind the workspace while retaining the API route: %+v", task)
+	}
+	for _, tc := range []struct {
+		name         string
+		id, mid, gen string
+	}{
+		{"different operation", "other", workspace, workspace},
+		{"different machine", "task", "other", workspace},
+		{"different generation", "task", workspace, "other"},
+		{"different workspace pair", "task", "other", "other"},
+		{"routing alias", "task", "local", workspace},
+		{"missing machine", "task", "", workspace},
+		{"missing generation", "task", workspace, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := task
+			stale := v1.OperationReceipt{ID: tc.id, MachineID: tc.mid, Generation: tc.gen, State: v1.OperationSucceeded}
+			if applyReceipt(&task, stale) || task != before {
+				t.Fatalf("mismatched receipt changed the bound task: %+v", task)
+			}
+		})
+	}
+	exit := 23
+	final := first
+	final.State, final.ExitCode = v1.OperationFailed, &exit
+	if !applyReceipt(&task, final) || !applyReceipt(&task, first) || task.Receipt.State != v1.OperationFailed || task.Receipt.ExitCode == nil || *task.Receipt.ExitCode != exit {
+		t.Fatalf("later response lost the observed exit: %+v", task)
+	}
+}
+
+func TestTaskReceiptFirstIdentityRejectsOtherTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, route, mid, gen string
+	}{
+		{"local mismatched pair", "local", "other", "g1"},
+		{"local missing generation", "local", "workspace", ""},
+		{"container different machine", "container", "other", "g1"},
+		{"container workspace pair", "container", "workspace", "workspace"},
+		{"container local alias", "container", "local", "g1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := Task{ID: "task", MachineID: tc.route}
+			before := task
+			if applyReceipt(&task, v1.OperationReceipt{ID: "task", MachineID: tc.mid, Generation: tc.gen, State: v1.OperationRunning}) || task != before {
+				t.Fatalf("first receipt adopted another target: %+v", task)
+			}
+		})
+	}
+}
+
 func TestStaleSSEReceiptDoesNotConsumeChunk(t *testing.T) {
 	api := &regressionWorkflowAPI{
 		query: func(_ context.Context, mid, id string) (v1.OperationReceipt, error) {

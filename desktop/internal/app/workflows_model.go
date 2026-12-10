@@ -36,6 +36,7 @@ type FilesState struct {
 }
 
 type Task struct {
+	// MachineID is the API route; a local receipt uses its durable workspace identity.
 	ID, MachineID                    string
 	Receipt                          v1.OperationReceipt
 	Busy, Unconfirmed, CancelPending bool

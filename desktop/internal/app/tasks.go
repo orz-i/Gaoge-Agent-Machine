@@ -157,9 +157,25 @@ func (c *Controller) updateTask(sess *session, key string, apply func(*Task)) bo
 	return true
 }
 
+func taskReceiptMatches(t *Task, r v1.OperationReceipt) bool {
+	if r.ID != t.ID || (t.Receipt.Generation != "" && r.Generation != t.Receipt.Generation) {
+		return false
+	}
+	if t.Receipt.MachineID != "" {
+		return r.MachineID == t.Receipt.MachineID
+	}
+	if r.MachineID == "" || r.MachineID == t.MachineID {
+		return true
+	}
+	// The authenticated local route returns a workspace identity as both
+	// MachineID and Generation, not the routing alias. Bind the first such
+	// receipt, then require its exact identity above on every later response.
+	// Workspace identities contain host paths and can exceed 128 bytes.
+	return t.MachineID == "local" && r.MachineID == r.Generation
+}
+
 func applyReceipt(t *Task, r v1.OperationReceipt) bool {
-	if r.ID != t.ID || (r.MachineID != "" && r.MachineID != t.MachineID) ||
-		(t.Receipt.Generation != "" && r.Generation != t.Receipt.Generation) || len(r.Generation) > 128 {
+	if !taskReceiptMatches(t, r) {
 		return false
 	}
 	if r.ExitCode != nil {
