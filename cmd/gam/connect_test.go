@@ -17,6 +17,9 @@ import (
 
 	"github.com/gorilla/websocket"
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
@@ -142,6 +145,29 @@ func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 			stop()
 			t.Fatal("connect did not serve GAM HTTP requests")
 		}
+		runtimeStatus, err := connectstate.LoadRuntime(stateDir)
+		if err != nil || !runtimeStatus.LocalAPI.Listening || runtimeStatus.LocalAPI.Address == "" {
+			t.Fatalf("local management discovery: %+v %v", runtimeStatus, err)
+		}
+		managementRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+runtimeStatus.LocalAPI.Address+"/v1/management/status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		localToken, err := connectstate.LoadToken(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		managementRequest.Header.Set("Authorization", "Bearer "+localToken)
+		managementResponse, err := http.DefaultClient.Do(managementRequest)
+		if err != nil {
+			t.Fatal("local management request: ", err)
+		}
+		var liveStatus v1.ConnectStatus
+		decodeErr := json.NewDecoder(managementResponse.Body).Decode(&liveStatus)
+		closeErr := managementResponse.Body.Close()
+		if closeErr != nil || decodeErr != nil || managementResponse.StatusCode != http.StatusOK || liveStatus.InstanceID != runtimeStatus.InstanceID || liveStatus.TunnelState != v1.TunnelConnected {
+			t.Fatalf("local management status: HTTP %d status=%+v decode=%v close=%v", managementResponse.StatusCode, liveStatus, decodeErr, closeErr)
+		}
 		stop()
 		select {
 		case err := <-done:
@@ -178,6 +204,57 @@ func TestConnectOptions(t *testing.T) {
 	opts, err = parseConnectOptions([]string{"--state-dir", "state"}, io.Discard)
 	if err != nil || opts.credentialsFile != filepath.Join("state", "tunnel-credentials.json") {
 		t.Fatalf("default credentials file: %+v %v", opts, err)
+	}
+	for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
+		opts, err = parseConnectOptions([]string{"--state-dir", "state", "--local-listen", address}, io.Discard)
+		if err != nil || opts.localListen != address {
+			t.Fatalf("local listener option %q: %+v %v", address, opts, err)
+		}
+	}
+	if _, err := parseConnectOptions([]string{"--state-dir", "state", "--local-listen", "localhost:0"}, io.Discard); err == nil {
+		t.Fatal("hostname local listener accepted")
+	}
+}
+
+func TestConnectDaemonArgsPropagateLocalListener(t *testing.T) {
+	opts, err := parseConnectOptions([]string{"--state-dir", "state", "--local-listen", "127.0.0.1:43123"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := connectDaemonArgs(opts, server.Config{})
+	if len(args) < 2 || args[0] != "--local-listen" || args[1] != "127.0.0.1:43123" {
+		t.Fatalf("daemon args = %v", args)
+	}
+	saved, err := optionsFromDaemonConfig(daemon.Config{CredentialsFile: "credentials.json", Workspace: "workspace", StateDir: "state", ExtraArgs: args})
+	if err != nil || saved.localListen != "127.0.0.1:43123" {
+		t.Fatalf("persisted daemon listener = %+v, %v", saved, err)
+	}
+}
+
+func TestDaemonStatusDoesNotCallSavedConnectedStateLive(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := platform.MkdirAllPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	runtime := connectstate.New(dir)
+	if err := runtime.Start(strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.SetLocalAPI("127.0.0.1:43124"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.SetTunnelState(v1.TunnelConnected); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := writeConnectRuntimeStatus(context.Background(), &output, dir); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "unverified") || !strings.Contains(output.String(), "tunnel: stopped") || strings.Contains(output.String(), "verified through local API") {
+		t.Fatalf("daemon status output claims a stale runtime is live: %s", output.String())
 	}
 }
 

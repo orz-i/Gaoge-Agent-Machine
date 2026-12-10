@@ -661,3 +661,48 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+func TestTunnelStateTransitionsFollowHandshakeAndReconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	hub := newMockHub(t)
+	service := newDuplexService(t)
+	states := make(chan v1.TunnelState, 16)
+	cfg := duplexConfig(hub, service)
+	cfg.OnStateChange = func(state v1.TunnelState) { states <- state }
+	runner := startTestTunnel(t, ctx, cfg)
+	waitState := func(want v1.TunnelState) {
+		t.Helper()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case state := <-states:
+				if state == want {
+					return
+				}
+			case <-deadline.C:
+				t.Fatalf("did not observe tunnel state %q", want)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	waitState(v1.TunnelConnecting)
+	waitState(v1.TunnelConnected)
+	h := hub.next(t, ctx)
+	if err := h.ws.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(v1.TunnelDisconnected)
+	waitState(v1.TunnelConnecting)
+	waitState(v1.TunnelConnected)
+	hub.next(t, ctx)
+	runner.cancel()
+	select {
+	case <-runner.done:
+	case <-ctx.Done():
+		t.Fatal("tunnel did not stop")
+	}
+	waitState(v1.TunnelStopped)
+}

@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
@@ -18,7 +20,7 @@ import (
 
 func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(stdout, "usage: gam daemon <install|uninstall|status> [--credentials-file FILE] [--workspace DIR] [--state-dir DIR]")
+		_, err := fmt.Fprintln(stdout, "usage: gam daemon <install|uninstall|status> [--credentials-file FILE] [--workspace DIR] [--state-dir DIR] [--local-listen LOOPBACK:PORT]")
 		return err
 	}
 	action := args[0]
@@ -57,9 +59,16 @@ func loadDaemonRuntimeOptions(args []string, stderr io.Writer) (*daemon.Manager,
 	}
 	if !hasDaemonPathFlag(args) {
 		if saved, loadErr := manager.Config(); loadErr == nil {
+			localListen := opts.localListen
 			opts, err = optionsFromDaemonConfig(saved)
 			if err != nil {
 				return nil, opts, err
+			}
+			for _, arg := range args {
+				if arg == "--local-listen" || strings.HasPrefix(arg, "--local-listen=") {
+					opts.localListen = localListen
+					break
+				}
 			}
 		} else if !errors.Is(loadErr, os.ErrNotExist) {
 			return nil, opts, loadErr
@@ -80,7 +89,11 @@ func runDaemonInstall(ctx context.Context, stdout io.Writer, opts connectOptions
 		return fmt.Errorf("load tunnel credentials: %w", err)
 	}
 	worker := paths.executable
-	config, err := connectServerConfig(opts, worker, "")
+	localToken, err := connectstate.TokenForStart(opts.stateDir)
+	if err != nil {
+		return fmt.Errorf("load local management credential: %w", err)
+	}
+	config, err := connectServerConfig(opts, worker, localToken)
 	if err != nil {
 		return err
 	}
@@ -90,6 +103,9 @@ func runDaemonInstall(ctx context.Context, stdout io.Writer, opts connectOptions
 	}
 	if err := service.Close(); err != nil {
 		return err
+	}
+	if err := connectstate.PersistToken(opts.stateDir, localToken); err != nil {
+		return fmt.Errorf("save local management credential: %w", err)
 	}
 	configArgs := connectDaemonArgs(opts, config)
 	serviceConfig := daemon.Config{Executable: worker, CredentialsFile: opts.credentialsFile, Workspace: opts.workspace, StateDir: opts.stateDir, ExtraArgs: configArgs}
@@ -120,6 +136,9 @@ func runDaemonStatus(ctx context.Context, stdout io.Writer, opts connectOptions,
 		state = "installed and running"
 	}
 	if _, err := fmt.Fprintf(stdout, "GAM background service: %s\n", state); err != nil {
+		return err
+	}
+	if err := writeConnectRuntimeStatus(ctx, stdout, opts.stateDir); err != nil {
 		return err
 	}
 	credentials, err := tunnel.LoadCredentials(opts.credentialsFile)
@@ -153,7 +172,7 @@ func connectServerConfig(opts connectOptions, worker, token string) (server.Conf
 }
 
 func connectDaemonArgs(opts connectOptions, config server.Config) []string {
-	var args []string
+	args := []string{"--local-listen", opts.localListen}
 	if opts.allowInsecure {
 		args = append(args, "--allow-insecure-http")
 	}
@@ -182,6 +201,25 @@ func connectDaemonArgs(opts connectOptions, config server.Config) []string {
 		args = append(args, "--wslc-allow-unbounded-pids")
 	}
 	return args
+}
+
+func writeConnectRuntimeStatus(ctx context.Context, stdout io.Writer, stateDir string) error {
+	saved, err := connectstate.LoadRuntime(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		_, err = fmt.Fprintln(stdout, "connect runtime: unavailable\ntunnel: unknown")
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("load connect runtime: %w", err)
+	}
+	status := saved
+	prefix := "last recorded "
+	verification := "unverified; saved facts may be stale"
+	if live, err := connectstate.LiveStatus(ctx, stateDir, saved); err == nil {
+		status, prefix, verification = live, "", "verified through local API"
+	}
+	_, err = fmt.Fprintf(stdout, "connect runtime: %s\n%sprocess running: %t (PID %d)\n%slocal API listening: %t (%s)\n%stunnel: %s\nruntime updated: %s\n", verification, prefix, status.ProcessRunning, status.PID, prefix, status.LocalAPI.Listening, status.LocalAPI.Address, prefix, status.TunnelState, status.UpdatedAt.Format(time.RFC3339Nano))
+	return err
 }
 
 func absolutePath(path string) (string, error) {

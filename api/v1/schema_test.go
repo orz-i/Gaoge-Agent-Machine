@@ -80,6 +80,10 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 	if !slices.Equal(doc.Defs["OperationState"].Enum, wantOpStates) {
 		t.Fatalf("OperationState enum = %v, want %v", doc.Defs["OperationState"].Enum, wantOpStates)
 	}
+	wantTunnelStates := []string{string(v1.TunnelConnecting), string(v1.TunnelConnected), string(v1.TunnelDisconnected), string(v1.TunnelStopped)}
+	if !slices.Equal(doc.Defs["TunnelState"].Enum, wantTunnelStates) {
+		t.Fatalf("TunnelState enum = %v, want %v", doc.Defs["TunnelState"].Enum, wantTunnelStates)
+	}
 
 	// Verify every exported wire struct matches its schema.json property set exactly.
 	structs := []interface{}{
@@ -110,6 +114,8 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.DesktopControl{},
 		v1.DesktopSession{},
 		v1.DesktopAction{},
+		v1.LocalAPIStatus{},
+		v1.ConnectStatus{},
 	}
 
 	for _, sample := range structs {
@@ -134,6 +140,8 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	exitZero := 0
 	samples := []interface{}{
+		v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"},
+		v1.ConnectStatus{Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true, LocalAPI: v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"}, TunnelState: v1.TunnelConnected, StartedAt: now, UpdatedAt: now},
 		v1.Entry{Name: "a.txt", Directory: false, Mode: "-rw-r--r--", Size: 12},
 		v1.SearchFilesRequest{Query: "hello", Glob: "*.go", Path: "src", IgnoreCase: true, MaxResults: 10},
 		v1.SearchFileMatch{Path: "src/main.go", Line: 1, Text: "hello"},

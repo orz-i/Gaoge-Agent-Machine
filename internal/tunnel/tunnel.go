@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 const (
@@ -40,6 +41,9 @@ type Config struct {
 	LocalServerToken  string
 	AllowInsecureHTTP bool
 	OnDisconnect      func(error)
+	// OnStateChange runs synchronously on Run's goroutine. Connected is emitted
+	// only after a successful WebSocket handshake; stopped follows cancellation.
+	OnStateChange func(v1.TunnelState)
 }
 
 // Run reconnects until cancellation. A broken connection cancels all its
@@ -52,6 +56,12 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Handler == nil || len(cfg.LocalServerToken) < 32 || strings.ContainsAny(cfg.LocalServerToken, " \t\r\n") {
 		return errors.New("tunnel requires a handler and private local server token")
 	}
+	stateChanged := func(state v1.TunnelState) {
+		if cfg.OnStateChange != nil {
+			cfg.OnStateChange(state)
+		}
+	}
+	defer stateChanged(v1.TunnelStopped)
 	headers := http.Header{
 		"Authorization": {"Bearer " + cfg.Credentials.TunnelToken},
 		"X-GAM-Node-ID": {cfg.Credentials.NodePublicID},
@@ -60,6 +70,7 @@ func Run(ctx context.Context, cfg Config) error {
 	dialer.HandshakeTimeout = 10 * time.Second
 	delay := time.Second
 	for ctx.Err() == nil {
+		stateChanged(v1.TunnelConnecting)
 		started := time.Now()
 		conn, resp, dialErr := dialer.DialContext(ctx, endpoint, headers)
 		if dialErr != nil {
@@ -69,12 +80,16 @@ func Run(ctx context.Context, cfg Config) error {
 				}
 			}
 			err = fmt.Errorf("connect tunnel: %w", dialErr)
+		} else if ctx.Err() != nil {
+			closeTunnelConnection(conn)
 		} else {
+			stateChanged(v1.TunnelConnected)
 			err = serveConnection(ctx, conn, cfg)
 		}
 		if ctx.Err() != nil {
 			break
 		}
+		stateChanged(v1.TunnelDisconnected)
 		if cfg.OnDisconnect != nil {
 			cfg.OnDisconnect(err)
 		}

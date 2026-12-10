@@ -52,6 +52,7 @@ type Config struct {
 	AllowBridge       bool
 	BrowserExecutable string
 	BrowserOrigins    []string
+	ConnectStatus     func() v1.ConnectStatus // Optional connect runtime snapshot; must support concurrent calls.
 }
 
 type Server struct {
@@ -74,6 +75,7 @@ type Server struct {
 	computers         map[string]*computerSession
 	browserExecutable string
 	browserOrigins    map[string]bool
+	connectStatus     func() v1.ConnectStatus
 }
 
 func New(cfg Config) (*Server, error) {
@@ -83,6 +85,7 @@ func New(cfg Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
 	s.maxUploadBytes = cfg.MaxUploadBytes
+	s.connectStatus = cfg.ConnectStatus
 	if s.maxUploadBytes == 0 {
 		s.maxUploadBytes = machine.MaxUploadBytes
 	}
@@ -327,6 +330,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 
 func (s *Server) routes() {
 	h := s.mux.HandleFunc
+	if s.connectStatus != nil {
+		h("GET /v1/management/status", func(w http.ResponseWriter, _ *http.Request) {
+			jsonResponse(w, http.StatusOK, s.connectStatus())
+		})
+	}
 	h("GET /v1/machines", s.listMachines)
 	h("POST /v1/machines", s.createMachine)
 	h("GET /v1/machines/{machine}", s.inspectMachine)

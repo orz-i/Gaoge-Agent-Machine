@@ -21,6 +21,34 @@
       "type": "string",
       "enum": ["accepted", "running", "succeeded", "failed", "cancelled", "unknown"]
     },
+    "TunnelState": {
+      "type": "string",
+      "enum": ["connecting", "connected", "disconnected", "stopped"]
+    },
+    "LocalAPIStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["listening"],
+      "properties": {
+        "listening": { "type": "boolean" },
+        "address": { "type": "string", "description": "Literal loopback IP:port selected by the local listener." }
+      }
+    },
+    "ConnectStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"],
+      "properties": {
+        "version": { "type": "integer", "const": 1 },
+        "instance_id": { "type": "string" },
+        "pid": { "type": "integer", "minimum": 1 },
+        "process_running": { "type": "boolean" },
+        "local_api": { "$ref": "#/$defs/LocalAPIStatus" },
+        "tunnel_state": { "$ref": "#/$defs/TunnelState" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
     "Entry": {
       "type": "object",
       "additionalProperties": false,

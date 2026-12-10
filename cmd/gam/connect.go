@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 	"strings"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
@@ -21,6 +20,7 @@ import (
 
 type connectOptions struct {
 	serverURL, pair, credentialsFile, workspace, stateDir, name  string
+	localListen                                                  string
 	dockerScope, dockerHost, containerRuntime, browserExecutable string
 	images, browserOrigins                                       imageFlags
 	wslcSession                                                  string
@@ -37,6 +37,7 @@ func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error
 	flags.StringVar(&opts.credentialsFile, "credentials-file", "", "private credentials file (default: <state-dir>/tunnel-credentials.json)")
 	flags.StringVar(&opts.workspace, "workspace", ".", "trusted local workspace")
 	flags.StringVar(&opts.stateDir, "state-dir", "", "private state outside workspace (default: user config directory/gam)")
+	flags.StringVar(&opts.localListen, "local-listen", "127.0.0.1:0", "authenticated local management listener (literal loopback IP:port; 0 selects an ephemeral port)")
 	flags.StringVar(&opts.name, "name", "", "optional pairing display name")
 	flags.BoolVar(&opts.allowInsecure, "allow-insecure-http", false, "allow an HTTP server for local testing")
 	flags.BoolVar(&opts.daemon, "daemon", false, "install and start a user background service")
@@ -66,6 +67,9 @@ func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error
 }
 
 func validateConnectOptions(opts *connectOptions) error {
+	if err := connectstate.ValidateLocalAddress(opts.localListen); err != nil {
+		return fmt.Errorf("--local-listen %w", err)
+	}
 	if opts.pair != "" && opts.serverURL == "" {
 		return errors.New("--server is required with --pair")
 	}
@@ -141,11 +145,10 @@ func runConnect(ctx context.Context, args []string, stdout, stderr io.Writer) (e
 	if err != nil {
 		return err
 	}
-	var localToken [32]byte
-	if _, err := io.ReadFull(rand.Reader, localToken[:]); err != nil {
-		return fmt.Errorf("generate local server token: %w", err)
+	token, err := connectstate.TokenForStart(opts.stateDir)
+	if err != nil {
+		return fmt.Errorf("load local management credential: %w", err)
 	}
-	token := hex.EncodeToString(localToken[:])
 	rawWorker, err := os.Executable()
 	if err != nil {
 		return err
@@ -160,11 +163,21 @@ func runConnect(ctx context.Context, args []string, stdout, stderr io.Writer) (e
 	if err != nil {
 		return err
 	}
+	localRuntime := connectstate.New(opts.stateDir)
+	config.ConnectStatus = localRuntime.Snapshot
 	service, err := server.New(config)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, service.Close()) }()
+	if !opts.daemon {
+		if err := localRuntime.Start(token); err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, localRuntime.Close()) }()
+	} else if err := connectstate.PersistToken(opts.stateDir, token); err != nil {
+		return fmt.Errorf("save local management credential: %w", err)
+	}
 	credentials, err := resolveConnectCredentials(ctx, opts, service)
 	if err != nil {
 		return err
@@ -175,15 +188,7 @@ func runConnect(ctx context.Context, args []string, stdout, stderr io.Writer) (e
 		}
 		return installConnectDaemon(ctx, stdout, worker, opts, credentials, config)
 	}
-	if _, err := fmt.Fprintf(stdout, "GAM tunnel node %s -> %s\n", credentials.NodePublicID, credentials.ServerURL); err != nil {
-		return err
-	}
-	return tunnel.Run(ctx, tunnel.Config{
-		Credentials: credentials, Handler: service, LocalServerToken: token, AllowInsecureHTTP: opts.allowInsecure,
-		OnDisconnect: func(err error) {
-			fmt.Fprintf(stderr, "GAM tunnel disconnected; reconnecting: %v\n", err) //nolint:errcheck // Best-effort disconnect notice on stderr.
-		},
-	})
+	return runConnectListeners(ctx, opts, service, localRuntime, credentials, token, stdout, stderr)
 }
 
 func resolveConnectCredentials(ctx context.Context, opts connectOptions, service *server.Server) (tunnel.Credentials, error) {
@@ -293,4 +298,4 @@ func splitCommaValues(values imageFlags) imageFlags {
 	return result
 }
 
-const connectUsage = "usage: gam connect [--daemon] [--server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--browser-executable PATH --browser-origin ORIGIN]"
+const connectUsage = "usage: gam connect [--daemon] [--server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--browser-executable PATH --browser-origin ORIGIN]"
