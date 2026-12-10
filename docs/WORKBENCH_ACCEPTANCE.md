@@ -30,9 +30,9 @@ the reviewed local-only service stage. The default compiler was Go 1.27.4. Root
 | Foreign desktop compilation | `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...`; `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./...` | Pass; compiled only, no foreign execution |
 | Portable Windows amd64 | `./scripts/build-workbench.ps1 -Arch amd64` | Pass; matching CLI/UI build information, pinned DLL, resources, licenses and ZIP verified |
 
-These rows retain the earlier baseline results. The receipt fix and documentation
-update below did not rerun the full cross-platform/build/package gates or rebuild
-the portable archive; they do not establish a new interface-layout acceptance result.
+These rows retain the earlier baseline results. The final combined checks below
+record the integrated desktop state separately, preserving the earlier root,
+minimum-compiler, repetition and terminal-plugin results.
 
 The minimum compiler executable was
 `C:/Users/mouta/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.11.windows-amd64/bin/go.exe`.
@@ -113,6 +113,47 @@ sets `GAM_WORKBENCH_SERVER_BINARY` to the absolute executable path. The workflow
 its build/test commands passed locally. Hosted CI has not run for these changes;
 compile-only jobs do not claim native UI acceptance.
 
+## Final combined validation
+
+The reviewed layout commits were imported in order as `e122a21` (from `8e1627b`)
+and `2d16bee` (from `5bd7d84`). The combined code state at `2d16bee` passed the
+following checks on Windows amd64 with Go 1.27.4 on 2026-12-10:
+
+| Scope | Executed check | Result |
+| --- | --- | --- |
+| Matching real CLI | Root `go build -mod=readonly -o desktop/bin/gam-acceptance.exe ./cmd/gam` | Pass |
+| Entire desktop module, including real local acceptance | From `desktop/`, set `GAM_WORKBENCH_SERVER_BINARY` to the absolute executable path, then `go test -mod=readonly -race -count=1 ./...` | Pass; app and native workbench tests, including controller submission/recovery and committed layout bounds regressions |
+| Desktop vet | `go vet -mod=readonly ./...` | Pass |
+| Desktop strict lint | Cached `golangci-lint run --config ../.golangci.yml ./...` | Pass, zero issues |
+| Root quality and workflows | `go run -mod=readonly ./tools/quality lint` with pinned cached tools on `PATH` | Pass, zero issues; formatting and actionlint included |
+| Linux desktop compilation | `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly ./...` | Pass; compilation only |
+| Darwin desktop compilation | `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly ./...` | Pass; compilation only |
+
+The accepted [layout review](WORKBENCH_LAYOUT_REVIEW.md) records the independent
+layout tree's 48 scenarios at 900×640 and 1180×780 logical DIPs, each at Tester
+scale 1, 1.25, 1.5 and 2. The final combined run executes all committed tests,
+including `TestWorkbenchTaskColumnsAtSupportedSizes` at all four scales, checking
+the task headers and values at the default size and after resizing to the minimum.
+It does not rerun the full 48-scenario overlay matrix in the integrated tree.
+Tester images, pointer interactions and accessible bounds establish automated
+layout evidence, not manual GUI, Windows DPI, IME or multiple-monitor acceptance.
+
+Root product code, root/desktop dependencies and strict lint settings are unchanged
+by this final integration. The earlier full root tests on Go 1.27.4/1.26.11,
+50-run lifecycle repetition and separate terminal-plugin tests remain baseline
+results; they were not repeated in the combined run.
+
+Final portable packaging runs `./scripts/build-workbench.ps1 -Arch amd64` once,
+after committing this validation record and confirming a clean checkout. The
+artifact record is `BUNDLE.json` inside the package: both CLI and UI must report
+the final HEAD revision and `vcs.modified=false`. Its seven file hashes cover the
+two executables, pinned DLL, portable first-run instructions and three license /
+provenance files. The ZIP must contain exactly those seven files plus BUNDLE.json,
+with matching bytes. The fixed DLL SHA remains the value recorded above.
+Independent executable build-info and ZIP/hash verification is saved under the
+ignored `.cache/quality/reports/workbench-final/` directory, including
+`verification.json`; generated artifacts and reports are not committed.
+
 ## Manual Windows checks not performed
 
 - IME composition and committed text in the terminal.
@@ -123,10 +164,11 @@ compile-only jobs do not claim native UI acceptance.
 - OS service installation and installed-service start/stop/restart, boot/logon
   autostart, and account login flows.
 - Docker/WSLC guest and manual end-to-end GUI terminal/file/task flows. The real
-  local API/controller file/task checks above do not establish GUI or layout acceptance.
+  local API/controller file/task checks above do not establish manual GUI acceptance.
 - Production signing and distribution.
 
-No screenshots or manual-test results are asserted by this document.
+Tester screenshots are automated layout evidence; no manual Windows GUI results
+are asserted by this document.
 
 ## Lifecycle and current limits
 

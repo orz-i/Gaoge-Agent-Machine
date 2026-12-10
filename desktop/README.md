@@ -209,7 +209,19 @@ go run ./cmd/portable -arch amd64
   新控制器按该 ID 恢复回执和保留输出也通过；同时验证正式管理状态、鉴权和 Unicode 文件操作。
   完整 app 测试、包含真实验收的 app race、app vet、desktop 严格 lint 和 root quality lint 通过。
 - 协调方另以显式 Go 1.27.4 驱动完成 desktop 全模块 `govulncheck`，结果为
-  `No vulnerabilities found`。本轮未重跑此前的跨平台编译或便携打包；界面布局尚无本轮验收结论。
+  `No vulnerabilities found`。
+- 最终组合在 Windows amd64 / Go 1.27.4 通过：先构建匹配的根 CLI，再设置绝对路径启用真实
+  验收，执行 desktop 全模块 `go test -mod=readonly -race -count=1 ./...`；desktop 全模块
+  vet、严格 lint 和 root quality lint 通过，lint 零问题。Linux amd64 / Darwin arm64 的
+  `CGO_ENABLED=0 go build -mod=readonly ./...` 通过，仅编译，未执行。
+- [布局审查](../docs/WORKBENCH_LAYOUT_REVIEW.md)记录独立布局树已完成并获审查接受的
+  48 场景矩阵：两种逻辑尺寸、四档 Tester scale。最终组合重跑了提交的全部测试，包括
+  `TestWorkbenchTaskColumnsAtSupportedSizes` 在 scale 1 / 1.25 / 1.5 / 2 下从 1180×780
+  resize 到 900×640 的任务列 bounds 回归；没有在整合树重跑完整 48 场景 overlay。
+  Tester 截图和 bounds 证据不代表真实 GUI、Windows DPI、IME 或多屏人工验收。
+- 最终便携包在提交验证记录、确认源码干净后执行一次 `scripts/build-workbench.ps1 -Arch amd64`。
+  产物证据为包内 `BUNDLE.json` 和 ignored 的 `.cache/quality/reports/workbench-final/verification.json`：
+  CLI / UI 应同为最终 HEAD、`vcs.modified=false`，七个文件 SHA 与 ZIP 内容一致，DLL SHA 固定。
 - Windows CI 已接入当前 checkout 构建 CLI 后的真实验收，路径变量仅在该测试 step 设置；
   workflow 已通过本地检查，托管 CI 尚未运行。临时前台服务的启动和认证关闭已验收；
   OS 服务安装 / 后台启停、开机或登录自启、账号登录流程仍未验收。上述控制器测试不代表
