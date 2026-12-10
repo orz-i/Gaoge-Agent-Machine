@@ -94,8 +94,13 @@ func tasksView(w *workflowUI) {
 					w.result(w.actions.TrackTask(w.state.Peek().Target(), knownID.Peek()))
 				})
 			})
+			// Keep one flexible column; beta.9 can collapse later flexible columns at narrow widths.
 			ui.Table(func() []app.Task { return w.state.Get().Tasks }, func(t app.Task) string { return t.Key() },
-				[]ui.TableColumn{{Title: "任务 ID", MinWidth: 250}, {Title: "机器 ID", MinWidth: 150}, {Title: "状态", MinWidth: 160}}, func(task app.Task, col int) {
+				[]ui.TableColumn{
+					{Title: "任务 ID", MinWidth: 250},
+					{Title: "机器 ID", Width: 180, MinWidth: 150},
+					{Title: "状态", Width: 200, MinWidth: 160},
+				}, func(task app.Task, col int) {
 					switch col {
 					case 0:
 						ui.Text(task.ID)
