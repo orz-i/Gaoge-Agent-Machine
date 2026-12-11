@@ -26,7 +26,7 @@ type connectOptions struct {
 	wslcSession                                                  string
 	wslcWorkspaceVHDBytes                                        int64
 	docker, wslc, daemon, allowInsecure, wslcAllowUnboundedPids  bool
-	localOnly                                                    bool
+	localOnly, workspaceExplicit                                 bool
 }
 
 func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error) {
@@ -67,6 +67,11 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	if flags.NArg() != 0 {
 		return opts, errors.New("unexpected positional arguments")
 	}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "workspace" {
+			opts.workspaceExplicit = true
+		}
+	})
 	if err := validateConnectOptions(&opts); err != nil {
 		return opts, err
 	}
@@ -319,7 +324,25 @@ func resolveConnectPathOptions(opts connectOptions) (connectOptions, error) {
 	if opts.stateDir, err = absolutePath(opts.stateDir); err != nil {
 		return opts, fmt.Errorf("resolve state directory: %w", err)
 	}
+	if !opts.workspaceExplicit && pathContainsPath(opts.workspace, opts.stateDir) {
+		home, homeErr := os.UserHomeDir()
+		if homeErr == nil && home != "" {
+			fallback := filepath.Join(home, "gam-workspace")
+			if mkErr := os.MkdirAll(fallback, 0o700); mkErr != nil {
+				return opts, fmt.Errorf("create default workspace %s: %w", fallback, mkErr)
+			}
+			opts.workspace = fallback
+		}
+	}
 	return opts, nil
+}
+
+func pathContainsPath(base, target string) bool {
+	if !strings.EqualFold(filepath.VolumeName(base), filepath.VolumeName(target)) {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func splitCommaValues(values imageFlags) imageFlags {

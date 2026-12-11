@@ -574,3 +574,59 @@ func TestConnectRejectsInvalidWorkspaceBeforePairing(t *testing.T) {
 		t.Fatalf("invalid configuration wrote credentials: %v", err)
 	}
 }
+
+func TestResolveConnectPathOptionsFallsBackFromHomeContainingStateDir(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "AppData", "Roaming", "gam")
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(home); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+
+	opts, err := parseConnectOptions([]string{"--state-dir", stateDir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.workspaceExplicit {
+		t.Fatal("default workspace should not be marked explicit")
+	}
+	resolved, err := resolveConnectPathOptions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWorkspace, err := absolutePath(filepath.Join(home, "gam-workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.workspace != wantWorkspace {
+		t.Fatalf("fallback workspace = %q, want %q", resolved.workspace, wantWorkspace)
+	}
+	if info, err := os.Stat(resolved.workspace); err != nil || !info.IsDir() {
+		t.Fatalf("fallback workspace was not created: %v", err)
+	}
+
+	explicit, err := parseConnectOptions([]string{"--state-dir", stateDir, "--workspace", home}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !explicit.workspaceExplicit {
+		t.Fatal("explicit --workspace flag was not recorded")
+	}
+	explicitResolved, err := resolveConnectPathOptions(explicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHome, err := absolutePath(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicitResolved.workspace != wantHome {
+		t.Fatalf("explicit workspace was unexpectedly overridden: %q != %q", explicitResolved.workspace, wantHome)
+	}
+}

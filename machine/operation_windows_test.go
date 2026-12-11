@@ -1073,3 +1073,30 @@ func TestWindowsReceiptReadReturnsPersistentSharingConflict(t *testing.T) {
 		t.Fatalf("persistent sharing conflict exceeded its retry bound: %s", elapsed)
 	}
 }
+
+func TestWindowsPathInsideDirHandlesCrossVolumeAndCaseInsensitiveVolumes(t *testing.T) {
+	cases := []struct {
+		name   string
+		base   string
+		target string
+		want   bool
+	}{
+		{"cross volume", `D:\Gaoge-Agent-Machine`, `C:\Users\alice\AppData\Roaming\gam`, false},
+		{"cross volume lowercase", `d:\workspace`, `C:\Users\alice\AppData\Roaming\gam`, false},
+		{"same volume nested", `C:\Users\alice`, `C:\Users\alice\AppData\Roaming\gam`, true},
+		{"same volume different case", `c:\Users\alice`, `C:\Users\alice\AppData\Roaming\gam`, true},
+		{"same volume equal", `C:\Users\alice\gam-workspace`, `C:\Users\alice\gam-workspace`, true},
+		{"same volume sibling", `C:\Users\alice\gam-workspace`, `C:\Users\alice\AppData\Roaming\gam`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := pathInsideDir(tc.base, tc.target)
+			if err != nil {
+				t.Fatalf("pathInsideDir(%q, %q) unexpected error: %v", tc.base, tc.target, err)
+			}
+			if got != tc.want {
+				t.Fatalf("pathInsideDir(%q, %q) = %v, want %v", tc.base, tc.target, got, tc.want)
+			}
+		})
+	}
+}

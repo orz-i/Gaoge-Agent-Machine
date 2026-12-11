@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -198,16 +199,27 @@ func resolveOperationStateDir(stateDir string) (root string, missing int, err er
 	}
 }
 
+func pathInsideDir(base, target string) (bool, error) {
+	if !strings.EqualFold(filepath.VolumeName(base), filepath.VolumeName(target)) {
+		return false, nil
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false, err
+	}
+	return filepath.IsLocal(rel), nil
+}
+
 func prepareOperationStateDir(workspace, stateDir string) (string, error) {
 	root, missing, err := resolveOperationStateDir(stateDir)
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(workspace, root)
+	inside, err := pathInsideDir(workspace, root)
 	if err != nil {
 		return "", err
 	}
-	if filepath.IsLocal(rel) {
+	if inside {
 		return "", errors.New("operation state must be outside the workspace")
 	}
 	if err = platform.MkdirAllPrivate(root); err != nil {
