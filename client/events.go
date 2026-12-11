@@ -30,7 +30,7 @@ func (c *Client) Events(ctx context.Context, mid, id string, stdoutOffset, stder
 		return nil, errors.Join(errors.New("GAM returned non-SSE content"), resp.Body.Close())
 	}
 	scan := bufio.NewScanner(resp.Body)
-	scan.Buffer(make([]byte, 4096), 1<<20)
+	scan.Buffer(make([]byte, 4096), maxJSONResponseBytes)
 	return &EventStream{body: resp.Body, scan: scan}, nil
 }
 

@@ -2,11 +2,14 @@ package v1_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
@@ -14,13 +17,22 @@ import (
 type schemaDoc struct {
 	Schema string                    `json:"$schema"`
 	Defs   map[string]schemaDefEntry `json:"$defs"`
+	Limits map[string]int            `json:"x-gam-limits"`
 }
 
 type schemaDefEntry struct {
-	Type       string                 `json:"type"`
-	Enum       []string               `json:"enum"`
-	Required   []string               `json:"required"`
-	Properties map[string]interface{} `json:"properties"`
+	Type                 any                       `json:"type"`
+	Ref                  string                    `json:"$ref"`
+	Enum                 []string                  `json:"enum"`
+	Required             []string                  `json:"required"`
+	Properties           map[string]schemaDefEntry `json:"properties"`
+	AdditionalProperties *bool                     `json:"additionalProperties"`
+	Items                *schemaDefEntry           `json:"items"`
+	MaxItems             *int                      `json:"maxItems"`
+	Minimum              *int                      `json:"minimum"`
+	Maximum              *int                      `json:"maximum"`
+	MaxLength            *int                      `json:"maxLength"`
+	Format               string                    `json:"format"`
 }
 
 func jsonFieldNames(t reflect.Type) []string {
@@ -97,6 +109,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.ProcessResult{},
 		v1.TerminalSize{},
 		v1.OperationRequest{},
+		v1.CommandResult{},
 		v1.OperationReceipt{},
 		v1.OutputChunk{},
 		v1.ContainerConfig{},
@@ -152,7 +165,8 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.TerminalSize{Rows: 24, Cols: 80},
 		v1.ProcessResult{StartedAt: now, FinishedAt: now, ExitCode: 0, Cancelled: false},
 		v1.OperationRequest{Command: v1.Command{Args: []string{"ls"}, Dir: ""}, Input: []byte("in")},
-		v1.OperationRequest{Commands: []v1.Command{{Args: []string{"ls"}}, {Args: []string{"pwd"}}}, TimeoutMS: 100},
+		v1.OperationRequest{Commands: []v1.Command{{Args: []string{"ls"}}, {Args: []string{"pwd"}}}, TimeoutMS: 100, ContinueOnError: true},
+		v1.CommandResult{Index: 0, State: v1.OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &exitZero, Signal: "signal", Error: "error", Stdout: "out", Stderr: "err", StdoutTruncated: true, StderrTruncated: true},
 		v1.Transfer{Bytes: 1, SHA256: strings.Repeat("a", 64)},
 		v1.OperationReceipt{
 			ID:         "op-1",
@@ -163,6 +177,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 			StartedAt:  now,
 			FinishedAt: now,
 			ExitCode:   &exitZero,
+			Results:    []v1.CommandResult{{Index: 0, State: v1.OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &exitZero, Stdout: "out", Stderr: "err"}},
 		},
 		v1.OutputChunk{Data: []byte("out"), NextOffset: 3, Complete: true},
 		v1.Machine{
@@ -198,6 +213,141 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 				t.Fatalf("%s marshaled JSON emitted undocumented property %q: %s", rt.Name(), k, string(raw))
 			}
 		}
+	}
+}
+
+// validateExtensionSchema checks the schema keywords used by the new operation
+// fields without adding a runtime dependency to the protocol package.
+func validateExtensionSchema(doc schemaDoc, rule schemaDefEntry, value any) error {
+	if rule.Ref != "" {
+		def, ok := doc.Defs[strings.TrimPrefix(rule.Ref, "#/$defs/")]
+		if !ok {
+			return fmt.Errorf("unknown reference %q", rule.Ref)
+		}
+		return validateExtensionSchema(doc, def, value)
+	}
+	switch rule.Type {
+	case "object":
+		obj, ok := value.(map[string]any)
+		if !ok {
+			return fmt.Errorf("expected object, got %T", value)
+		}
+		for _, name := range rule.Required {
+			if _, ok := obj[name]; !ok {
+				return fmt.Errorf("missing %s", name)
+			}
+		}
+		for name, field := range obj {
+			property, ok := rule.Properties[name]
+			if !ok {
+				if rule.AdditionalProperties != nil && !*rule.AdditionalProperties {
+					return fmt.Errorf("unexpected %s", name)
+				}
+				continue
+			}
+			if err := validateExtensionSchema(doc, property, field); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	case "array":
+		items, ok := value.([]any)
+		if !ok || rule.MaxItems != nil && len(items) > *rule.MaxItems {
+			return fmt.Errorf("invalid array")
+		}
+		for _, item := range items {
+			if err := validateExtensionSchema(doc, *rule.Items, item); err != nil {
+				return err
+			}
+		}
+	case "boolean":
+		if _, ok := value.(bool); !ok {
+			return fmt.Errorf("expected boolean, got %T", value)
+		}
+	case "integer":
+		n, ok := value.(float64)
+		if !ok || n != math.Trunc(n) || rule.Minimum != nil && n < float64(*rule.Minimum) || rule.Maximum != nil && n > float64(*rule.Maximum) {
+			return fmt.Errorf("invalid integer")
+		}
+	case "string":
+		text, ok := value.(string)
+		if !ok || rule.MaxLength != nil && utf8.RuneCountInString(text) > *rule.MaxLength || len(rule.Enum) > 0 && !slices.Contains(rule.Enum, text) {
+			return fmt.Errorf("invalid string")
+		}
+		if rule.Format == "date-time" {
+			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported extension schema type %v", rule.Type)
+	}
+	return nil
+}
+
+func TestOperationExtensionsSchema(t *testing.T) {
+	t.Parallel()
+	var doc schemaDoc
+	if err := json.Unmarshal(v1.SchemaJSON(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Limits["max_command_result_output_bytes"] != 16384 {
+		t.Fatalf("command result output limit: %v", doc.Limits)
+	}
+	resultDef := doc.Defs["CommandResult"]
+	if resultDef.AdditionalProperties == nil || *resultDef.AdditionalProperties || !slices.Equal(resultDef.Required, []string{"index", "state", "started_at", "finished_at"}) {
+		t.Fatalf("CommandResult object contract: %+v", resultDef)
+	}
+	results := doc.Defs["OperationReceipt"].Properties["results"]
+	if results.MaxItems == nil || *results.MaxItems != 16 || results.Items == nil || results.Items.Ref != "#/$defs/CommandResult" {
+		t.Fatalf("receipt results contract: %+v", results)
+	}
+	minimal := `{"index":0,"state":"succeeded","started_at":"2026-12-11T00:00:00Z","finished_at":"2026-12-11T00:00:01Z"}`
+	full := strings.TrimSuffix(minimal, "}") + `,"exit_code":0,"signal":"SIGTERM","error":"diagnostic","stdout":"out","stderr":"err","stdout_truncated":true,"stderr_truncated":false}`
+	for _, tc := range []struct {
+		name  string
+		rule  schemaDefEntry
+		body  string
+		valid bool
+	}{
+		{"continue true", doc.Defs["OperationRequest"].Properties["continue_on_error"], `true`, true},
+		{"continue false", doc.Defs["OperationRequest"].Properties["continue_on_error"], `false`, true},
+		{"continue string", doc.Defs["OperationRequest"].Properties["continue_on_error"], `"true"`, false},
+		{"continue number", doc.Defs["OperationRequest"].Properties["continue_on_error"], `1`, false},
+		{"continue null", doc.Defs["OperationRequest"].Properties["continue_on_error"], `null`, false},
+		{"continue object", doc.Defs["OperationRequest"].Properties["continue_on_error"], `{}`, false},
+		{"results minimal", results, `[` + minimal + `]`, true},
+		{"results full", results, `[` + full + `]`, true},
+		{"results empty", results, `[]`, true},
+		{"results maximum", results, `[` + strings.TrimSuffix(strings.Repeat(minimal+",", 16), ",") + `]`, true},
+		{"results too many", results, `[` + strings.TrimSuffix(strings.Repeat(minimal+",", 17), ",") + `]`, false},
+		{"results object", results, minimal, false},
+		{"results null", results, `null`, false},
+		{"result null", results, `[null]`, false},
+		{"missing index", results, `[` + strings.Replace(minimal, `"index":0,`, "", 1) + `]`, false},
+		{"missing state", results, `[` + strings.Replace(minimal, `"state":"succeeded",`, "", 1) + `]`, false},
+		{"missing start", results, `[` + strings.Replace(minimal, `"started_at":"2026-12-11T00:00:00Z",`, "", 1) + `]`, false},
+		{"missing finish", results, `[` + strings.Replace(minimal, `,"finished_at":"2026-12-11T00:00:01Z"`, "", 1) + `]`, false},
+		{"invalid state", results, `[` + strings.Replace(minimal, "succeeded", "invalid", 1) + `]`, false},
+		{"negative index", results, `[` + strings.Replace(minimal, `"index":0`, `"index":-1`, 1) + `]`, false},
+		{"fractional index", results, `[` + strings.Replace(minimal, `"index":0`, `"index":0.5`, 1) + `]`, false},
+		{"invalid timestamp", results, `[` + strings.Replace(minimal, "2026-12-11T00:00:00Z", "yesterday", 1) + `]`, false},
+		{"exit code string", results, `[` + strings.Replace(full, `"exit_code":0`, `"exit_code":"0"`, 1) + `]`, false},
+		{"stdout number", results, `[` + strings.Replace(full, `"stdout":"out"`, `"stdout":1`, 1) + `]`, false},
+		{"truncated string", results, `[` + strings.Replace(full, `"stderr_truncated":false`, `"stderr_truncated":"false"`, 1) + `]`, false},
+		{"unknown result field", results, `[` + strings.TrimSuffix(minimal, "}") + `,"extra":true}]`, false},
+		{"maximum stdout", results, `[` + strings.Replace(full, `"out"`, `"`+strings.Repeat("x", 16384)+`"`, 1) + `]`, true},
+		{"oversized stdout", results, `[` + strings.Replace(full, `"out"`, `"`+strings.Repeat("x", 16385)+`"`, 1) + `]`, false},
+		{"oversized stderr", results, `[` + strings.Replace(full, `"err"`, `"`+strings.Repeat("x", 16385)+`"`, 1) + `]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var value any
+			if err := json.Unmarshal([]byte(tc.body), &value); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateExtensionSchema(doc, tc.rule, value); (err == nil) != tc.valid {
+				t.Fatalf("valid = %t, want %t: %v", err == nil, tc.valid, err)
+			}
+		})
 	}
 }
 

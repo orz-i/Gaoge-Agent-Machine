@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http/httputil"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,6 +129,38 @@ func TestGuestUploadStreamsMoreThan64MiB(t *testing.T) {
 	n, err := guestUploadWithLimit(context.Background(), run, "cid", "large", &syntheticReader{remaining: size}, size)
 	if err != nil || n != size {
 		t.Fatalf("guest streaming upload = %d, %v", n, err)
+	}
+}
+
+func TestGuestOperationContinueOnErrorRoundTrip(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	zero, seven := 0, 7
+	req := OperationRequest{Commands: []Command{{Args: []string{"first"}}, {Args: []string{"second"}, Dir: "sub"}}, ContinueOnError: true, TimeoutMS: 1000, Input: []byte("input")}
+	want := OperationReceipt{ID: "batch", MachineID: "cid", State: OperationFailed, AcceptedAt: now, StartedAt: now, FinishedAt: now, ExitCode: &seven,
+		Results: []CommandResult{
+			{Index: 0, State: OperationFailed, StartedAt: now, FinishedAt: now, ExitCode: &seven, Signal: "signal", Error: "error", Stdout: "out", Stderr: "err", StdoutTruncated: true, StderrTruncated: true},
+			{Index: 1, State: OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &zero, Stdout: "second"},
+		},
+	}
+	run := func(_ context.Context, id string, cmd Command, streams Streams) (ContainerResult, error) {
+		if id != "cid" || !slices.Contains(cmd.Args, "--request-json") {
+			t.Fatalf("guest request: %s, %q", id, cmd.Args)
+		}
+		var got OperationRequest
+		if err := json.NewDecoder(streams.Stdin).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		normalized, err := normalizeOperation(req)
+		if err != nil || !reflect.DeepEqual(got, normalized) || !got.ContinueOnError {
+			t.Fatalf("guest request lost fields: %+v, %v", got, err)
+		}
+		return ContainerResult{ExitCode: &zero}, json.NewEncoder(streams.Stdout).Encode(want)
+	}
+	inspect := func(context.Context, string) (string, error) { return "cid", nil }
+	got, err := guestSubmitOperationWith(context.Background(), inspect, run, "cid", "batch", req)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("guest receipt lost fields: %+v, %v", got, err)
 	}
 }
 

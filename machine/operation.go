@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	MaxOperationInput  = 8 << 20
-	MaxOperationOutput = 8 << 20 // per stream; excess output is discarded
-	MaxOutputChunk     = 1 << 20
+	MaxOperationInput      = 8 << 20
+	MaxOperationOutput     = 8 << 20  // per stream; excess output is discarded
+	MaxCommandResultOutput = 16 << 10 // per stream per command; durable output keeps its own limit
+	MaxOutputChunk         = 1 << 20
 )
 
 var (
@@ -49,6 +50,8 @@ const (
 )
 
 type OperationRequest = v1.OperationRequest
+
+type CommandResult = v1.CommandResult
 
 type OperationReceipt = v1.OperationReceipt
 
@@ -105,6 +108,7 @@ func sameOperationRecord(a, b operationRecord) bool {
 		a.Request.Command.Dir == b.Request.Command.Dir &&
 		slices.Equal(a.Request.Command.Args, b.Request.Command.Args) &&
 		a.Request.TimeoutMS == b.Request.TimeoutMS &&
+		a.Request.ContinueOnError == b.Request.ContinueOnError &&
 		slices.EqualFunc(a.Request.Commands, b.Request.Commands, func(a, b Command) bool {
 			return a.Dir == b.Dir && slices.Equal(a.Args, b.Args)
 		}) &&

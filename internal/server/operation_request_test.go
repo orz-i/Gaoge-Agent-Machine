@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
@@ -18,6 +19,7 @@ type operationRequestBackend struct {
 	machine.ContainerBackend
 	request machine.OperationRequest
 	calls   int
+	receipt machine.OperationReceipt
 }
 
 func (b *operationRequestBackend) Close() error { return nil }
@@ -29,6 +31,9 @@ func (b *operationRequestBackend) Inspect(_ context.Context, id string) (machine
 func (b *operationRequestBackend) SubmitOperation(_ context.Context, _ string, id string, req machine.OperationRequest) (machine.OperationReceipt, error) {
 	b.request = req
 	b.calls++
+	if b.receipt.ID != "" {
+		return b.receipt, nil
+	}
 	return machine.OperationReceipt{ID: id, State: machine.OperationAccepted}, nil
 }
 
@@ -82,5 +87,48 @@ func TestOperationRequestHTTPValidation(t *testing.T) {
 	}
 	if backend.calls != 0 {
 		t.Fatal("invalid requests reached the backend")
+	}
+}
+
+func TestOperationContinueOnErrorHTTPRoundTrip(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	zero, seven := 0, 7
+	want := v1.OperationReceipt{ID: "continue-batch", MachineID: strings.Repeat("a", 64), State: v1.OperationFailed, AcceptedAt: now, StartedAt: now, FinishedAt: now, ExitCode: &seven,
+		Results: []v1.CommandResult{
+			{Index: 0, State: v1.OperationFailed, StartedAt: now, FinishedAt: now, ExitCode: &seven, Stdout: "failed stdout", Stderr: "failed stderr", StdoutTruncated: true, StderrTruncated: true, Signal: "signal", Error: "diagnostic"},
+			{Index: 1, State: v1.OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &zero, Stdout: "success stdout", Stderr: "success stderr"},
+		},
+	}
+	s := newLocalTestServer(t)
+	backend := &operationRequestBackend{receipt: want}
+	s.docker = backend
+	httpServer := httptest.NewServer(s)
+	defer httpServer.Close()
+	c, err := client.New(httpServer.URL, strings.Repeat("t", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	req := v1.OperationRequest{Commands: []v1.Command{{Args: []string{"first"}}, {Args: []string{"second"}}}, ContinueOnError: true, TimeoutMS: 1234, Input: []byte("input")}
+	receipt, err := c.SubmitOperation(context.Background(), want.MachineID, want.ID, req)
+	if err != nil || !reflect.DeepEqual(receipt, want) || !reflect.DeepEqual(backend.request, req) || backend.calls != 1 {
+		t.Fatalf("HTTP round-trip: %+v, %v; request %+v", receipt, err, backend.request)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("PUT", "/v1/machines/"+want.MachineID+"/operations/"+want.ID, strings.NewReader(string(body)))
+	r.Header.Set("Authorization", "Bearer "+strings.Repeat("t", 32))
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	var wireReceipt map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &wireReceipt); err != nil || w.Code != 200 {
+		t.Fatalf("raw HTTP receipt: HTTP %d %s, %v", w.Code, w.Body.String(), err)
+	}
+	var results []v1.CommandResult
+	if err := json.Unmarshal(wireReceipt["results"], &results); err != nil || !reflect.DeepEqual(results, want.Results) {
+		t.Fatalf("raw HTTP results: %s, %v", wireReceipt["results"], err)
 	}
 }

@@ -101,27 +101,46 @@ const (
 
 // OperationRequest submits a durable command or sequential batch. Optional
 // bounded stdin is passed only to the first command; TimeoutMS bounds the batch.
+// ContinueOnError runs subsequent commands after a failure, but never after
+// cancellation or timeout.
 type OperationRequest struct {
-	Command   Command   `json:"command"`
-	Commands  []Command `json:"commands,omitempty"`
-	TimeoutMS int       `json:"timeout_ms,omitempty"`
-	Input     []byte    `json:"input,omitempty"`
+	Command         Command   `json:"command"`
+	Commands        []Command `json:"commands,omitempty"`
+	TimeoutMS       int       `json:"timeout_ms,omitempty"`
+	Input           []byte    `json:"input,omitempty"`
+	ContinueOnError bool      `json:"continue_on_error,omitempty"`
 }
 
-// OperationReceipt records observed execution facts for one Operation identity.
-type OperationReceipt struct {
-	ID              string         `json:"id"`
-	MachineID       string         `json:"machine_id,omitempty"`
-	Generation      string         `json:"generation,omitempty"`
+// CommandResult records the bounded observed outcome of one command in a batch operation.
+type CommandResult struct {
+	Index           int            `json:"index"`
 	State           OperationState `json:"state"`
-	AcceptedAt      time.Time      `json:"accepted_at"`
 	StartedAt       time.Time      `json:"started_at"`
 	FinishedAt      time.Time      `json:"finished_at"`
 	ExitCode        *int           `json:"exit_code,omitempty"`
 	Signal          string         `json:"signal,omitempty"`
 	Error           string         `json:"error,omitempty"`
+	Stdout          string         `json:"stdout,omitempty"`
+	Stderr          string         `json:"stderr,omitempty"`
 	StdoutTruncated bool           `json:"stdout_truncated,omitempty"`
 	StderrTruncated bool           `json:"stderr_truncated,omitempty"`
+}
+
+// OperationReceipt records observed execution facts for one Operation identity.
+type OperationReceipt struct {
+	ID              string          `json:"id"`
+	MachineID       string          `json:"machine_id,omitempty"`
+	Generation      string          `json:"generation,omitempty"`
+	State           OperationState  `json:"state"`
+	AcceptedAt      time.Time       `json:"accepted_at"`
+	StartedAt       time.Time       `json:"started_at"`
+	FinishedAt      time.Time       `json:"finished_at"`
+	ExitCode        *int            `json:"exit_code,omitempty"`
+	Signal          string          `json:"signal,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	StdoutTruncated bool            `json:"stdout_truncated,omitempty"`
+	StderrTruncated bool            `json:"stderr_truncated,omitempty"`
+	Results         []CommandResult `json:"results,omitempty"`
 }
 
 // Terminal reports whether the receipt represents an observed final outcome.

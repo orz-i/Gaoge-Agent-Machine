@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -167,7 +169,7 @@ func (w *operationWorker) run(m *Local) error {
 	stopWatching()
 	w.receipt.StdoutTruncated = out.truncated
 	w.receipt.StderrTruncated = errOut.truncated
-	if !result.StartedAt.IsZero() {
+	if !result.StartedAt.IsZero() || w.record.Request.ContinueOnError && result.ExitCode != 0 {
 		code := result.ExitCode
 		w.receipt.ExitCode = &code
 		w.receipt.Signal = result.Signal
@@ -179,7 +181,7 @@ func (w *operationWorker) run(m *Local) error {
 	if result.Cancelled {
 		return w.finish(OperationCancelled, errors.Join(runErr, cleanupErr))
 	}
-	if result.StartedAt.IsZero() && errors.Is(runErr, context.Canceled) {
+	if errors.Is(runErr, context.Canceled) {
 		return w.finish(OperationCancelled, cleanupErr)
 	}
 	if runErr != nil || cleanupErr != nil || result.ExitCode != 0 {
@@ -193,18 +195,77 @@ func (w *operationWorker) runCommands(ctx context.Context, m *Local, streams Str
 	if err != nil {
 		return result, err
 	}
+	var firstFailure ProcessResult
+	var firstErr error
+	failed := false
 	for i, cmd := range cmds {
-		streams.Stdin = nil
-		if i == 0 {
-			streams.Stdin = bytes.NewReader(w.record.Request.Input)
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
-		result, err = m.Run(ctx, cmd, streams)
+		var stdout, stderr bytes.Buffer
+		out := &limitedOperationWriter{w: &stdout, left: MaxCommandResultOutput}
+		errOut := &limitedOperationWriter{w: &stderr, left: MaxCommandResultOutput}
+		commandStreams := Streams{
+			Stdout: io.MultiWriter(streams.Stdout, out),
+			Stderr: io.MultiWriter(streams.Stderr, errOut),
+		}
+		if i == 0 {
+			commandStreams.Stdin = bytes.NewReader(w.record.Request.Input)
+		}
+		startedAt := time.Now().UTC()
+		result, err = m.Run(ctx, cmd, commandStreams)
 		if i == 0 {
 			w.receipt.StartedAt = result.StartedAt
 		}
-		if result.Cancelled || err != nil || result.ExitCode != 0 {
+		commandResult := CommandResult{
+			Index: i, State: OperationSucceeded, StartedAt: result.StartedAt, FinishedAt: result.FinishedAt,
+			Signal: result.Signal, Stdout: strings.ToValidUTF8(stdout.String(), ""), Stderr: strings.ToValidUTF8(stderr.String(), ""),
+			StdoutTruncated: out.truncated, StderrTruncated: errOut.truncated,
+		}
+		if commandResult.StartedAt.IsZero() {
+			commandResult.StartedAt = startedAt
+		} else {
+			code := result.ExitCode
+			commandResult.ExitCode = &code
+		}
+		if commandResult.FinishedAt.IsZero() {
+			commandResult.FinishedAt = time.Now().UTC()
+		}
+		if err != nil {
+			commandResult.Error = err.Error()
+		}
+		if result.Cancelled || ctx.Err() != nil {
+			commandResult.State = OperationCancelled
+		} else if err != nil || result.ExitCode != 0 {
+			commandResult.State = OperationFailed
+		}
+		if len(cmds) > 1 || w.record.Request.ContinueOnError {
+			w.receipt.Results = append(w.receipt.Results, commandResult)
+		}
+		if result.Cancelled {
 			return result, err
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, errors.Join(err, ctxErr)
+		}
+		if err != nil || result.ExitCode != 0 {
+			if !w.record.Request.ContinueOnError {
+				return result, err
+			}
+			if !failed {
+				firstFailure = result
+				if firstFailure.ExitCode == 0 {
+					firstFailure.ExitCode = 1
+				}
+				failed = true
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if failed {
+		return firstFailure, firstErr
 	}
 	return result, nil
 }

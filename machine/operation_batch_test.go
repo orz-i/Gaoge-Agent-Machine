@@ -2,6 +2,7 @@ package machine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // The same real subprocess workload exercises stdin, exits and deadlines on
@@ -35,6 +37,9 @@ func TestOperationBatchCommandHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = fmt.Fprintf(os.Stdout, "%s:%s;", args[0], input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fmt.Fprintf(os.Stderr, "%s:stderr;", args[0]); err != nil {
 		t.Fatal(err)
 	}
 	if args[3] != "" {
@@ -111,6 +116,7 @@ func TestSameOperationRecordIncludesBatchAndTimeout(t *testing.T) {
 		{"identical", func(*operationRecord) {}, true},
 		{"reservation token", func(r *operationRecord) { r.WorkerToken = "other" }, true},
 		{"timeout", func(r *operationRecord) { r.Request.TimeoutMS++ }, false},
+		{"continue on error", func(r *operationRecord) { r.Request.ContinueOnError = true }, false},
 		{"batch args", func(r *operationRecord) { r.Request.Commands[1].Args[0] = "other" }, false},
 		{"batch dir", func(r *operationRecord) { r.Request.Commands[1].Dir = "." }, false},
 		{"batch length", func(r *operationRecord) { r.Request.Commands = r.Request.Commands[:1] }, false},
@@ -177,6 +183,34 @@ func TestOperationBatchExecution(t *testing.T) {
 			} else if receipt.ExitCode == nil || *receipt.ExitCode != tc.code {
 				t.Fatalf("exit code: %+v", receipt)
 			}
+			count := 3
+			if tc.state == OperationFailed {
+				count = 2
+			}
+			if len(receipt.Results) != count {
+				t.Fatalf("executed command results: %+v", receipt.Results)
+			}
+			for i, result := range receipt.Results {
+				if result.Index != i || result.StartedAt.IsZero() || result.FinishedAt.Before(result.StartedAt) {
+					t.Fatalf("command %d timestamps/index: %+v", i, result)
+				}
+				if i == 1 && tc.bad {
+					if result.State != OperationFailed || result.ExitCode != nil || result.Error == "" || result.Stdout != "" || result.Stderr != "" {
+						t.Fatalf("spawn result: %+v", result)
+					}
+					continue
+				}
+				label := []string{"first", "second", "third"}[i]
+				wantOut, wantCode, wantState := label+":;", 0, OperationSucceeded
+				if i == 0 {
+					wantOut = "first:input;"
+				} else if i == 1 && tc.code != 0 {
+					wantCode, wantState = tc.code, OperationFailed
+				}
+				if result.State != wantState || result.ExitCode == nil || *result.ExitCode != wantCode || result.Stdout != wantOut || result.Stderr != label+":stderr;" || result.Error != "" || result.Signal != "" || result.StdoutTruncated || result.StderrTruncated {
+					t.Fatalf("command %d result: %+v", i, result)
+				}
+			}
 			firstDone, err := os.Stat(filepath.Join(workspace, "sub", "first-done"))
 			if err != nil || receipt.StartedAt.After(firstDone.ModTime()) {
 				t.Fatalf("receipt lost first command start: %+v, %v", receipt, err)
@@ -194,6 +228,199 @@ func TestOperationBatchExecution(t *testing.T) {
 	}
 }
 
+func TestOperationContinueOnError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		firstCode  int
+		secondCode int
+		bad        string
+		spawnFirst bool
+		wantCode   int
+	}{
+		{name: "all succeed"},
+		{name: "middle nonzero exit", secondCode: 7, wantCode: 7},
+		{name: "first nonzero exit wins", firstCode: 7, secondCode: 9, wantCode: 7},
+		{name: "missing executable", bad: "executable", wantCode: 1},
+		{name: "missing directory", bad: "directory", wantCode: 1},
+		{name: "exit then spawn error", firstCode: 7, bad: "executable", wantCode: 7},
+		{name: "spawn error then exit", secondCode: 9, spawnFirst: true, wantCode: 1},
+		{name: "multiple spawn errors", bad: "directory", spawnFirst: true, wantCode: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, workspace := codingMachine(t, nil)
+			first := batchStep(t, "first", tc.firstCode, 0, "")
+			second := batchStep(t, "second", tc.secondCode, 0, "")
+			if tc.spawnFirst {
+				first = Command{Args: []string{filepath.Join(workspace, "first-missing")}}
+			}
+			switch tc.bad {
+			case "executable":
+				second = Command{Args: []string{filepath.Join(workspace, "second-missing")}}
+			case "directory":
+				second.Dir = "missing-directory"
+			}
+			dir := t.TempDir()
+			w := operationWorker{dir: dir, record: operationRecord{Request: OperationRequest{
+				Commands: []Command{first, second, batchStep(t, "third", 0, 0, "late")}, Input: []byte("input"), ContinueOnError: true,
+			}}, receipt: OperationReceipt{ID: "continue", State: OperationAccepted}}
+			if err := w.run(m); err != nil {
+				t.Fatal(err)
+			}
+			var receipt OperationReceipt
+			if err := readJSON(filepath.Join(dir, "receipt.json"), &receipt); err != nil {
+				t.Fatal(err)
+			}
+			wantState := OperationSucceeded
+			if tc.wantCode != 0 {
+				wantState = OperationFailed
+			}
+			if receipt.State != wantState || receipt.ExitCode == nil || *receipt.ExitCode != tc.wantCode || len(receipt.Results) != 3 {
+				t.Fatalf("overall receipt: %+v", receipt)
+			}
+			var combinedOut, combinedErr, firstErr string
+			for i, result := range receipt.Results {
+				if result.Index != i || result.StartedAt.IsZero() || result.FinishedAt.Before(result.StartedAt) || result.FinishedAt.After(receipt.FinishedAt) {
+					t.Fatalf("command %d timestamps/index: %+v", i, result)
+				}
+				if i > 0 && result.StartedAt.Before(receipt.Results[i-1].FinishedAt) {
+					t.Fatalf("commands overlapped: %+v", receipt.Results)
+				}
+				if i == 0 && tc.spawnFirst || i == 1 && tc.bad != "" {
+					if result.State != OperationFailed || result.ExitCode != nil || result.Error == "" || result.Stdout != "" || result.Stderr != "" {
+						t.Fatalf("command %d spawn result: %+v", i, result)
+					}
+					if firstErr == "" {
+						firstErr = result.Error
+					}
+					continue
+				}
+				label := []string{"first", "second", "third"}[i]
+				code := []int{tc.firstCode, tc.secondCode, 0}[i]
+				state := OperationSucceeded
+				if code != 0 {
+					state = OperationFailed
+				}
+				out := label + ":;"
+				if i == 0 {
+					out = "first:input;"
+				}
+				if result.State != state || result.ExitCode == nil || *result.ExitCode != code || result.Stdout != out || result.Stderr != label+":stderr;" || result.Error != "" || result.Signal != "" || result.StdoutTruncated || result.StderrTruncated {
+					t.Fatalf("command %d result: %+v", i, result)
+				}
+				combinedOut += out
+				combinedErr += label + ":stderr;"
+			}
+			if receipt.Error != firstErr {
+				t.Fatalf("overall error = %q, want first error %q", receipt.Error, firstErr)
+			}
+			for stream, want := range map[string]string{"stdout": combinedOut, "stderr": combinedErr} {
+				data, err := os.ReadFile(filepath.Join(dir, stream))
+				if err != nil || string(data) != want {
+					t.Fatalf("durable %s = %q, %v; want %q", stream, data, err, want)
+				}
+				chunk, err := readOperationOutput(filepath.Join(dir, stream), 0, MaxOutputChunk, true)
+				if err != nil || string(chunk.Data) != want || !chunk.Complete || chunk.NextOffset != int64(len(want)) {
+					t.Fatalf("read %s = %+v, %v", stream, chunk, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(workspace, "late")); err != nil {
+				t.Fatalf("remaining command did not run: %v", err)
+			}
+		})
+	}
+}
+
+func TestOperationSingleCommandResults(t *testing.T) {
+	t.Parallel()
+	for _, continueOnError := range []bool{false, true} {
+		t.Run(fmt.Sprintf("continue=%t", continueOnError), func(t *testing.T) {
+			m, _ := codingMachine(t, nil)
+			dir := t.TempDir()
+			w := operationWorker{dir: dir, record: operationRecord{Request: OperationRequest{Command: batchStep(t, "single", 0, 0, ""), ContinueOnError: continueOnError}}, receipt: OperationReceipt{ID: "single"}}
+			if err := w.run(m); err != nil {
+				t.Fatal(err)
+			}
+			var receipt map[string]json.RawMessage
+			if err := readJSON(filepath.Join(dir, "receipt.json"), &receipt); err != nil {
+				t.Fatal(err)
+			}
+			_, hasResults := receipt["results"]
+			if hasResults != continueOnError {
+				t.Fatalf("results present = %t, want %t", hasResults, continueOnError)
+			}
+			if continueOnError && (len(w.receipt.Results) != 1 || w.receipt.Results[0].State != OperationSucceeded || w.receipt.Results[0].Stdout != "single:;") {
+				t.Fatalf("single command result: %+v", w.receipt.Results)
+			}
+		})
+	}
+}
+
+func TestOperationBatchOutputHelper(t *testing.T) {
+	index := slices.Index(os.Args, "--operation-batch-output")
+	if index < 0 {
+		return
+	}
+	data, err := os.ReadFile(os.Args[index+1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range []*os.File{os.Stdout, os.Stderr} {
+		if _, err := stream.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestOperationCommandResultOutputBounds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, output, want string
+		truncated          bool
+	}{
+		{"at limit", strings.Repeat("x", MaxCommandResultOutput), strings.Repeat("x", MaxCommandResultOutput), false},
+		{"over limit", strings.Repeat("x", MaxCommandResultOutput+1024), strings.Repeat("x", MaxCommandResultOutput), true},
+		{"multibyte boundary", strings.Repeat("界", MaxCommandResultOutput/3+1024), strings.Repeat("界", MaxCommandResultOutput/3), true},
+		{"invalid UTF-8", "before\xffafter", "beforeafter", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, workspace := codingMachine(t, map[string]string{"output": tc.output})
+			worker, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			w := operationWorker{dir: dir, record: operationRecord{Request: OperationRequest{
+				Commands: []Command{{Args: []string{worker, "-test.run=^TestOperationBatchOutputHelper$", "--", "--operation-batch-output", filepath.Join(workspace, "output")}}, batchStep(t, "after", 0, 0, "")}, ContinueOnError: true,
+			}}, receipt: OperationReceipt{ID: "output"}}
+			if err := w.run(m); err != nil {
+				t.Fatal(err)
+			}
+			if w.receipt.State != OperationSucceeded || w.receipt.ExitCode == nil || *w.receipt.ExitCode != 0 || len(w.receipt.Results) != 2 || w.receipt.StdoutTruncated || w.receipt.StderrTruncated {
+				t.Fatalf("overall output receipt: %+v", w.receipt)
+			}
+			result := w.receipt.Results[0]
+			if result.Stdout != tc.want || result.Stderr != tc.want || len(result.Stdout) > MaxCommandResultOutput || len(result.Stderr) > MaxCommandResultOutput || !utf8.ValidString(result.Stdout) || !utf8.ValidString(result.Stderr) || result.StdoutTruncated != tc.truncated || result.StderrTruncated != tc.truncated {
+				t.Fatalf("bounded result: stdout %d bytes, stderr %d bytes, flags %t/%t", len(result.Stdout), len(result.Stderr), result.StdoutTruncated, result.StderrTruncated)
+			}
+			if w.receipt.Results[1].Stdout != "after:;" || w.receipt.Results[1].Stderr != "after:stderr;" || w.receipt.Results[1].StdoutTruncated || w.receipt.Results[1].StderrTruncated {
+				t.Fatalf("capture was not reset per command: %+v", w.receipt.Results[1])
+			}
+			for stream, suffix := range map[string]string{"stdout": "after:;", "stderr": "after:stderr;"} {
+				data, err := os.ReadFile(filepath.Join(dir, stream))
+				if err != nil || string(data) != tc.output+suffix {
+					t.Fatalf("durable %s changed: %d bytes, %v", stream, len(data), err)
+				}
+				chunk, err := readOperationOutput(filepath.Join(dir, stream), 0, MaxOutputChunk, true)
+				if err != nil || string(chunk.Data) != tc.output+suffix || !chunk.Complete {
+					t.Fatalf("full %s output unavailable: %d bytes, %v", stream, len(chunk.Data), err)
+				}
+			}
+		})
+	}
+}
+
 func TestOperationTimeoutAndCancellation(t *testing.T) {
 	t.Parallel()
 	for _, cancelViaFile := range []bool{false, true} {
@@ -203,7 +430,7 @@ func TestOperationTimeoutAndCancellation(t *testing.T) {
 			if cancelViaFile {
 				timeout = 600000
 			}
-			req := OperationRequest{Commands: []Command{batchStep(t, "waiting", 0, 30*time.Second, "ready"), batchStep(t, "late", 0, 0, "late")}, TimeoutMS: timeout}
+			req := OperationRequest{Commands: []Command{batchStep(t, "waiting", 0, 30*time.Second, "ready"), batchStep(t, "late", 0, 0, "late")}, TimeoutMS: timeout, ContinueOnError: true}
 			m, err := OpenLocal(workspace)
 			if err != nil {
 				t.Fatal(err)
@@ -242,6 +469,9 @@ func TestOperationTimeoutAndCancellation(t *testing.T) {
 			if w.receipt.State != want || w.receipt.ExitCode == nil || *w.receipt.ExitCode != -1 {
 				t.Fatalf("receipt: %+v", w.receipt)
 			}
+			if len(w.receipt.Results) != 1 || w.receipt.Results[0].Index != 0 || w.receipt.Results[0].State != OperationCancelled || w.receipt.Results[0].ExitCode == nil || *w.receipt.Results[0].ExitCode != -1 || w.receipt.Results[0].StartedAt.IsZero() || w.receipt.Results[0].FinishedAt.Before(w.receipt.Results[0].StartedAt) {
+				t.Fatalf("interrupted command result: %+v", w.receipt.Results)
+			}
 			if !cancelViaFile && w.receipt.Error != "operation timed out" {
 				t.Fatalf("timeout error: %q", w.receipt.Error)
 			}
@@ -259,8 +489,9 @@ func TestOperationTimeoutBoundsWholeBatch(t *testing.T) {
 	t.Parallel()
 	m, workspace := codingMachine(t, nil)
 	w := operationWorker{dir: t.TempDir(), record: operationRecord{Request: OperationRequest{
-		Commands:  []Command{batchStep(t, "first", 0, 1100*time.Millisecond, ""), batchStep(t, "second", 0, 1800*time.Millisecond, "second-started"), batchStep(t, "late", 0, 0, "late")},
-		TimeoutMS: 2500,
+		Commands:        []Command{batchStep(t, "first", 7, 1100*time.Millisecond, ""), batchStep(t, "second", 0, 1800*time.Millisecond, "second-started"), batchStep(t, "late", 0, 0, "late")},
+		TimeoutMS:       2500,
+		ContinueOnError: true,
 	}}, receipt: OperationReceipt{ID: "batch-timeout", State: OperationAccepted}}
 	if err := w.run(m); err != nil {
 		t.Fatal(err)
@@ -268,11 +499,70 @@ func TestOperationTimeoutBoundsWholeBatch(t *testing.T) {
 	if w.receipt.State != OperationFailed || w.receipt.Error != "operation timed out" {
 		t.Fatalf("timeout was reset between commands: %+v", w.receipt)
 	}
+	if len(w.receipt.Results) != 2 || w.receipt.Results[0].State != OperationFailed || w.receipt.Results[1].State != OperationCancelled || w.receipt.ExitCode == nil || *w.receipt.ExitCode != -1 {
+		t.Fatalf("timeout did not override earlier failure: %+v", w.receipt)
+	}
 	if _, err := os.Stat(filepath.Join(workspace, "second-started")); err != nil {
 		t.Fatalf("first command failed to complete within budget: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "late")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("later command ran: %v", err)
+	}
+}
+
+func TestOperationContinueOnErrorCancel(t *testing.T) {
+	t.Parallel()
+	worker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenOperations(OperationConfig{Workspace: t.TempDir(), StateDir: filepath.Join(t.TempDir(), "state"), WorkerPath: worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	req := OperationRequest{Commands: []Command{
+		batchStep(t, "failed", 7, 0, ""),
+		batchStep(t, "waiting", 0, 30*time.Second, "ready"),
+		batchStep(t, "late", 0, 0, "late"),
+	}, ContinueOnError: true}
+	if _, err := store.Submit(ctx, "cancel-batch", req); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if _, err := store.Cancel(cleanupCtx, "cancel-batch"); err != nil {
+			t.Errorf("cancel test worker: %v", err)
+		}
+		for {
+			lock, err := tryLockFile(workerLockFile(store.root, "cancel-batch"))
+			if err == nil {
+				closeOwnedTestResource(t, lock)
+				break
+			}
+			if cleanupCtx.Err() != nil {
+				t.Errorf("worker lock was not released: %v", err)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	waitReceipt(t, func() (OperationReceipt, error) { return store.Query("cancel-batch") }, func(r OperationReceipt) bool {
+		_, err := os.Stat(filepath.Join(store.workspace, "ready"))
+		return r.State == OperationRunning && err == nil
+	})
+	receipt, err := store.Cancel(ctx, "cancel-batch")
+	if err != nil || receipt.State != OperationCancelled || receipt.ExitCode == nil || *receipt.ExitCode != -1 || len(receipt.Results) != 2 {
+		t.Fatalf("Cancel: %+v, %v", receipt, err)
+	}
+	first, interrupted := receipt.Results[0], receipt.Results[1]
+	if first.Index != 0 || first.State != OperationFailed || first.ExitCode == nil || *first.ExitCode != 7 || interrupted.Index != 1 || interrupted.State != OperationCancelled || interrupted.ExitCode == nil || *interrupted.ExitCode != -1 || interrupted.Signal != receipt.Signal {
+		t.Fatalf("cancelled batch results: %+v", receipt.Results)
+	}
+	if _, err := os.Stat(filepath.Join(store.workspace, "late")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("later command ran after Cancel: %v", err)
 	}
 }
 
@@ -307,6 +597,7 @@ func TestOperationBatchSubmissionIdempotency(t *testing.T) {
 	}
 	for _, change := range []func(*OperationRequest){
 		func(r *OperationRequest) { r.TimeoutMS++ },
+		func(r *OperationRequest) { r.ContinueOnError = true },
 		func(r *OperationRequest) { r.Commands[1].Args = []string{"changed"} },
 		func(r *OperationRequest) { r.Commands[1].Dir = "." },
 	} {

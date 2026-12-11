@@ -7,6 +7,7 @@
     "max_upload_bytes": 268435456,
     "max_operation_input_bytes": 8388608,
     "max_operation_output_bytes": 8388608,
+    "max_command_result_output_bytes": 16384,
     "max_output_chunk_bytes": 1048576,
     "max_search_file_bytes": 1048576,
     "max_patch_file_bytes": 4194304,
@@ -157,7 +158,26 @@
         "command": { "$ref": "#/$defs/Command" },
         "commands": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/Command" } },
         "timeout_ms": { "type": "integer", "anyOf": [{ "const": 0 }, { "minimum": 100, "maximum": 600000 }] },
+        "continue_on_error": { "type": "boolean" },
         "input": { "type": "string", "contentEncoding": "base64" }
+      }
+    },
+    "CommandResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "state", "started_at", "finished_at"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "state": { "$ref": "#/$defs/OperationState" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": "string", "format": "date-time" },
+        "exit_code": { "type": "integer" },
+        "signal": { "type": "string" },
+        "error": { "type": "string" },
+        "stdout": { "type": "string", "maxLength": 16384, "description": "Observed stdout, limited to 16384 valid UTF-8 bytes." },
+        "stderr": { "type": "string", "maxLength": 16384, "description": "Observed stderr, limited to 16384 valid UTF-8 bytes." },
+        "stdout_truncated": { "type": "boolean" },
+        "stderr_truncated": { "type": "boolean" }
       }
     },
     "OperationReceipt": {
@@ -176,7 +196,8 @@
         "signal": { "type": "string" },
         "error": { "type": "string" },
         "stdout_truncated": { "type": "boolean" },
-        "stderr_truncated": { "type": "boolean" }
+        "stderr_truncated": { "type": "boolean" },
+        "results": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/CommandResult" } }
       }
     },
     "OutputChunk": {

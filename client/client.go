@@ -20,6 +20,10 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
+// Receipts can include 16 commands with two 16 KiB streams each. JSON escaping
+// can expand those streams sixfold, including in error responses and SSE.
+const maxJSONResponseBytes = 16 << 20
+
 type Client struct {
 	base      string
 	token     string
@@ -91,7 +95,7 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close() //nolint:errcheck // The API error takes precedence over closing its response body.
 		e := &APIError{Status: resp.StatusCode}
-		if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&e.Detail); err != nil {
+		if err = json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(&e.Detail); err != nil {
 			e.Detail.Code = "http_error"
 			e.Detail.Message = resp.Status
 		}
@@ -120,7 +124,7 @@ func (c *Client) json(ctx context.Context, method, path string, body, result any
 		_, err = io.Copy(io.Discard, resp.Body)
 		return err
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(result)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(result)
 }
 
 func segment(s string) string                  { return url.PathEscape(s) }
