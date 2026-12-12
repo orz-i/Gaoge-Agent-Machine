@@ -76,6 +76,7 @@ type Server struct {
 	computers         map[string]*computerSession
 	browserExecutable string
 	browserOrigins    map[string]bool
+	newBrowser        func(context.Context, string) (browserController, error)
 	connectStatus     func() v1.ConnectStatus
 }
 
@@ -92,6 +93,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.computers = make(map[string]*computerSession)
 	s.browserExecutable = cfg.BrowserExecutable
+	s.newBrowser = func(ctx context.Context, executable string) (browserController, error) {
+		return machine.OpenBrowser(ctx, executable)
+	}
 	s.browserOrigins = make(map[string]bool)
 	if err := s.configurePolicies(cfg); err != nil {
 		cancel()
@@ -120,8 +124,8 @@ func validateConfig(cfg Config) error {
 	if err := validateContainerRuntimeConfig(cfg); err != nil {
 		return err
 	}
-	if cfg.BrowserExecutable != "" && (cfg.Workspace == "" || len(cfg.BrowserOrigins) == 0) {
-		return errors.New("browser requires a configured local workspace and explicit navigation origins")
+	if cfg.BrowserExecutable != "" && cfg.Workspace == "" {
+		return errors.New("browser requires a configured local workspace")
 	}
 	if cfg.BrowserExecutable == "" && len(cfg.BrowserOrigins) > 0 {
 		return errors.New("browser origins require browser executable")
@@ -280,7 +284,7 @@ func respondError(w http.ResponseWriter, err error, receipt *machine.OperationRe
 	switch {
 	case errors.Is(err, errNotFound), errors.Is(err, machine.ErrUnmanagedResource), errors.Is(err, os.ErrNotExist), errdefs.IsNotFound(err):
 		fail(w, 404, "not_found", errNotFound, nil)
-	case errors.Is(err, errDenied):
+	case errors.Is(err, errDenied), errors.Is(err, machine.ErrNavigationDenied):
 		fail(w, 403, "denied", err, nil)
 	case errors.Is(err, errDisabled):
 		fail(w, 409, "disabled", err, nil)
@@ -288,6 +292,8 @@ func respondError(w http.ResponseWriter, err error, receipt *machine.OperationRe
 		fail(w, 409, "conflict", err, receipt)
 	case errors.Is(err, machine.ErrManualControl):
 		fail(w, 409, "manual_control", err, nil)
+	case errors.Is(err, machine.ErrObservationRequired):
+		fail(w, 409, "observation_required", err, nil)
 	case errors.Is(err, machine.ErrOperationUnknown), errors.Is(err, machine.ErrOutcomeUnknown):
 		fail(w, 503, "outcome_unknown", err, receipt)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
@@ -311,9 +317,16 @@ func respondError(w http.ResponseWriter, err error, receipt *machine.OperationRe
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return readJSONBody(w, r, dst, false)
+}
+
+func readJSONBody(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSON))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		if optional && errors.Is(err, io.EOF) {
+			return true
+		}
 		var size *http.MaxBytesError
 		if errors.As(err, &size) {
 			fail(w, 413, "too_large", err, nil)

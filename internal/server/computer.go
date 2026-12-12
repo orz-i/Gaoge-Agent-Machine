@@ -40,6 +40,31 @@ type browserScreencaster interface {
 	StartScreencast(context.Context, int, int, int, func([]byte, int, int) error) error
 }
 
+// Optional capabilities preserve compatibility with existing browser adapters.
+type browserEventSubscriber interface {
+	CachedState() (string, string, string, uint64, bool, v1.BrowserViewport)
+	SubscribeEvents(context.Context) (<-chan v1.BrowserGesture, <-chan struct{})
+}
+
+type browserActionExecutor interface {
+	ExecuteAction(context.Context, v1.BrowserAction) (v1.BrowserActionResult, error)
+}
+
+type browserSnapshotter interface {
+	Snapshot(context.Context) (v1.BrowserSnapshot, error)
+}
+
+type browserViewportResizer interface {
+	ResizeViewport(context.Context, int, int) error
+}
+
+type browserManualInput interface {
+	ManualMouseWithOptions(context.Context, string, float64, float64, string, float64, float64, int, []string) error
+	ManualKeyWithOptions(context.Context, string, string, string, string, []string) error
+	ManualPaste(context.Context, string) error
+	ManualHistory(context.Context, string) error
+}
+
 type browserController interface {
 	browserScreencaster
 	Page(context.Context) (machine.BrowserPage, error)
@@ -85,6 +110,7 @@ func (s *Server) computerRoutes() {
 	h("GET /v1/machines/{machine}/browsers", s.listBrowsers)
 	h("DELETE /v1/machines/{machine}/browsers/{session}", s.closeBrowser)
 	h("GET /v1/machines/{machine}/browsers/{session}/page", s.browserPage)
+	h("GET /v1/machines/{machine}/browsers/{session}/snapshot", s.browserSnapshot)
 	h("GET /v1/machines/{machine}/browsers/{session}/screenshot", s.browserScreenshot)
 	h("POST /v1/machines/{machine}/browsers/{session}/actions", s.browserAction)
 	h("POST /v1/machines/{machine}/browsers/{session}/control", s.browserControl)
@@ -101,12 +127,6 @@ func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	type browserItem struct {
-		ID           string `json:"id"`
-		URL          string `json:"url"`
-		Title        string `json:"title"`
-		ControlOwner string `json:"controlOwner"`
-	}
 	candidates := make([]*computerSession, 0)
 	s.computerMu.Lock()
 	for _, c := range s.computers {
@@ -115,21 +135,17 @@ func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.computerMu.Unlock()
-	items := make([]browserItem, 0, len(candidates))
+	items := make([]v1.BrowserSession, 0, len(candidates))
 	for _, c := range candidates {
-		c.mu.Lock()
 		if c.ctx.Err() != nil {
-			c.mu.Unlock()
 			continue
 		}
-		page, err := c.browser.PageInfo(r.Context())
-		owner := c.browser.ControlOwner()
-		c.mu.Unlock()
+		item, err := browserSessionInfo(r.Context(), c)
 		if err != nil {
 			respondError(w, err, nil)
 			return
 		}
-		items = append(items, browserItem{ID: c.info.ID, URL: page.URL, Title: page.Title, ControlOwner: owner})
+		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	jsonResponse(w, http.StatusOK, map[string]any{"browsers": items})
@@ -146,13 +162,32 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 		respondError(w, errors.New("browser owner must be agent or manual"), nil)
 		return
 	}
-	s.withComputer(w, r, "browser", func(_ context.Context, c *computerSession) error {
-		if err := c.browser.SetControlOwner(req.Owner); err != nil {
-			return err
-		}
-		jsonResponse(w, http.StatusOK, map[string]string{"id": c.info.ID, "controlOwner": c.browser.ControlOwner()})
-		return nil
-	})
+	c, err := s.lookupBrowser(r.Context(), r.PathValue("machine"), r.PathValue("session"))
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	if err = c.browser.SetControlOwner(req.Owner); err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	info, err := browserSessionInfo(r.Context(), c)
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	jsonResponse(w, http.StatusOK, v1.BrowserControlResult{ID: info.ID, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded})
+}
+
+func browserSessionInfo(ctx context.Context, c *computerSession) (v1.BrowserSession, error) {
+	info := v1.BrowserSession{ComputerSession: c.info, ControlOwner: c.browser.ControlOwner(), ControlEpoch: 1, Viewport: v1.BrowserViewport{Width: 1280, Height: 800}}
+	if events, ok := c.browser.(browserEventSubscriber); ok {
+		info.URL, info.Title, info.ControlOwner, info.ControlEpoch, info.ObservationNeeded, info.Viewport = events.CachedState()
+		return info, nil
+	}
+	page, err := c.browser.PageInfo(ctx)
+	info.URL, info.Title = page.URL, page.Title
+	return info, err
 }
 
 // openComputer serializes resource admission with service shutdown and
@@ -207,7 +242,7 @@ func (s *Server) startComputer(c *computerSession, m v1.Machine, opts v1.Desktop
 		if m.Backend != "local" || s.browserExecutable == "" {
 			return errDisabled
 		}
-		c.browser, err = machine.OpenBrowser(c.ctx, s.browserExecutable)
+		c.browser, err = s.newBrowser(c.ctx, s.browserExecutable)
 	case "desktop":
 		if m.Backend == "local" || !m.Desktop {
 			return errDisabled
@@ -244,12 +279,68 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 		respondError(w, errDisabled, nil)
 		return
 	}
+	var req v1.BrowserOpenRequest
+	if !readJSONBody(w, r, &req, true) {
+		return
+	}
+	if req.URL != "" {
+		if err := s.validateBrowserNavigation(r.Context(), req.URL); err != nil {
+			respondError(w, err, nil)
+			return
+		}
+	}
+	width, height := req.Width, req.Height
+	if width == 0 {
+		width = 1280
+	}
+	if height == 0 {
+		height = 800
+	}
+	if width < 320 || width > 2560 || height < 240 || height > 1600 {
+		respondError(w, errors.New("browser viewport must be 320..2560 wide and 240..1600 high"), nil)
+		return
+	}
 	c, err := s.openComputer(r, m, "browser", v1.DesktopCreate{})
 	if err != nil {
 		respondError(w, err, nil)
 		return
 	}
-	jsonResponse(w, 201, c.info)
+	initialized := false
+	defer func() {
+		if initialized {
+			return
+		}
+		s.computerMu.Lock()
+		delete(s.computers, c.info.ID)
+		s.computerMu.Unlock()
+		if err := c.close(); err != nil {
+			log.Printf("GAM: close browser after initialization failure: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(r.Context(), computerActionTimeout)
+	defer cancel()
+	if resizer, ok := c.browser.(browserViewportResizer); ok {
+		if err := resizer.ResizeViewport(ctx, width, height); err != nil {
+			respondError(w, err, nil)
+			return
+		}
+	} else if req.Width != 0 || req.Height != 0 {
+		respondError(w, errDisabled, nil)
+		return
+	}
+	if req.URL != "" {
+		if err := c.browser.Navigate(ctx, req.URL); err != nil {
+			respondError(w, err, nil)
+			return
+		}
+	}
+	info, err := browserSessionInfo(ctx, c)
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	initialized = true
+	jsonResponse(w, http.StatusCreated, info)
 }
 
 func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
@@ -358,18 +449,22 @@ func (s *Server) browserAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withComputer(w, r, "browser", func(ctx context.Context, c *computerSession) error {
+		if req.Kind == "navigate" {
+			if err := s.validateBrowserNavigation(ctx, req.URL); err != nil {
+				return err
+			}
+		}
+		if engine, ok := c.browser.(browserActionExecutor); ok {
+			result, err := engine.ExecuteAction(ctx, req)
+			if err != nil {
+				return err
+			}
+			jsonResponse(w, http.StatusOK, result)
+			return nil
+		}
 		var err error
 		switch req.Kind {
 		case "navigate":
-			if req.URL != "about:blank" {
-				origin, e := browserOrigin(req.URL)
-				if e != nil {
-					return e
-				}
-				if !s.browserOrigins[origin] {
-					return errDenied
-				}
-			}
 			err = c.browser.Navigate(ctx, req.URL)
 		case "click", "fill":
 			if req.Selector == "" || len(req.Selector) > 1024 || len(req.Value) > 64<<10 {
@@ -386,7 +481,36 @@ func (s *Server) browserAction(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		w.WriteHeader(204)
+		info, err := browserSessionInfo(ctx, c)
+		if err != nil {
+			return err
+		}
+		jsonResponse(w, http.StatusOK, v1.BrowserActionResult{OK: true, URL: info.URL, Title: info.Title, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded, Viewport: info.Viewport})
+		return nil
+	})
+}
+
+func (s *Server) validateBrowserNavigation(ctx context.Context, raw string) error {
+	if err := machine.ValidateBrowserNavigationURL(ctx, raw, s.browserOrigins); err != nil {
+		if errors.Is(err, machine.ErrNavigationDenied) {
+			return errors.Join(errDenied, err)
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Server) browserSnapshot(w http.ResponseWriter, r *http.Request) {
+	s.withComputer(w, r, "browser", func(ctx context.Context, c *computerSession) error {
+		browser, ok := c.browser.(browserSnapshotter)
+		if !ok {
+			return errDisabled
+		}
+		snapshot, err := browser.Snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		jsonResponse(w, http.StatusOK, snapshot)
 		return nil
 	})
 }

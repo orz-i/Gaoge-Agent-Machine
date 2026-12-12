@@ -31,6 +31,46 @@ func TestListenLoopback(t *testing.T) {
 	closeTestResource(t, ln)
 }
 
+func TestServeBrowserDiscoveryAndDisable(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAM_BROWSER_EXECUTABLE", executable)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+		bad  bool
+	}{
+		{"automatic", []string{"--workspace", "."}, executable, false},
+		{"explicit without origins", []string{"--workspace", ".", "--browser-executable", executable}, executable, false},
+		{"origin with discovery", []string{"--workspace", ".", "--browser-origin", "https://example.test"}, executable, false},
+		{"disabled", []string{"--workspace", ".", "--disable-browser"}, "", false},
+		{"no workspace", nil, "", false},
+		{"disabled executable", []string{"--disable-browser", "--browser-executable", executable}, "", true},
+		{"disabled empty executable", []string{"--disable-browser", "--browser-executable="}, "", true},
+		{"disabled origin", []string{"--disable-browser", "--browser-origin", "https://example.test"}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := parseServeOptions(tc.args, io.Discard)
+			if tc.bad {
+				if err == nil || !strings.Contains(err.Error(), "--disable-browser") {
+					t.Fatalf("flag conflict: %v", err)
+				}
+				return
+			}
+			if err != nil || opts.config.BrowserExecutable != tc.want {
+				t.Fatalf("executable=%q error=%v", opts.config.BrowserExecutable, err)
+			}
+		})
+	}
+	cfg := server.Config{BrowserOrigins: []string{"https://example.test"}}
+	if err := configureBrowser(&cfg, false); err == nil || !strings.Contains(err.Error(), "discovery found none") {
+		t.Fatalf("missing browser error=%v", err)
+	}
+}
+
 func TestServeMaxUploadBytesFlag(t *testing.T) {
 	for _, tc := range []struct {
 		name string

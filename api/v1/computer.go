@@ -16,10 +16,111 @@ type BrowserPage struct {
 }
 
 type BrowserAction struct {
-	Kind     string `json:"kind"` // navigate, click, fill
-	URL      string `json:"url,omitempty"`
-	Selector string `json:"selector,omitempty"`
-	Value    string `json:"value,omitempty"`
+	Kind       string   `json:"kind"` // navigate, back, forward, reload, click, fill, type, press, scroll, hover, select, wait
+	URL        string   `json:"url,omitempty"`
+	Selector   string   `json:"selector,omitempty"`
+	Value      string   `json:"value,omitempty"`
+	Ref        string   `json:"ref,omitempty"`
+	X          *float64 `json:"x,omitempty"`
+	Y          *float64 `json:"y,omitempty"`
+	Button     string   `json:"button,omitempty"`
+	ClickCount int      `json:"clickCount,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	Clear      *bool    `json:"clear,omitempty"`
+	Submit     bool     `json:"submit,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Modifiers  []string `json:"modifiers,omitempty"`
+	DeltaX     float64  `json:"deltaX,omitempty"`
+	DeltaY     float64  `json:"deltaY,omitempty"`
+	Direction  string   `json:"direction,omitempty"`
+	WaitMs     int      `json:"waitMs,omitempty"`
+	WaitText   string   `json:"waitText,omitempty"`
+}
+
+type BrowserViewport struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+type BrowserOpenRequest struct {
+	URL    string `json:"url,omitempty"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+}
+
+type BrowserSession struct {
+	ComputerSession
+	URL               string          `json:"url"`
+	Title             string          `json:"title"`
+	ControlOwner      string          `json:"controlOwner"`
+	ControlEpoch      uint64          `json:"controlEpoch"`
+	ObservationNeeded bool            `json:"observationNeeded"`
+	Viewport          BrowserViewport `json:"viewport"`
+}
+
+type BrowserControlResult struct {
+	ID                string `json:"id"`
+	ControlOwner      string `json:"controlOwner"`
+	ControlEpoch      uint64 `json:"controlEpoch"`
+	ObservationNeeded bool   `json:"observationNeeded"`
+}
+
+type BrowserRect struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+type BrowserPoint struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+type BrowserSnapshotElement struct {
+	Ref         string      `json:"ref"`
+	Role        string      `json:"role"`
+	Name        string      `json:"name"`
+	Tag         string      `json:"tag"`
+	Placeholder string      `json:"placeholder,omitempty"`
+	Value       string      `json:"value,omitempty"`
+	Href        string      `json:"href,omitempty"`
+	Disabled    bool        `json:"disabled,omitempty"`
+	Focused     bool        `json:"focused,omitempty"`
+	BBox        BrowserRect `json:"bbox"`
+}
+
+type BrowserSnapshot struct {
+	URL               string                   `json:"url"`
+	Title             string                   `json:"title"`
+	Viewport          BrowserViewport          `json:"viewport"`
+	ObservationID     string                   `json:"observationId"`
+	ControlOwner      string                   `json:"controlOwner"`
+	ControlEpoch      uint64                   `json:"controlEpoch"`
+	ObservationNeeded bool                     `json:"observationNeeded"`
+	TextPreview       string                   `json:"textPreview"`
+	Elements          []BrowserSnapshotElement `json:"elements"`
+}
+
+// BrowserGesture contains only safe action hints, never input text or form values.
+type BrowserGesture struct {
+	ActionID  string        `json:"actionId"`
+	Kind      string        `json:"kind"`
+	Phase     string        `json:"phase"`
+	Point     *BrowserPoint `json:"point,omitempty"`
+	BBox      *BrowserRect  `json:"bbox,omitempty"`
+	Label     string        `json:"label,omitempty"`
+	Timestamp string        `json:"timestamp"`
+}
+
+type BrowserActionResult struct {
+	OK                bool            `json:"ok"`
+	URL               string          `json:"url"`
+	Title             string          `json:"title"`
+	ControlOwner      string          `json:"controlOwner"`
+	ControlEpoch      uint64          `json:"controlEpoch"`
+	ObservationNeeded bool            `json:"observationNeeded"`
+	Viewport          BrowserViewport `json:"viewport"`
 }
 
 type DesktopCreate struct {

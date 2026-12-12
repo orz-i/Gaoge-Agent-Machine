@@ -27,6 +27,7 @@ type connectOptions struct {
 	wslcWorkspaceVHDBytes                                        int64
 	docker, wslc, daemon, allowInsecure, wslcAllowUnboundedPids  bool
 	localOnly, workspaceExplicit                                 bool
+	disableBrowser                                               bool
 }
 
 func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error) {
@@ -60,6 +61,7 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	flags.Int64Var(&opts.wslcWorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, "optional WSLC workspace VHD quota")
 	flags.BoolVar(&opts.wslcAllowUnboundedPids, "wslc-allow-unbounded-pids", false, "accept WSLC root workloads without an enforced PID limit")
 	flags.StringVar(&opts.browserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
+	flags.BoolVar(&opts.disableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
 	flags.Var(&opts.browserOrigins, "browser-origin", "allowed HTTP(S) navigation origin (repeatable or comma-separated)")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
@@ -67,11 +69,18 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	if flags.NArg() != 0 {
 		return opts, errors.New("unexpected positional arguments")
 	}
+	var explicitBrowserFlag bool
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "workspace" {
 			opts.workspaceExplicit = true
 		}
+		if f.Name == "browser-executable" || f.Name == "browser-origin" {
+			explicitBrowserFlag = true
+		}
 	})
+	if opts.disableBrowser && explicitBrowserFlag {
+		return opts, errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
+	}
 	if err := validateConnectOptions(&opts); err != nil {
 		return opts, err
 	}
@@ -96,11 +105,8 @@ func validateConnectOptions(opts *connectOptions) error {
 	if err := validateContainerConnectOptions(opts); err != nil {
 		return err
 	}
-	if opts.browserExecutable == "" && len(opts.browserOrigins) > 0 {
-		return errors.New("--browser-origin requires --browser-executable")
-	}
-	if opts.browserExecutable != "" && len(opts.browserOrigins) == 0 {
-		return errors.New("--browser-executable requires --browser-origin")
+	if opts.disableBrowser && (opts.browserExecutable != "" || len(opts.browserOrigins) > 0) {
+		return errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
 	}
 	return nil
 }
@@ -357,4 +363,4 @@ func splitCommaValues(values imageFlags) imageFlags {
 	return result
 }
 
-const connectUsage = "usage: gam connect [--daemon] [--local-only | --server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--browser-executable PATH --browser-origin ORIGIN]"
+const connectUsage = "usage: gam connect [--daemon] [--local-only | --server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--disable-browser | --browser-executable PATH] [--browser-origin ORIGIN]"

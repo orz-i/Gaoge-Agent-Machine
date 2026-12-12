@@ -12,23 +12,66 @@ No operation is replayed to restore these sessions.
 
 ## Browser
 
-Enable the native headless Chromium executable explicitly at service startup.
-For example, add --browser-executable with its absolute executable path and
-one or more --browser-origin flags specifying explicitly permitted HTTP(S)
-navigation origins. A local workspace must be configured. Each session uses a
-new temporary browser profile, not the user's everyday browser profile.
-The direct-navigation allowlist is not a browser network sandbox: trusted
-pages may still load subresources and redirect. No arbitrary CDP, debugging
-endpoint, page JavaScript evaluation or browser profile attachment is exposed
-by the service. Browser support in this increment is for the local backend.
+With a local workspace, `gam serve` and `gam connect` automatically discover
+Chrome, Edge, Chromium, or Brave. `GAM_BROWSER_EXECUTABLE` takes precedence over
+installed browsers; `--browser-executable` selects an explicit absolute path.
+`--disable-browser` disables discovery and sessions, and cannot be combined
+with `--browser-executable` or `--browser-origin`. Discovery failure leaves
+browser support disabled. An explicit origin requires a discovered or selected
+browser. Each session uses a new temporary profile.
+
+By default, requested HTTP(S) URLs may target public unicast addresses,
+`localhost`, or literal loopback IPs. Private, link-local, metadata, unspecified,
+multicast, and CGNAT addresses are rejected. Domain resolution has a three-second
+limit and every returned address must be public; a domain resolving to loopback
+is rejected. Repeat `--browser-origin` to replace this policy with an exact
+origin allowlist (including scheme and explicit port). Credentials in URLs are
+always rejected. `about:blank` is always permitted. This checks requested
+navigation, not redirects or subresources; it is not a network sandbox.
 
 Routes, relative to /v1:
 
-- POST /machines/{id}/browsers: create a session.
+- POST /machines/{id}/browsers: create a session with an optional
+  `{ "url": "http://localhost:3000", "width": 1280, "height": 800 }` body.
+  Empty bodies are accepted. Returns `201` with the computer session fields
+  plus `url`, `title`, `controlOwner`, `controlEpoch`, `observationNeeded`, and
+  `viewport`. Width accepts 320–2560 and height accepts 240–1600.
+- GET /machines/{id}/browsers: `{ "browsers": [...] }` with the same session fields.
 - GET /machines/{id}/browsers/{session}/page: URL, title, visible text.
-- POST /machines/{id}/browsers/{session}/actions: navigate, click, fill.
+- GET /machines/{id}/browsers/{session}/snapshot: bounded visible interactive
+  elements, bounding boxes, `e1`… refs, and up to 8000 characters of text.
+  Password input values are omitted. Refs expire on navigation, control transfer,
+  resize, or the next snapshot.
+- POST /machines/{id}/browsers/{session}/actions: navigate, back, forward, reload,
+  click, fill, type, press, scroll, hover, select, and bounded wait. Targets accept
+  a snapshot `ref`, CSS `selector`, or `x`/`y`. Returns `200` with `ok` and the
+  current URL, title, owner, epoch, observation flag, and viewport.
 - GET /machines/{id}/browsers/{session}/screenshot: PNG.
+- POST /machines/{id}/browsers/{session}/control: `{ "owner": "manual" }` or
+  `{ "owner": "agent" }`; returns `id`, `controlOwner`, `controlEpoch`, and
+  `observationNeeded`.
+- GET /machines/{id}/browsers/{session}/screencast: authenticated WebSocket.
 - DELETE /machines/{id}/browsers/{session}: close.
+
+Control starts with the agent at epoch 1. Each ownership change increments the
+epoch, cancels active input, fences queued input, and requires a fresh observation.
+Agent mutations while manual control is active return `409 manual_control`.
+After handback, click/fill/type/press/scroll/hover/select and history mutations
+return `409 observation_required` until a successful snapshot, screenshot, or
+page read. Read-only observations remain available during manual control but
+do not acknowledge handback. `PageInfo` and streamed frames never acknowledge
+an observation. Explicit navigation and read-only waits may run after handback
+without acknowledging it; navigation still requires agent ownership.
+
+Multiple viewers share one JPEG stream with an independent latest-frame queue
+per viewer. `state` and `frame` messages include `controlEpoch`,
+`observationNeeded`, and `viewport`. `gesture` messages carry the action lifecycle
+(`target`, `dispatched`, `completed`/`failed`), target point/bounds, and safe hints;
+labels never contain typed text or form values. Commands include `control`,
+`mouse` (click count and modifiers), `key` (code, text, modifiers, press), `paste`
+(up to 16 KiB, including composed CJK input), `navigate`, `history`, and `resize`.
+`ack` is accepted without a response and JSON `ping` returns `pong`.
+`input_rejected` errors have `fatal: false` and keep the socket open.
 
 ## Desktop
 

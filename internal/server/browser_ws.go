@@ -13,40 +13,57 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
 
 var browserUpgrader = websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
 
 type browserSocketCommand struct {
-	Type   string  `json:"type"`
-	Owner  string  `json:"owner,omitempty"`
-	Action string  `json:"action,omitempty"`
-	X      float64 `json:"x,omitempty"`
-	Y      float64 `json:"y,omitempty"`
-	Button string  `json:"button,omitempty"`
-	DeltaX float64 `json:"deltaX,omitempty"`
-	DeltaY float64 `json:"deltaY,omitempty"`
-	Key    string  `json:"key,omitempty"`
-	Text   string  `json:"text,omitempty"`
-	URL    string  `json:"url,omitempty"`
+	Type       string   `json:"type"`
+	Owner      string   `json:"owner,omitempty"`
+	Action     string   `json:"action,omitempty"`
+	X          float64  `json:"x,omitempty"`
+	Y          float64  `json:"y,omitempty"`
+	Button     string   `json:"button,omitempty"`
+	DeltaX     float64  `json:"deltaX,omitempty"`
+	DeltaY     float64  `json:"deltaY,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	URL        string   `json:"url,omitempty"`
+	Code       string   `json:"code,omitempty"`
+	ClickCount int      `json:"clickCount,omitempty"`
+	Modifiers  []string `json:"modifiers,omitempty"`
+	Width      int      `json:"width,omitempty"`
+	Height     int      `json:"height,omitempty"`
 }
 
 type browserSocketState struct {
-	Type         string `json:"type"`
-	URL          string `json:"url"`
-	Title        string `json:"title"`
-	ControlOwner string `json:"controlOwner"`
+	Type              string             `json:"type"`
+	URL               string             `json:"url"`
+	Title             string             `json:"title"`
+	ControlOwner      string             `json:"controlOwner"`
+	ControlEpoch      uint64             `json:"controlEpoch"`
+	ObservationNeeded bool               `json:"observationNeeded"`
+	Viewport          v1.BrowserViewport `json:"viewport"`
 }
 
 type browserSocketFrame struct {
-	Type         string `json:"type"`
-	Data         string `json:"data"`
-	Width        int    `json:"width"`
-	Height       int    `json:"height"`
-	URL          string `json:"url"`
-	Title        string `json:"title"`
-	ControlOwner string `json:"controlOwner"`
+	Type              string             `json:"type"`
+	Data              string             `json:"data"`
+	Width             int                `json:"width"`
+	Height            int                `json:"height"`
+	URL               string             `json:"url"`
+	Title             string             `json:"title"`
+	ControlOwner      string             `json:"controlOwner"`
+	ControlEpoch      uint64             `json:"controlEpoch"`
+	ObservationNeeded bool               `json:"observationNeeded"`
+	Viewport          v1.BrowserViewport `json:"viewport"`
+}
+
+type browserSocketGesture struct {
+	Type    string            `json:"type"`
+	Gesture v1.BrowserGesture `json:"gesture"`
 }
 
 type browserSocketError struct {
@@ -54,6 +71,7 @@ type browserSocketError struct {
 	Error struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		Fatal   bool   `json:"fatal"`
 	} `json:"error"`
 }
 
@@ -154,6 +172,35 @@ func (s *Server) serveBrowserScreencast(ctx context.Context, c *computerSession,
 	writerDone := make(chan struct{})
 	go s.writeBrowserFrames(ctx, cancel, write, writes, writerDone)
 	defer func() { cancel(); <-writerDone }()
+	if events, ok := c.browser.(browserEventSubscriber); ok {
+		gestures, states := events.SubscribeEvents(ctx)
+		eventsDone := make(chan struct{})
+		go func() {
+			defer close(eventsDone)
+			for {
+				var err error
+				select {
+				case <-ctx.Done():
+					return
+				case gesture, open := <-gestures:
+					if !open {
+						return
+					}
+					err = s.sendBrowserValue(ctx, writes, browserSocketGesture{Type: "gesture", Gesture: gesture})
+				case _, open := <-states:
+					if !open {
+						return
+					}
+					err = s.sendBrowserState(ctx, c, writes)
+				}
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}()
+		defer func() { cancel(); <-eventsDone }()
+	}
 	if err := s.sendBrowserState(ctx, c, writes); err != nil {
 		return
 	}
@@ -241,26 +288,27 @@ func (s *Server) sendBrowserValue(ctx context.Context, writes chan<- browserSock
 func (s *Server) sendBrowserState(ctx context.Context, c *computerSession, writes chan<- browserSocketWrite) error {
 	pageCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	page, err := c.browser.PageInfo(pageCtx)
+	info, err := browserSessionInfo(pageCtx, c)
 	if err != nil {
 		return err
 	}
-	return s.sendBrowserValue(ctx, writes, browserSocketState{Type: "state", URL: page.URL, Title: page.Title, ControlOwner: c.browser.ControlOwner()})
+	return s.sendBrowserValue(ctx, writes, browserSocketState{Type: "state", URL: info.URL, Title: info.Title, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded, Viewport: info.Viewport})
 }
 
 func (s *Server) sendBrowserFrame(ctx context.Context, c *computerSession, writes chan<- browserSocketWrite, data []byte, width, height int) error {
 	pageCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	page, err := c.browser.PageInfo(pageCtx)
+	info, err := browserSessionInfo(pageCtx, c)
 	if err != nil {
 		return err
 	}
-	return s.sendBrowserValue(ctx, writes, browserSocketFrame{Type: "frame", Data: base64.StdEncoding.EncodeToString(data), Width: width, Height: height, URL: page.URL, Title: page.Title, ControlOwner: c.browser.ControlOwner()})
+	return s.sendBrowserValue(ctx, writes, browserSocketFrame{Type: "frame", Data: base64.StdEncoding.EncodeToString(data), Width: width, Height: height, URL: info.URL, Title: info.Title, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded, Viewport: info.Viewport})
 }
 
 func (s *Server) sendBrowserError(ctx context.Context, writes chan<- browserSocketWrite, code, message string) error {
 	frame := browserSocketError{Type: "error"}
 	frame.Error.Code, frame.Error.Message = code, message
+	frame.Error.Fatal = code != "input_rejected"
 	return s.sendBrowserValue(ctx, writes, frame)
 }
 
@@ -274,6 +322,12 @@ func (s *Server) dispatchBrowserCommand(ctx context.Context, c *computerSession,
 		return s.dispatchBrowserKey(ctx, c, command, writes)
 	case "navigate":
 		return s.dispatchBrowserNavigate(ctx, c, command.URL, writes)
+	case "paste", "history", "resize":
+		return s.dispatchBrowserExtended(ctx, c, command, writes)
+	case "ack":
+		return nil
+	case "ping":
+		return s.sendBrowserValue(ctx, writes, map[string]string{"type": "pong"})
 	default:
 		return errors.New("unsupported browser control message")
 	}
@@ -283,8 +337,12 @@ func (s *Server) dispatchBrowserControl(ctx context.Context, c *computerSession,
 	if owner != "agent" && owner != "manual" {
 		return errors.New("invalid browser owner")
 	}
+	previousOwner := c.browser.ControlOwner()
 	if err := c.browser.SetControlOwner(owner); err != nil {
 		return err
+	}
+	if _, ok := c.browser.(browserEventSubscriber); ok && previousOwner != owner {
+		return nil
 	}
 	return s.sendBrowserState(ctx, c, writes)
 }
@@ -293,7 +351,13 @@ func (s *Server) dispatchBrowserMouse(ctx context.Context, c *computerSession, c
 	if err := requireManualBrowserControl(c); err != nil {
 		return err
 	}
-	if err := c.browser.ManualMouse(ctx, command.Action, command.X, command.Y, command.Button, command.DeltaX, command.DeltaY); err != nil {
+	var err error
+	if rich, ok := c.browser.(browserManualInput); ok {
+		err = rich.ManualMouseWithOptions(ctx, command.Action, command.X, command.Y, command.Button, command.DeltaX, command.DeltaY, command.ClickCount, command.Modifiers)
+	} else {
+		err = c.browser.ManualMouse(ctx, command.Action, command.X, command.Y, command.Button, command.DeltaX, command.DeltaY)
+	}
+	if err != nil {
 		return err
 	}
 	return s.sendBrowserState(ctx, c, writes)
@@ -303,7 +367,13 @@ func (s *Server) dispatchBrowserKey(ctx context.Context, c *computerSession, com
 	if err := requireManualBrowserControl(c); err != nil {
 		return err
 	}
-	if err := c.browser.ManualKey(ctx, command.Action, command.Key, command.Text); err != nil {
+	var err error
+	if rich, ok := c.browser.(browserManualInput); ok {
+		err = rich.ManualKeyWithOptions(ctx, command.Action, command.Key, command.Code, command.Text, command.Modifiers)
+	} else {
+		err = c.browser.ManualKey(ctx, command.Action, command.Key, command.Text)
+	}
+	if err != nil {
 		return err
 	}
 	return s.sendBrowserState(ctx, c, writes)
@@ -313,13 +383,38 @@ func (s *Server) dispatchBrowserNavigate(ctx context.Context, c *computerSession
 	if err := requireManualBrowserControl(c); err != nil {
 		return err
 	}
-	if rawURL != "about:blank" {
-		origin, err := browserOrigin(rawURL)
-		if err != nil || !s.browserOrigins[origin] {
-			return errDenied
-		}
+	if err := s.validateBrowserNavigation(ctx, rawURL); err != nil {
+		return err
 	}
 	if err := c.browser.ManualNavigate(ctx, rawURL); err != nil {
+		return err
+	}
+	return s.sendBrowserState(ctx, c, writes)
+}
+
+func (s *Server) dispatchBrowserExtended(ctx context.Context, c *computerSession, command browserSocketCommand, writes chan<- browserSocketWrite) error {
+	var err error
+	if command.Type == "resize" {
+		browser, ok := c.browser.(browserViewportResizer)
+		if !ok {
+			return errDisabled
+		}
+		err = browser.ResizeViewport(ctx, command.Width, command.Height)
+	} else {
+		if err := requireManualBrowserControl(c); err != nil {
+			return err
+		}
+		browser, ok := c.browser.(browserManualInput)
+		if !ok {
+			return errDisabled
+		}
+		if command.Type == "paste" {
+			err = browser.ManualPaste(ctx, command.Text)
+		} else {
+			err = browser.ManualHistory(ctx, command.Action)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	return s.sendBrowserState(ctx, c, writes)

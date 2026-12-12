@@ -336,10 +336,83 @@
       "additionalProperties": false,
       "required": ["kind"],
       "properties": {
-        "kind": { "type": "string", "enum": ["navigate", "click", "fill"] },
+        "kind": { "type": "string", "enum": ["navigate", "back", "forward", "reload", "click", "fill", "type", "press", "scroll", "hover", "select", "wait"] },
         "url": { "type": "string" },
         "selector": { "type": "string" },
-        "value": { "type": "string" }
+        "value": { "type": "string" },
+        "ref": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "button": { "type": "string", "enum": ["left", "middle", "right"] },
+        "clickCount": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "text": { "type": "string" },
+        "clear": { "type": "boolean" },
+        "submit": { "type": "boolean" },
+        "key": { "type": "string" },
+        "modifiers": { "type": "array", "items": { "type": "string", "enum": ["ctrl", "alt", "shift", "meta"] } },
+        "deltaX": { "type": "number" },
+        "deltaY": { "type": "number" },
+        "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+        "waitMs": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "waitText": { "type": "string" }
+      }
+    },
+    "BrowserViewport": {
+      "type": "object", "additionalProperties": false, "required": ["width", "height"],
+      "properties": { "width": { "type": "integer" }, "height": { "type": "integer" } }
+    },
+    "BrowserOpenRequest": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "url": { "type": "string" }, "width": { "type": "integer", "minimum": 320, "maximum": 2560 }, "height": { "type": "integer", "minimum": 240, "maximum": 1600 } }
+    },
+    "BrowserSession": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "machine_id", "kind", "expires_at", "url", "title", "controlOwner", "controlEpoch", "observationNeeded", "viewport"],
+      "properties": {
+        "id": { "type": "string" }, "machine_id": { "type": "string" }, "kind": { "type": "string" }, "expires_at": { "type": "string", "format": "date-time" },
+        "url": { "type": "string" }, "title": { "type": "string" }, "controlOwner": { "type": "string", "enum": ["agent", "manual"] },
+        "controlEpoch": { "type": "integer", "minimum": 1 }, "observationNeeded": { "type": "boolean" }, "viewport": { "$ref": "#/$defs/BrowserViewport" }
+      }
+    },
+    "BrowserControlResult": {
+      "type": "object", "additionalProperties": false, "required": ["id", "controlOwner", "controlEpoch", "observationNeeded"],
+      "properties": { "id": { "type": "string" }, "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" } }
+    },
+    "BrowserRect": {
+      "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } }
+    },
+    "BrowserPoint": {
+      "type": "object", "additionalProperties": false, "required": ["x", "y"],
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+    },
+    "BrowserSnapshotElement": {
+      "type": "object", "additionalProperties": false, "required": ["ref", "role", "name", "tag", "bbox"],
+      "properties": {
+        "ref": { "type": "string" }, "role": { "type": "string" }, "name": { "type": "string" }, "tag": { "type": "string" },
+        "placeholder": { "type": "string" }, "value": { "type": "string" }, "href": { "type": "string" }, "disabled": { "type": "boolean" }, "focused": { "type": "boolean" }, "bbox": { "$ref": "#/$defs/BrowserRect" }
+      }
+    },
+    "BrowserSnapshot": {
+      "type": "object", "additionalProperties": false, "required": ["url", "title", "viewport", "observationId", "controlOwner", "controlEpoch", "observationNeeded", "textPreview", "elements"],
+      "properties": {
+        "url": { "type": "string" }, "title": { "type": "string" }, "viewport": { "$ref": "#/$defs/BrowserViewport" }, "observationId": { "type": "string" },
+        "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" }, "textPreview": { "type": "string" },
+        "elements": { "type": "array", "items": { "$ref": "#/$defs/BrowserSnapshotElement" } }
+      }
+    },
+    "BrowserGesture": {
+      "type": "object", "additionalProperties": false, "required": ["actionId", "kind", "phase", "timestamp"],
+      "properties": {
+        "actionId": { "type": "string" }, "kind": { "type": "string" }, "phase": { "type": "string", "enum": ["target", "dispatched", "completed", "failed"] },
+        "point": { "$ref": "#/$defs/BrowserPoint" }, "bbox": { "$ref": "#/$defs/BrowserRect" }, "label": { "type": "string", "maxLength": 60 }, "timestamp": { "type": "string", "format": "date-time" }
+      }
+    },
+    "BrowserActionResult": {
+      "type": "object", "additionalProperties": false, "required": ["ok", "url", "title", "controlOwner", "controlEpoch", "observationNeeded", "viewport"],
+      "properties": {
+        "ok": { "type": "boolean" }, "url": { "type": "string" }, "title": { "type": "string" }, "controlOwner": { "type": "string" },
+        "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" }, "viewport": { "$ref": "#/$defs/BrowserViewport" }
       }
     },
     "DesktopCreate": {

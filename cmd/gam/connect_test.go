@@ -26,6 +26,51 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
 
+func TestConnectBrowserDiscoveryAndDisable(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAM_BROWSER_EXECUTABLE", executable)
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		disabled bool
+	}{
+		{"automatic", nil, false},
+		{"explicit without origins", []string{"--browser-executable", executable}, false},
+		{"origin with discovery", []string{"--browser-origin", "https://example.test"}, false},
+		{"disabled", []string{"--disable-browser"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := parseConnectOptions(tc.args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := connectServerConfig(opts, executable, strings.Repeat("t", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := executable
+			if tc.disabled {
+				want = ""
+			}
+			if cfg.BrowserExecutable != want {
+				t.Fatalf("browser=%q", cfg.BrowserExecutable)
+			}
+			args := connectDaemonArgs(opts, cfg)
+			if strings.Contains(strings.Join(args, " "), "--disable-browser") != tc.disabled {
+				t.Fatalf("daemon args=%v", args)
+			}
+		})
+	}
+	for _, args := range [][]string{{"--disable-browser", "--browser-executable", executable}, {"--disable-browser", "--browser-executable="}, {"--disable-browser", "--browser-origin", "https://example.test"}} {
+		if _, err := parseConnectOptions(args, io.Discard); err == nil || !strings.Contains(err.Error(), "--disable-browser") {
+			t.Fatalf("flag conflict=%v", err)
+		}
+	}
+}
+
 func TestConnectCLIEnrollmentAndRestart(t *testing.T) {
 	t.Parallel()
 	shell := server.DefaultShellForBackend("local")

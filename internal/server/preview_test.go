@@ -105,10 +105,14 @@ func TestPreviewPortDiscoveryLoopback(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer upstream.Close()
 	openPort := previewPortFromAddress(t, strings.TrimPrefix(upstream.URL, "http://"))
-	closedPort := openPort - 1
-	if closedPort < 1024 {
-		closedPort = openPort + 1
+	// Adjacent ephemeral ports may belong to another parallel test process.
+	// Allocate a separate port, then close its listener before probing it.
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
+	closedPort := previewPortFromAddress(t, closed.Addr().String())
+	closeServerTestResource(t, closed)
 	path := fmt.Sprintf("/v1/machines/local/ports?ports=%d,%d", closedPort, openPort)
 	response := authenticatedPreviewRequest(s, http.MethodGet, path, nil)
 	if response.Code != http.StatusOK {

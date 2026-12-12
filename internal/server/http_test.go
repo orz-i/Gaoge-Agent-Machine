@@ -230,7 +230,12 @@ func TestNewRejectsInvalidConfiguration(t *testing.T) {
 		{name: "upload limit above ceiling", change: func(c *Config) { c.MaxUploadBytes = machine.MaxUploadCeilingBytes + 1 }, want: "MaxUploadBytes"},
 		{name: "no allowlist", change: func(c *Config) { c.DockerScope = "scope" }, want: "explicit image allowlist"},
 		{name: "empty image", change: func(c *Config) { c.AllowedImages = []string{""} }, want: "empty allowed image"},
-		{name: "browser without origins", change: func(c *Config) { c.BrowserExecutable = "browser" }, want: "explicit navigation origins"},
+		{name: "browser without workspace", change: func(c *Config) {
+			c.Workspace = ""
+			c.DockerScope = "scope"
+			c.AllowedImages = []string{"image"}
+			c.BrowserExecutable = "browser"
+		}, want: "local workspace"},
 		{name: "origins without browser", change: func(c *Config) { c.BrowserOrigins = []string{"http://localhost"} }, want: "origins require"},
 		{name: "origin path", change: func(c *Config) {
 			c.BrowserExecutable = "browser"

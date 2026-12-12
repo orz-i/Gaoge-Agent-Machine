@@ -357,6 +357,9 @@ func connectServerConfig(opts connectOptions, worker, token string) (server.Conf
 	config.WSLCOptions.Session = opts.wslcSession
 	config.WSLCOptions.WorkspaceVHDBytes = opts.wslcWorkspaceVHDBytes
 	config.WSLCOptions.AllowUnboundedPids = opts.wslcAllowUnboundedPids
+	if err := configureBrowser(&config, opts.disableBrowser); err != nil {
+		return server.Config{}, err
+	}
 	return config, nil
 }
 
@@ -374,7 +377,9 @@ func connectDaemonArgs(opts connectOptions, config server.Config) []string {
 			args = append(args, "--image", image)
 		}
 	}
-	if config.BrowserExecutable != "" {
+	if opts.disableBrowser {
+		args = append(args, "--disable-browser")
+	} else if config.BrowserExecutable != "" {
 		args = append(args, "--browser-executable", config.BrowserExecutable)
 		for _, origin := range config.BrowserOrigins {
 			args = append(args, "--browser-origin", origin)

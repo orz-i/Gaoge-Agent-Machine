@@ -2,7 +2,6 @@ package machine
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -13,12 +12,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-var ErrManualControl = errors.New("browser is under manual control")
+var (
+	ErrManualControl       = errors.New("browser is under manual control")
+	ErrObservationRequired = errors.New("browser page changed; capture a fresh snapshot or screenshot before acting")
+)
 
 // BrowserPage describes the current document in an owned browser.
 type BrowserPage struct {
@@ -30,18 +37,35 @@ type BrowserPage struct {
 // Browser owns a fresh Chromium profile and one target. The gate serializes
 // operations without preventing a caller or Close from cancelling a wait.
 type Browser struct {
-	ctx            context.Context
-	cancel         context.CancelFunc
-	allocCancel    context.CancelFunc
-	tmpDir         string
-	process        browserProcess
-	gate           chan struct{}
-	done           chan struct{}
-	shutdown       sync.Once
-	closeErr       error
-	ownerMu        sync.RWMutex
-	owner          string
-	screencastGate chan struct{}
+	ctx                           context.Context
+	cancel                        context.CancelFunc
+	allocCancel                   context.CancelFunc
+	tmpDir                        string
+	process                       browserProcess
+	gate                          chan struct{}
+	done                          chan struct{}
+	shutdown                      sync.Once
+	closeErr                      error
+	ownerMu                       sync.RWMutex
+	owner                         string
+	controlEpoch                  uint64
+	observationNeeded             bool
+	viewportWidth, viewportHeight int
+	cachedURL, cachedTitle        string
+	frameID                       cdp.FrameID
+	documentEpoch                 uint64
+	refs                          map[string]browserElementRef
+	activeCancel                  context.CancelFunc
+	// execute is nil in production; tests may supply a deterministic CDP runner.
+	execute          func(context.Context, ...chromedp.Action) error
+	eventMu          sync.Mutex
+	eventSubscribers map[*browserEventSubscription]struct{}
+	castMu           sync.Mutex
+	castLifecycle    sync.Mutex
+	castSubscribers  map[chan browserCastFrame]struct{}
+	castCancel       context.CancelFunc
+	castDone         chan struct{}
+	castLast         *browserCastFrame
 }
 
 func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
@@ -67,7 +91,7 @@ func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
 	}
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(executable),
-		chromedp.Headless, chromedp.NoFirstRun, chromedp.NoDefaultBrowserCheck,
+		chromedp.Flag("headless", "new"), chromedp.NoFirstRun, chromedp.NoDefaultBrowserCheck,
 		chromedp.UserDataDir(profile),
 		chromedp.Flag("remote-debugging-address", "127.0.0.1"),
 		chromedp.Flag("disable-background-networking", true),
@@ -88,9 +112,12 @@ func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
 		allocCancel()
 		return nil, errors.Join(fmt.Errorf("start browser: %w", err), removeBrowserProfile(profile))
 	}
-	b := &Browser{ctx: browser, cancel: browserCancel, allocCancel: allocCancel, tmpDir: profile, process: process, gate: make(chan struct{}, 1), done: make(chan struct{}), screencastGate: make(chan struct{}, 1)}
+	b := &Browser{ctx: browser, cancel: browserCancel, allocCancel: allocCancel, tmpDir: profile, process: process, gate: make(chan struct{}, 1), done: make(chan struct{}), owner: "agent", controlEpoch: 1, viewportWidth: 1280, viewportHeight: 800, cachedURL: "about:blank"}
 	b.gate <- struct{}{}
-	b.screencastGate <- struct{}{}
+	chromedp.ListenTarget(browser, b.handlePageEvent)
+	if err = b.ResizeViewport(ctx, 1280, 800); err != nil {
+		return nil, errors.Join(err, b.Close())
+	}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -140,7 +167,7 @@ func (b *Browser) run(ctx context.Context, actions ...chromedp.Action) error {
 		return err
 	}
 	defer done()
-	err = chromedp.Run(op, actions...)
+	err = b.runActions(op, actions...)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -148,32 +175,124 @@ func (b *Browser) run(ctx context.Context, actions ...chromedp.Action) error {
 }
 
 func (b *Browser) runOwned(ctx context.Context, owner string, actions ...chromedp.Action) error {
+	return b.runControlled(ctx, owner, owner == "agent", actions...)
+}
+
+func (b *Browser) runActions(ctx context.Context, actions ...chromedp.Action) error {
+	if b.execute != nil {
+		return b.execute(ctx, actions...)
+	}
+	return chromedp.Run(ctx, actions...)
+}
+
+// Explicit navigation may start a fresh page after handback. Other agent
+// mutations require an observation; all agent input is fenced by the epoch.
+func (b *Browser) runControlled(ctx context.Context, owner string, needsObservation bool, actions ...chromedp.Action) error {
+	b.ownerMu.RLock()
+	epoch := b.epochLocked()
+	err := b.checkOwnerLocked(owner, needsObservation)
+	b.ownerMu.RUnlock()
+	if err != nil {
+		return err
+	}
 	op, done, err := b.operation(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
-	if b.ControlOwner() != owner {
+	b.ownerMu.Lock()
+	err = b.checkOwnerLocked(owner, needsObservation)
+	if err == nil && epoch != b.epochLocked() {
+		err = errors.New("browser control changed while input was queued")
+		if owner == "agent" {
+			err = ErrObservationRequired
+		}
+	}
+	ownedCtx, cancel := context.WithCancel(op)
+	if err == nil {
+		b.activeCancel = cancel
+	}
+	b.ownerMu.Unlock()
+	if err != nil {
+		cancel()
+		return err
+	}
+	defer func() {
+		cancel()
+		b.ownerMu.Lock()
+		b.activeCancel = nil
+		b.ownerMu.Unlock()
+	}()
+	err = b.runActions(ownedCtx, actions...)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	b.ownerMu.RLock()
+	defer b.ownerMu.RUnlock()
+	if ownerErr := b.checkOwnerLocked(owner, false); ownerErr != nil {
+		return ownerErr
+	}
+	if epoch != b.epochLocked() && owner == "agent" {
+		return ErrObservationRequired
+	}
+	return err
+}
+
+func (b *Browser) checkOwnerLocked(owner string, observation bool) error {
+	if b.ownerLocked() != owner {
 		if owner == "agent" {
 			return ErrManualControl
 		}
 		return errors.New("browser is not under manual control")
 	}
-	err = chromedp.Run(op, actions...)
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if owner == "agent" && observation && b.observationNeeded {
+		return ErrObservationRequired
 	}
-	return err
+	return nil
+}
+
+func (b *Browser) ownerLocked() string {
+	if b.owner == "" {
+		return "agent"
+	}
+	return b.owner
+}
+
+func (b *Browser) epochLocked() uint64 {
+	if b.controlEpoch == 0 {
+		return 1
+	}
+	return b.controlEpoch
+}
+
+func (b *Browser) viewportLocked() v1.BrowserViewport {
+	w, h := b.viewportWidth, b.viewportHeight
+	if w == 0 {
+		w = 1280
+	}
+	if h == 0 {
+		h = 800
+	}
+	return v1.BrowserViewport{Width: w, Height: h}
+}
+
+func (b *Browser) ControlState() (string, uint64, bool, v1.BrowserViewport) {
+	b.ownerMu.RLock()
+	defer b.ownerMu.RUnlock()
+	return b.ownerLocked(), b.epochLocked(), b.observationNeeded, b.viewportLocked()
+}
+
+func (b *Browser) CachedState() (string, string, string, uint64, bool, v1.BrowserViewport) {
+	b.ownerMu.RLock()
+	defer b.ownerMu.RUnlock()
+	return b.cachedURL, b.cachedTitle, b.ownerLocked(), b.epochLocked(), b.observationNeeded, b.viewportLocked()
 }
 
 // ControlOwner reports which operator currently owns browser input.
 func (b *Browser) ControlOwner() string {
 	b.ownerMu.RLock()
 	defer b.ownerMu.RUnlock()
-	if b.owner == "" {
-		return "agent"
-	}
-	return b.owner
+	return b.ownerLocked()
 }
 
 // SetControlOwner transfers browser input between the agent and manual operator.
@@ -184,18 +303,23 @@ func (b *Browser) SetControlOwner(owner string) error {
 	if b.ctx == nil {
 		return ErrClosed
 	}
-	select {
-	case <-b.ctx.Done():
-		return ErrClosed
-	case <-b.gate:
-	}
-	defer func() { b.gate <- struct{}{} }()
 	if b.ctx.Err() != nil {
 		return ErrClosed
 	}
 	b.ownerMu.Lock()
+	if b.ownerLocked() == owner {
+		b.ownerMu.Unlock()
+		return nil
+	}
+	b.controlEpoch = b.epochLocked() + 1
 	b.owner = owner
+	b.observationNeeded = true
+	b.refs = nil
+	if b.activeCancel != nil {
+		b.activeCancel()
+	}
 	b.ownerMu.Unlock()
+	b.notifyState()
 	return nil
 }
 
@@ -203,32 +327,28 @@ func (b *Browser) Navigate(ctx context.Context, raw string) error {
 	if b.ControlOwner() == "manual" {
 		return ErrManualControl
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
+	if err := validateBrowserURL(raw); err != nil {
 		return err
 	}
-	if raw != "about:blank" && (u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https")) {
-		return errors.New("browser URL must use HTTP(S) without credentials or about:blank")
-	}
-	return b.runOwned(ctx, "agent", chromedp.Navigate(raw))
+	return b.runControlled(ctx, "agent", false, chromedp.Navigate(raw), b.refreshPageAction())
 }
 
 func (b *Browser) Page(ctx context.Context) (BrowserPage, error) {
 	var p BrowserPage
-	err := b.run(ctx, chromedp.Location(&p.URL), chromedp.Title(&p.Title), chromedp.Text("body", &p.Text, chromedp.ByQuery))
+	err := b.observe(ctx, chromedp.Location(&p.URL), chromedp.Title(&p.Title), chromedp.Evaluate(`document.body ? document.body.innerText : ""`, &p.Text), b.cachePageAction(&p))
 	return p, err
 }
 
 // PageInfo returns only the current URL and title without reading document text.
 func (b *Browser) PageInfo(ctx context.Context) (BrowserPage, error) {
 	var p BrowserPage
-	err := b.run(ctx, chromedp.Location(&p.URL), chromedp.Title(&p.Title))
+	err := b.run(ctx, chromedp.Location(&p.URL), chromedp.Title(&p.Title), b.cachePageAction(&p))
 	return p, err
 }
 
 func (b *Browser) Screenshot(ctx context.Context) ([]byte, error) {
 	var data []byte
-	err := b.run(ctx, chromedp.CaptureScreenshot(&data))
+	err := b.observe(ctx, chromedp.CaptureScreenshot(&data), b.refreshPageAction())
 	return data, err
 }
 
@@ -257,26 +377,109 @@ func (b *Browser) ManualNavigate(ctx context.Context, rawURL string) error {
 	if err := validateBrowserURL(rawURL); err != nil {
 		return err
 	}
-	return b.runOwned(ctx, "manual", chromedp.Navigate(rawURL))
+	return b.runOwned(ctx, "manual", chromedp.Navigate(rawURL), b.refreshPageAction())
+}
+
+func (b *Browser) cachePageAction(p *BrowserPage) chromedp.Action {
+	return chromedp.ActionFunc(func(context.Context) error {
+		b.ownerMu.Lock()
+		b.cachedURL, b.cachedTitle = p.URL, p.Title
+		b.ownerMu.Unlock()
+		b.notifyState()
+		return nil
+	})
+}
+
+func (b *Browser) refreshPageAction() chromedp.Action {
+	var p BrowserPage
+	return chromedp.Tasks{chromedp.Location(&p.URL), chromedp.Title(&p.Title), b.cachePageAction(&p)}
+}
+
+func (b *Browser) handlePageEvent(event any) {
+	b.ownerMu.Lock()
+	switch e := event.(type) {
+	case *page.EventFrameNavigated:
+		if e.Frame == nil || e.Frame.ParentID != "" {
+			b.ownerMu.Unlock()
+			return
+		}
+		b.frameID, b.cachedURL, b.cachedTitle = e.Frame.ID, e.Frame.URL, ""
+	case *page.EventNavigatedWithinDocument:
+		if e.FrameID != b.frameID {
+			b.ownerMu.Unlock()
+			return
+		}
+		b.cachedURL = e.URL
+	case *page.EventDomContentEventFired:
+		b.ownerMu.Unlock()
+		// Manual clicks can navigate without a Navigate/Page call. Refresh
+		// metadata once per loaded document, outside the synchronous listener.
+		go func() {
+			ctx, cancel := context.WithTimeout(b.ctx, 3*time.Second)
+			defer cancel()
+			_ = b.run(ctx, b.refreshPageAction()) //nolint:errcheck // Metadata refresh is best effort; navigation may already have replaced the document.
+		}()
+		return
+	default:
+		b.ownerMu.Unlock()
+		return
+	}
+	b.documentEpoch++
+	b.refs = nil
+	b.ownerMu.Unlock()
+	b.notifyState()
+}
+
+// observe acknowledges only an observation captured in the same control and
+// document epoch. A concurrent takeover can never be cleared by a stale read.
+func (b *Browser) observe(ctx context.Context, actions ...chromedp.Action) error {
+	var epoch, document uint64
+	start := chromedp.ActionFunc(func(context.Context) error {
+		b.ownerMu.RLock()
+		epoch, document = b.epochLocked(), b.documentEpoch
+		b.ownerMu.RUnlock()
+		return nil
+	})
+	finish := chromedp.ActionFunc(func(context.Context) error {
+		b.ownerMu.Lock()
+		if b.ownerLocked() == "agent" && b.epochLocked() == epoch && b.documentEpoch == document {
+			b.observationNeeded = false
+		}
+		b.ownerMu.Unlock()
+		b.notifyState()
+		return nil
+	})
+	return b.run(ctx, append(append([]chromedp.Action{start}, actions...), finish)...)
+}
+
+func (b *Browser) ResizeViewport(ctx context.Context, width, height int) error {
+	if width < 320 || width > 2560 || height < 240 || height > 1600 {
+		return errors.New("browser viewport must be 320..2560 wide and 240..1600 high")
+	}
+	return b.run(ctx, emulation.SetDeviceMetricsOverride(int64(width), int64(height), 1, false), chromedp.ActionFunc(func(context.Context) error {
+		b.ownerMu.Lock()
+		b.viewportWidth, b.viewportHeight = width, height
+		b.refs = nil
+		b.ownerMu.Unlock()
+		b.notifyState()
+		return nil
+	}))
 }
 
 // ManualMouse dispatches a bounded CDP mouse or wheel event.
 func (b *Browser) ManualMouse(ctx context.Context, action string, x, y float64, button string, deltaX, deltaY float64) error {
+	return b.ManualMouseWithOptions(ctx, action, x, y, button, deltaX, deltaY, 1, nil)
+}
+
+func (b *Browser) ManualMouseWithOptions(ctx context.Context, action string, x, y float64, button string, deltaX, deltaY float64, clickCount int, modifiers []string) error {
 	if err := validateBrowserMouseCoordinates(x, y, deltaX, deltaY); err != nil {
 		return err
 	}
-	mouseType, buttonType, err := browserMouseEvent(action, button)
+	actions, err := browserMouseActions(action, x, y, button, deltaX, deltaY, min(max(clickCount, 1), 3), modifiers)
 	if err != nil {
 		return err
 	}
-	if action == "click" {
-		return b.manualClick(ctx, mouseType, buttonType, x, y)
-	}
-	params := input.DispatchMouseEvent(mouseType, x, y).WithButton(buttonType).WithButtons(browserButtonMask(buttonType, action))
-	if action == "wheel" {
-		params = params.WithDeltaX(deltaX).WithDeltaY(deltaY)
-	}
-	return b.runOwned(ctx, "manual", chromedp.ActionFunc(func(ctx context.Context) error { return params.Do(ctx) }))
+	return b.runOwned(ctx, "manual", actions...)
 }
 
 func validateBrowserMouseCoordinates(x, y, deltaX, deltaY float64) error {
@@ -293,15 +496,30 @@ func invalidBrowserNumber(value, minValue, maxValue float64) bool {
 	return value < minValue || value > maxValue
 }
 
-func (b *Browser) manualClick(ctx context.Context, mouseType input.MouseType, button input.MouseButton, x, y float64) error {
-	return b.runOwned(ctx, "manual", chromedp.ActionFunc(func(ctx context.Context) error {
-		press := input.DispatchMouseEvent(mouseType, x, y).WithButton(button).WithButtons(browserButtonMask(button, "click")).WithClickCount(1)
-		if err := press.Do(ctx); err != nil {
-			return err
+func browserMouseActions(action string, x, y float64, button string, deltaX, deltaY float64, clickCount int, modifiers []string) ([]chromedp.Action, error) {
+	mouseType, buttonType, err := browserMouseEvent(action, button)
+	if err != nil {
+		return nil, err
+	}
+	mask, err := browserModifiers(modifiers)
+	if err != nil {
+		return nil, err
+	}
+	params := input.DispatchMouseEvent(mouseType, x, y).WithButton(buttonType).WithButtons(browserButtonMask(buttonType, action)).WithModifiers(mask)
+	if action == "wheel" {
+		params = params.WithDeltaX(deltaX).WithDeltaY(deltaY)
+	}
+	if action == "click" || action == "down" || action == "up" {
+		params = params.WithClickCount(int64(clickCount))
+	}
+	actions := []chromedp.Action{params}
+	if action == "click" {
+		actions = nil
+		for count := 1; count <= clickCount; count++ {
+			actions = append(actions, params.WithClickCount(int64(count)), input.DispatchMouseEvent(input.MouseReleased, x, y).WithButton(buttonType).WithButtons(0).WithClickCount(int64(count)).WithModifiers(mask))
 		}
-		release := input.DispatchMouseEvent(input.MouseReleased, x, y).WithButton(button).WithButtons(0).WithClickCount(1)
-		return release.Do(ctx)
-	}))
+	}
+	return actions, nil
 }
 
 func browserMouseEvent(action, button string) (input.MouseType, input.MouseButton, error) {
@@ -362,115 +580,175 @@ func browserButtonMask(button input.MouseButton, action string) int64 {
 
 // ManualKey dispatches a CDP keyboard event while manual control is active.
 func (b *Browser) ManualKey(ctx context.Context, action, key, text string) error {
-	if len(key) > 64 || len(text) > 4096 {
-		return errors.New("browser key input exceeds limit")
+	return b.ManualKeyWithOptions(ctx, action, key, "", text, nil)
+}
+
+func browserModifiers(modifiers []string) (input.Modifier, error) {
+	var mask input.Modifier
+	for _, modifier := range modifiers {
+		switch strings.ToLower(modifier) {
+		case "alt":
+			mask |= 1
+		case "ctrl":
+			mask |= 2
+		case "meta":
+			mask |= 4
+		case "shift":
+			mask |= 8
+		default:
+			return 0, errors.New("unsupported browser modifier")
+		}
 	}
-	var params *input.DispatchKeyEventParams
+	return mask, nil
+}
+
+func browserKeyActions(action, key, code, text string, modifiers []string) ([]chromedp.Action, error) {
+	if err := validateBrowserKeyInput(action, key, code, text); err != nil {
+		return nil, err
+	}
+	mask, err := browserModifiers(modifiers)
+	if err != nil {
+		return nil, err
+	}
+	mapping := browserKeyMapping(key, code)
+	if action == "press" && text == "" && mapping != nil && mask&7 == 0 {
+		text = mapping.Text
+	}
+	keyEvent := func(kind input.KeyType) *input.DispatchKeyEventParams {
+		params := input.DispatchKeyEvent(kind).WithKey(key).WithModifiers(mask)
+		if mapping != nil {
+			params = params.WithWindowsVirtualKeyCode(mapping.Windows).WithNativeVirtualKeyCode(mapping.Native).WithCode(mapping.Code)
+		}
+		if code != "" {
+			params = params.WithCode(code)
+		}
+		return params
+	}
 	switch action {
 	case "down":
-		if key == "" || text != "" {
-			return errors.New("key down requires a key only")
-		}
-		params = input.DispatchKeyEvent(input.KeyDown).WithKey(key)
+		return []chromedp.Action{keyEvent(input.KeyDown)}, nil
 	case "up":
-		if key == "" || text != "" {
-			return errors.New("key up requires a key only")
-		}
-		params = input.DispatchKeyEvent(input.KeyUp).WithKey(key)
+		return []chromedp.Action{keyEvent(input.KeyUp)}, nil
 	case "char":
-		if text == "" || key != "" {
-			return errors.New("character input requires text only")
+		return []chromedp.Action{keyEvent(input.KeyChar).WithText(text)}, nil
+	default: // validateBrowserKeyInput has restricted this to press.
+		actions := []chromedp.Action{keyEvent(input.KeyDown)}
+		if text != "" {
+			actions = append(actions, keyEvent(input.KeyChar).WithText(text))
 		}
-		params = input.DispatchKeyEvent(input.KeyChar).WithText(text)
+		return append(actions, keyEvent(input.KeyUp)), nil
+	}
+}
+
+func browserKeyMapping(key, code string) *kb.Key {
+	for _, candidate := range kb.Keys {
+		if candidate.Key == key && (code == "" || candidate.Code == code) {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func validateBrowserKeyInput(action, key, code, text string) error {
+	if len(key) > 64 || len(code) > 64 || len(text) > 4096 {
+		return errors.New("browser key input exceeds limit")
+	}
+	switch action {
+	case "down", "up":
+		if key == "" || text != "" {
+			return errors.New("key down/up requires a key only")
+		}
+	case "char":
+		if text == "" {
+			return errors.New("character input requires text")
+		}
+	case "press":
+		if key == "" {
+			return errors.New("key press requires a key")
+		}
 	default:
 		return errors.New("unsupported browser key action")
 	}
-	return b.runOwned(ctx, "manual", chromedp.ActionFunc(func(ctx context.Context) error { return params.Do(ctx) }))
+	return nil
 }
 
-// StartScreencast streams JPEG frames with one unacknowledged frame at a time.
-func (b *Browser) StartScreencast(ctx context.Context, quality int, maxWidth, maxHeight int, onFrame func(data []byte, width, height int) error) (retErr error) {
-	if ctx == nil || onFrame == nil {
-		return errors.New("screencast context and frame handler are required")
-	}
-	if err := ctx.Err(); err != nil {
+func (b *Browser) ManualKeyWithOptions(ctx context.Context, action, key, code, text string, modifiers []string) error {
+	actions, err := browserKeyActions(action, key, code, text, modifiers)
+	if err != nil {
 		return err
 	}
-	if b.ctx == nil || b.ctx.Err() != nil {
-		return ErrClosed
-	}
-	quality, maxWidth, maxHeight = normalizeScreencastBounds(quality, maxWidth, maxHeight)
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-b.ctx.Done():
-		return ErrClosed
-	case <-b.screencastGate:
-	}
-	defer func() { b.screencastGate <- struct{}{} }()
-	streamCtx, cancel := context.WithCancel(b.ctx)
-	stopParent := context.AfterFunc(ctx, cancel)
-	defer func() { stopParent(); cancel() }()
-	return b.streamScreencast(ctx, streamCtx, quality, maxWidth, maxHeight, onFrame)
+	return b.runOwned(ctx, "manual", actions...)
 }
 
-func normalizeScreencastBounds(quality, maxWidth, maxHeight int) (int, int, int) {
-	quality = min(max(quality, 40), 85)
-	if maxWidth <= 0 || maxWidth > 1920 {
-		maxWidth = 1280
+// ManualPaste inserts composed text without synthesizing physical key events.
+func (b *Browser) ManualPaste(ctx context.Context, text string) error {
+	if len(text) > 16<<10 {
+		return errors.New("browser paste exceeds 16 KiB")
 	}
-	if maxHeight <= 0 || maxHeight > 1080 {
-		maxHeight = 800
-	}
-	return quality, maxWidth, maxHeight
+	return b.runOwned(ctx, "manual", input.InsertText(text))
 }
 
-func (b *Browser) streamScreencast(ctx, streamCtx context.Context, quality, maxWidth, maxHeight int, onFrame func([]byte, int, int) error) (retErr error) {
-	frames := make(chan *page.EventScreencastFrame, 1)
-	chromedp.ListenTarget(streamCtx, func(event any) {
-		frame, ok := event.(*page.EventScreencastFrame)
-		if !ok {
-			return
+func browserHistoryAction(action string) (chromedp.Action, error) {
+	switch action {
+	case "back":
+		return browserHistoryStep(-1), nil
+	case "forward":
+		return browserHistoryStep(1), nil
+	case "reload":
+		return chromedp.Reload(), nil
+	default:
+		return nil, errors.New("unsupported browser history action")
+	}
+}
+
+// Chromium's back/forward cache restores documents without a network response.
+// chromedp.NavigateBack/Forward wait for that response and can hang indefinitely;
+// dispatch the same CDP history command and wait for the entry and DOM instead.
+func browserHistoryStep(delta int64) chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		current, entries, err := page.GetNavigationHistory().Do(ctx)
+		if err != nil {
+			return err
 		}
-		select {
-		case frames <- frame:
-		case <-streamCtx.Done():
+		next := current + delta
+		if next < 0 || next >= int64(len(entries)) {
+			return errors.New("no browser history entry in that direction")
+		}
+		entry := entries[next]
+		if err := page.NavigateToHistoryEntry(entry.ID).Do(ctx); err != nil {
+			return err
+		}
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			index, history, err := page.GetNavigationHistory().Do(ctx)
+			if err != nil {
+				return err
+			}
+			if index >= 0 && index < int64(len(history)) && history[index].ID == entry.ID {
+				var ready bool
+				if err := chromedp.Evaluate(`location.href === `+browserJS(entry.URL)+` && (document.readyState === 'interactive' || document.readyState === 'complete')`, &ready).Do(ctx); err != nil {
+					return err
+				}
+				if ready {
+					return nil
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
 		}
 	})
-	start := page.StartScreencast().WithFormat(page.ScreencastFormatJpeg).WithQuality(int64(quality)).WithMaxWidth(int64(maxWidth)).WithMaxHeight(int64(maxHeight)).WithEveryNthFrame(1)
-	if err := start.Do(streamCtx); err != nil {
+}
+
+func (b *Browser) ManualHistory(ctx context.Context, action string) error {
+	history, err := browserHistoryAction(action)
+	if err != nil {
 		return err
 	}
-	defer func() { retErr = errors.Join(retErr, page.StopScreencast().Do(b.ctx)) }()
-	return b.readScreencastFrames(ctx, frames, onFrame)
-}
-
-func (b *Browser) readScreencastFrames(ctx context.Context, frames <-chan *page.EventScreencastFrame, onFrame func([]byte, int, int) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case frame := <-frames:
-			if err := b.deliverScreencastFrame(frame, onFrame); err != nil {
-				return err
-			}
-			if err := page.ScreencastFrameAck(frame.SessionID).Do(b.ctx); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-func (b *Browser) deliverScreencastFrame(frame *page.EventScreencastFrame, onFrame func([]byte, int, int) error) error {
-	data, err := base64.StdEncoding.DecodeString(frame.Data)
-	if err != nil {
-		return fmt.Errorf("decode browser screencast frame: %w", err)
-	}
-	width, height := 0, 0
-	if frame.Metadata != nil {
-		width, height = int(frame.Metadata.DeviceWidth), int(frame.Metadata.DeviceHeight)
-	}
-	return onFrame(data, width, height)
+	return b.runOwned(ctx, "manual", history, b.refreshPageAction())
 }
 
 func validateBrowserURL(raw string) error {

@@ -75,12 +75,13 @@ func listenLoopback(addr string) (net.Listener, error) {
 }
 
 type serveOptions struct {
-	listen    string
-	tlsCert   string
-	tlsKey    string
-	clientCA  string
-	tokenFile string
-	config    server.Config
+	disableBrowser bool
+	listen         string
+	tlsCert        string
+	tlsKey         string
+	clientCA       string
+	tokenFile      string
+	config         server.Config
 }
 
 func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
@@ -105,12 +106,22 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	var images, browserOrigins imageFlags
 	flags.Var(&images, "image", "allowed preloaded container image (repeatable)")
 	flags.StringVar(&opts.config.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
+	flags.BoolVar(&opts.disableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
 	flags.Var(&browserOrigins, "browser-origin", "allowed explicitly requested HTTP(S) navigation origin (repeatable)")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
 	}
 	if flags.NArg() != 0 {
 		return opts, errors.New("unexpected positional arguments")
+	}
+	var explicitBrowserFlag bool
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "browser-executable" || f.Name == "browser-origin" {
+			explicitBrowserFlag = true
+		}
+	})
+	if opts.disableBrowser && explicitBrowserFlag {
+		return opts, errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
 	}
 	return validateServeOptions(opts, images, browserOrigins)
 }
@@ -131,7 +142,27 @@ func validateServeOptions(opts serveOptions, images, browserOrigins imageFlags) 
 	}
 	opts.config.AllowedImages = images
 	opts.config.BrowserOrigins = browserOrigins
+	if err := configureBrowser(&opts.config, opts.disableBrowser); err != nil {
+		return opts, err
+	}
 	return opts, nil
+}
+
+func configureBrowser(config *server.Config, disabled bool) error {
+	if disabled {
+		if config.BrowserExecutable != "" || len(config.BrowserOrigins) > 0 {
+			return errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
+		}
+		config.BrowserExecutable = ""
+		return nil
+	}
+	if config.Workspace != "" && config.BrowserExecutable == "" {
+		config.BrowserExecutable = machine.DiscoverBrowserExecutable()
+	}
+	if config.BrowserExecutable == "" && len(config.BrowserOrigins) > 0 {
+		return errors.New("--browser-origin requires an installed browser; discovery found none (set --browser-executable)")
+	}
+	return nil
 }
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) (err error) {

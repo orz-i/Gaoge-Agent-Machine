@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,13 +103,389 @@ func (*fakeBrowserScreencaster) StartScreencast(ctx context.Context, _ int, _, _
 	return ctx.Err()
 }
 
-func testBrowserSession(s *Server, browserID string, browser *fakeBrowserScreencaster) *computerSession {
+func testBrowserSession(s *Server, browserID string, browser browserController) *computerSession {
 	ctx, cancel := context.WithCancel(s.ctx)
 	c := &computerSession{info: v1.ComputerSession{ID: browserID, MachineID: "local", Kind: "browser"}, ctx: ctx, cancel: cancel, browser: browser}
 	s.computerMu.Lock()
 	s.computers[browserID] = c
 	s.computerMu.Unlock()
 	return c
+}
+
+type liveBrowserSubscription struct {
+	gestures chan v1.BrowserGesture
+	states   chan struct{}
+}
+type liveFakeBrowser struct {
+	fakeBrowserScreencaster
+	epoch     uint64
+	needed    bool
+	viewport  v1.BrowserViewport
+	url       string
+	subs      map[*liveBrowserSubscription]struct{}
+	pasted    []string
+	history   []string
+	lastKey   browserSocketCommand
+	lastMouse browserSocketCommand
+}
+
+func (b *liveFakeBrowser) stateLocked() (string, string, string, uint64, bool, v1.BrowserViewport) {
+	owner := b.owner
+	if owner == "" {
+		owner = "agent"
+	}
+	epoch := b.epoch
+	if epoch == 0 {
+		epoch = 1
+	}
+	viewport := b.viewport
+	if viewport.Width == 0 {
+		viewport = v1.BrowserViewport{Width: 1280, Height: 800}
+	}
+	u := b.url
+	if u == "" {
+		u = "about:blank"
+	}
+	return u, "Fixture", owner, epoch, b.needed, viewport
+}
+
+func (b *liveFakeBrowser) CachedState() (string, string, string, uint64, bool, v1.BrowserViewport) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stateLocked()
+}
+
+func (b *liveFakeBrowser) signalLocked() {
+	for sub := range b.subs {
+		select {
+		case sub.states <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (b *liveFakeBrowser) SetControlOwner(owner string) error {
+	if owner != "agent" && owner != "manual" {
+		return errors.New("invalid owner")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, _, old, epoch, _, _ := b.stateLocked()
+	if owner != old {
+		b.owner = owner
+		b.epoch = epoch + 1
+		b.needed = true
+		b.signalLocked()
+	}
+	return nil
+}
+
+func (b *liveFakeBrowser) SubscribeEvents(ctx context.Context) (<-chan v1.BrowserGesture, <-chan struct{}) {
+	sub := &liveBrowserSubscription{make(chan v1.BrowserGesture, 64), make(chan struct{}, 1)}
+	b.mu.Lock()
+	if b.subs == nil {
+		b.subs = map[*liveBrowserSubscription]struct{}{}
+	}
+	b.subs[sub] = struct{}{}
+	b.mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		b.mu.Lock()
+		delete(b.subs, sub)
+		close(sub.gestures)
+		close(sub.states)
+		b.mu.Unlock()
+	}()
+	return sub.gestures, sub.states
+}
+
+func (b *liveFakeBrowser) PageInfo(context.Context) (machine.BrowserPage, error) {
+	return machine.BrowserPage{}, errors.New("PageInfo must not run when CachedState exists")
+}
+
+func (b *liveFakeBrowser) Navigate(_ context.Context, u string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.url = u
+	b.signalLocked()
+	return nil
+}
+
+func (b *liveFakeBrowser) Snapshot(context.Context) (v1.BrowserSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	u, title, owner, epoch, _, viewport := b.stateLocked()
+	if owner == "agent" {
+		b.needed = false
+	}
+	b.signalLocked()
+	return v1.BrowserSnapshot{URL: u, Title: title, ControlOwner: owner, ControlEpoch: epoch, ObservationNeeded: b.needed, Viewport: viewport, ObservationID: "observation-1", Elements: []v1.BrowserSnapshotElement{}}, nil
+}
+
+func (b *liveFakeBrowser) ExecuteAction(_ context.Context, req v1.BrowserAction) (v1.BrowserActionResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	u, title, owner, epoch, needed, viewport := b.stateLocked()
+	if owner == "manual" {
+		return v1.BrowserActionResult{}, machine.ErrManualControl
+	}
+	if needed && req.Kind != "navigate" {
+		return v1.BrowserActionResult{}, machine.ErrObservationRequired
+	}
+	for _, phase := range []string{"target", "dispatched", "completed"} {
+		for sub := range b.subs {
+			select {
+			case sub.gestures <- v1.BrowserGesture{ActionID: "action-1", Kind: req.Kind, Phase: phase, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}:
+			default:
+			}
+		}
+	}
+	if req.Kind == "navigate" {
+		b.url = req.URL
+		u = req.URL
+	}
+	return v1.BrowserActionResult{OK: true, URL: u, Title: title, ControlOwner: owner, ControlEpoch: epoch, ObservationNeeded: needed, Viewport: viewport}, nil
+}
+
+func (b *liveFakeBrowser) ResizeViewport(_ context.Context, width, height int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.viewport = v1.BrowserViewport{Width: width, Height: height}
+	b.signalLocked()
+	return nil
+}
+
+func (b *liveFakeBrowser) ManualPaste(_ context.Context, text string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pasted = append(b.pasted, text)
+	return nil
+}
+
+func (b *liveFakeBrowser) ManualHistory(_ context.Context, action string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.history = append(b.history, action)
+	return nil
+}
+
+func (b *liveFakeBrowser) ManualMouseWithOptions(ctx context.Context, action string, x, y float64, button string, dx, dy float64, count int, modifiers []string) error {
+	b.mu.Lock()
+	b.lastMouse = browserSocketCommand{Action: action, X: x, Y: y, Button: button, ClickCount: count, Modifiers: modifiers}
+	b.mu.Unlock()
+	return b.ManualMouse(ctx, action, x, y, button, dx, dy)
+}
+
+func (b *liveFakeBrowser) ManualKeyWithOptions(ctx context.Context, action, key, code, text string, modifiers []string) error {
+	b.mu.Lock()
+	b.lastKey = browserSocketCommand{Action: action, Key: key, Code: code, Text: text, Modifiers: modifiers}
+	b.mu.Unlock()
+	return b.ManualKey(ctx, action, key, text)
+}
+
+func readBrowserMessageType(t *testing.T, conn *memoryPreviewConn, kind string) map[string]any {
+	t.Helper()
+	for range 20 {
+		message := readBrowserSocketMessage(t, conn)
+		if message["type"] == kind {
+			return message
+		}
+		if message["type"] == "error" {
+			t.Fatalf("unexpected browser error: %v", message)
+		}
+	}
+	t.Fatalf("missing message type %s", kind)
+	return nil
+}
+
+func TestBrowserMultiViewerStateGesturesAndRichCommands(t *testing.T) {
+	s := newLocalTestServer(t)
+	fake := &liveFakeBrowser{}
+	c := testBrowserSession(s, "shared-browser", fake)
+	t.Cleanup(c.cancel)
+	viewers := []*memoryPreviewConn{newMemoryPreviewConn(t), newMemoryPreviewConn(t)}
+	done := make(chan error, 2)
+	for _, conn := range viewers {
+		go func() {
+			done <- s.HandleTunnelWS(conn.ctx, "/v1/machines/local/browsers/shared-browser/screencast", nil, conn)
+		}()
+		<-conn.ready
+		state := readBrowserMessageType(t, conn, "state")
+		if state["controlEpoch"] != float64(1) || state["observationNeeded"] != false || state["viewport"] == nil {
+			t.Fatalf("state=%v", state)
+		}
+		frame := readBrowserMessageType(t, conn, "frame")
+		if frame["controlEpoch"] != float64(1) {
+			t.Fatalf("frame=%v", frame)
+		}
+	}
+	viewers[0].sendJSON(t, map[string]any{"type": "ack"})
+	viewers[0].sendJSON(t, map[string]any{"type": "ping"})
+	if msg := readBrowserSocketMessage(t, viewers[0]); msg["type"] != "pong" {
+		t.Fatalf("ack/ping=%v", msg)
+	}
+	viewers[0].sendJSON(t, map[string]any{"type": "paste", "text": "denied before takeover"})
+	msg := readBrowserSocketMessage(t, viewers[0])
+	errorBody, ok := msg["error"].(map[string]any)
+	if msg["type"] != "error" || !ok || errorBody["fatal"] != false {
+		t.Fatalf("nonfatal rejection=%v", msg)
+	}
+	viewers[0].sendJSON(t, map[string]any{"type": "control", "owner": "manual"})
+	for _, conn := range viewers {
+		state := readBrowserMessageType(t, conn, "state")
+		if state["controlOwner"] != "manual" || state["controlEpoch"] != float64(2) || state["observationNeeded"] != true {
+			t.Fatalf("broadcast=%v", state)
+		}
+	}
+	for _, command := range []map[string]any{
+		{"type": "paste", "text": "你好 pasted"},
+		{"type": "history", "action": "back"},
+		{"type": "key", "action": "char", "key": "a", "code": "KeyA", "text": "a", "modifiers": []string{"shift"}},
+		{"type": "mouse", "action": "click", "x": 10, "y": 20, "clickCount": 2, "modifiers": []string{"ctrl"}},
+		{"type": "resize", "width": 1600, "height": 900},
+	} {
+		viewers[0].sendJSON(t, command)
+		readBrowserMessageType(t, viewers[0], "state")
+	}
+	fake.mu.Lock()
+	if len(fake.pasted) != 1 || fake.pasted[0] != "你好 pasted" || len(fake.history) != 1 || fake.lastKey.Code != "KeyA" || fake.lastMouse.ClickCount != 2 || len(fake.lastMouse.Modifiers) != 1 {
+		t.Errorf("rich command dispatch: paste=%v history=%v key=%+v mouse=%+v", fake.pasted, fake.history, fake.lastKey, fake.lastMouse)
+	}
+	fake.mu.Unlock()
+	if err := fake.SetControlOwner("agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fake.Snapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/browsers/shared-browser/actions", strings.NewReader(`{"kind":"fill","selector":"#name","text":"do-not-broadcast-this"}`))
+	if response.Code != http.StatusOK {
+		t.Fatalf("action=%d %s", response.Code, response.Body)
+	}
+	for _, conn := range viewers {
+		for _, phase := range []string{"target", "dispatched", "completed"} {
+			message := readBrowserMessageType(t, conn, "gesture")
+			gesture, ok := message["gesture"].(map[string]any)
+			if !ok {
+				t.Fatalf("invalid gesture message: %v", message)
+			}
+			if gesture["phase"] != phase || strings.Contains(fmt.Sprint(gesture["label"]), "do-not") {
+				t.Fatalf("gesture=%v", message)
+			}
+		}
+	}
+	for _, conn := range viewers {
+		closeServerTestResource(t, conn)
+	}
+	for range viewers {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("viewer did not close")
+		}
+	}
+}
+
+func TestBrowserHTTPWireContractsAndObservationRequired(t *testing.T) {
+	for _, body := range []string{"", "   ", `{}`, `{"url":"http://localhost:8123/page","width":1600,"height":900}`} {
+		t.Run(body, func(t *testing.T) {
+			s := newLocalTestServer(t)
+			fake := &liveFakeBrowser{}
+			s.browserExecutable = "fixture.exe"
+			s.newBrowser = func(context.Context, string) (browserController, error) { return fake, nil }
+			response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/browsers", strings.NewReader(body))
+			if response.Code != http.StatusCreated {
+				t.Fatalf("open=%d %s", response.Code, response.Body)
+			}
+			var session v1.BrowserSession
+			if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil {
+				t.Fatal(err)
+			}
+			var legacy v1.ComputerSession
+			if err := json.Unmarshal(response.Body.Bytes(), &legacy); err != nil {
+				t.Fatal(err)
+			}
+			if session.ID == "" || legacy != session.ComputerSession || session.MachineID != "local" || session.Kind != "browser" || session.ExpiresAt == "" || session.ControlOwner != "agent" || session.ControlEpoch != 1 || session.Title != "Fixture" || session.URL == "" || session.Viewport.Width == 0 {
+				t.Fatalf("open session=%+v", session)
+			}
+			if strings.Contains(body, "1600") && (session.URL != "http://localhost:8123/page" || session.Viewport.Width != 1600 || session.Viewport.Height != 900) {
+				t.Fatalf("open options=%+v", session)
+			}
+			list := authenticatedPreviewRequest(s, "GET", "/v1/machines/local/browsers", nil)
+			var listing struct {
+				Browsers []v1.BrowserSession `json:"browsers"`
+			}
+			if err := json.Unmarshal(list.Body.Bytes(), &listing); err != nil {
+				t.Fatal(err)
+			}
+			if len(listing.Browsers) != 1 || listing.Browsers[0] != session {
+				t.Fatalf("list=%+v", listing)
+			}
+			base := "/v1/machines/local/browsers/" + session.ID
+			for _, owner := range []string{"manual", "agent"} {
+				response = authenticatedPreviewRequest(s, "POST", base+"/control", strings.NewReader(`{"owner":"`+owner+`"}`))
+				if response.Code != http.StatusOK {
+					t.Fatal(response.Body.String())
+				}
+			}
+			var control v1.BrowserControlResult
+			if err := json.Unmarshal(response.Body.Bytes(), &control); err != nil {
+				t.Fatal(err)
+			}
+			if control.ID != session.ID || control.ControlEpoch != 3 || !control.ObservationNeeded {
+				t.Fatalf("control=%+v", control)
+			}
+			response = authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click","ref":"e1"}`))
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"observation_required"`) {
+				t.Fatalf("observation error=%d %s", response.Code, response.Body)
+			}
+			response = authenticatedPreviewRequest(s, "GET", base+"/snapshot", nil)
+			var snapshot v1.BrowserSnapshot
+			if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != 200 || snapshot.ObservationID == "" || snapshot.ObservationNeeded || snapshot.ControlEpoch != 3 {
+				t.Fatalf("snapshot=%d %+v", response.Code, snapshot)
+			}
+			response = authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click","ref":"e1"}`))
+			var result v1.BrowserActionResult
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != 200 || !result.OK || result.ControlEpoch != 3 || result.Viewport.Width == 0 {
+				t.Fatalf("action=%d %+v", response.Code, result)
+			}
+		})
+	}
+}
+
+func TestBrowserHTTPNavigationPolicyAndInvalidOpen(t *testing.T) {
+	s := newLocalTestServer(t)
+	fake := &liveFakeBrowser{}
+	s.browserExecutable = "fixture.exe"
+	starts := 0
+	s.newBrowser = func(context.Context, string) (browserController, error) { starts++; return fake, nil }
+	for _, body := range []string{`{"url":"http://169.254.169.254/latest"}`, `{"url":"http://10.0.0.1"}`, `{"url":"file:///private"}`, `{"width":1}`, `{"height":2000}`, `{"unknown":true}`, `{} {}`} {
+		response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/browsers", strings.NewReader(body))
+		if response.Code < 400 || starts != 0 {
+			t.Fatalf("invalid open launched browser: %d %s", response.Code, response.Body)
+		}
+	}
+	c := testBrowserSession(s, "policy-browser", fake)
+	t.Cleanup(c.cancel)
+	for _, raw := range []string{"http://192.168.1.1", "http://100.64.0.1", "http://[fc00::1]"} {
+		response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/browsers/policy-browser/actions", strings.NewReader(`{"kind":"navigate","url":"`+raw+`"}`))
+		if response.Code != http.StatusForbidden {
+			t.Fatalf("navigation=%d %s", response.Code, response.Body)
+		}
+	}
+	response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/browsers/policy-browser/actions", strings.NewReader(`{"kind":"navigate","url":"http://127.0.0.1:8080"}`))
+	if response.Code != 200 {
+		t.Fatalf("loopback=%d %s", response.Code, response.Body)
+	}
 }
 
 func TestTunnelBrowserScreencastAndManualTakeover(t *testing.T) {
