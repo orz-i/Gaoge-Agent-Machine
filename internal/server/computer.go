@@ -32,7 +32,7 @@ type computerSession struct {
 	closeOnce sync.Once
 	closeErr  error
 	browser   browserController
-	desktop   *machine.Desktop
+	desktop   desktopController
 	control   v1.DesktopControl
 }
 
@@ -116,8 +116,11 @@ func (s *Server) computerRoutes() {
 	h("POST /v1/machines/{machine}/browsers/{session}/control", s.browserControl)
 	h("GET /v1/machines/{machine}/browsers/{session}/screencast", s.browserScreencast)
 	h("POST /v1/machines/{machine}/desktops", s.openDesktop)
+	h("GET /v1/machines/{machine}/desktops", s.listDesktops)
 	h("DELETE /v1/machines/{machine}/desktops/{session}", s.closeDesktop)
 	h("GET /v1/machines/{machine}/desktops/{session}/screenshot", s.desktopScreenshot)
+	h("GET /v1/machines/{machine}/desktops/{session}/snapshot", s.desktopSnapshot)
+	h("GET /v1/machines/{machine}/desktops/{session}/screencast", s.desktopScreencast)
 	h("POST /v1/machines/{machine}/desktops/{session}/control", s.transferDesktop)
 	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopAction)
 }
@@ -244,11 +247,7 @@ func (s *Server) startComputer(c *computerSession, m v1.Machine, opts v1.Desktop
 		}
 		c.browser, err = s.newBrowser(c.ctx, s.browserExecutable)
 	case "desktop":
-		if m.Backend == "local" || !m.Desktop {
-			return errDisabled
-		}
-		c.desktop, err = s.docker.StartDesktop(c.ctx, m.ID, machine.DesktopOptions{Width: opts.Width, Height: opts.Height})
-		c.control = v1.DesktopControl{Mode: "agent", Token: randomComputerID()}
+		err = s.startDesktop(c, m, opts)
 	}
 	return err
 }
@@ -289,15 +288,9 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	width, height := req.Width, req.Height
-	if width == 0 {
-		width = 1280
-	}
-	if height == 0 {
-		height = 800
-	}
-	if width < 320 || width > 2560 || height < 240 || height > 1600 {
-		respondError(w, errors.New("browser viewport must be 320..2560 wide and 240..1600 high"), nil)
+	width, height, err := browserOpenBounds(req)
+	if err != nil {
+		respondError(w, err, nil)
 		return
 	}
 	c, err := s.openComputer(r, m, "browser", v1.DesktopCreate{})
@@ -319,20 +312,9 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), computerActionTimeout)
 	defer cancel()
-	if resizer, ok := c.browser.(browserViewportResizer); ok {
-		if err := resizer.ResizeViewport(ctx, width, height); err != nil {
-			respondError(w, err, nil)
-			return
-		}
-	} else if req.Width != 0 || req.Height != 0 {
-		respondError(w, errDisabled, nil)
+	if err := initializeBrowser(ctx, c.browser, req, width, height); err != nil {
+		respondError(w, err, nil)
 		return
-	}
-	if req.URL != "" {
-		if err := c.browser.Navigate(ctx, req.URL); err != nil {
-			respondError(w, err, nil)
-			return
-		}
 	}
 	info, err := browserSessionInfo(ctx, c)
 	if err != nil {
@@ -341,6 +323,34 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 	}
 	initialized = true
 	jsonResponse(w, http.StatusCreated, info)
+}
+
+func browserOpenBounds(req v1.BrowserOpenRequest) (int, int, error) {
+	w, h := req.Width, req.Height
+	if w == 0 {
+		w = 1280
+	}
+	if h == 0 {
+		h = 800
+	}
+	if w < 320 || w > 2560 || h < 240 || h > 1600 {
+		return 0, 0, errors.New("browser viewport must be 320..2560 wide and 240..1600 high")
+	}
+	return w, h, nil
+}
+
+func initializeBrowser(ctx context.Context, browser browserController, req v1.BrowserOpenRequest, width, height int) error {
+	if resizer, ok := browser.(browserViewportResizer); ok {
+		if err := resizer.ResizeViewport(ctx, width, height); err != nil {
+			return err
+		}
+	} else if req.Width != 0 || req.Height != 0 {
+		return errDisabled
+	}
+	if req.URL != "" {
+		return browser.Navigate(ctx, req.URL)
+	}
+	return nil
 }
 
 func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
@@ -353,7 +363,7 @@ func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var opts v1.DesktopCreate
-	if !readJSON(w, r, &opts) {
+	if !readJSONBody(w, r, &opts, true) {
 		return
 	}
 	c, err := s.openComputer(r, m, "desktop", opts)
@@ -361,7 +371,7 @@ func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err, nil)
 		return
 	}
-	jsonResponse(w, 201, v1.DesktopSession{ComputerSession: c.info, Control: c.control})
+	jsonResponse(w, 201, desktopSessionInfo(c))
 }
 
 func (s *Server) withComputer(w http.ResponseWriter, r *http.Request, kind string, action func(context.Context, *computerSession) error) {
@@ -541,7 +551,15 @@ func (s *Server) browserScreenshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
-	s.withComputer(w, r, "desktop", func(ctx context.Context, c *computerSession) error {
+	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
+		if host, ok := c.desktop.(desktopDisplayScreenshotter); ok {
+			data, width, height, id, err := host.ScreenshotDisplay(ctx, r.URL.Query().Get("displayId"))
+			if err != nil {
+				return err
+			}
+			setDesktopScreenshotHeaders(w, width, height, id)
+			return sendScreenshot(w, data)
+		}
 		data, err := c.desktop.Screenshot(ctx)
 		if err != nil {
 			return err
@@ -552,16 +570,34 @@ func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) transferDesktop(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Mode string `json:"mode"`
+		Mode  string `json:"mode"`
+		Owner string `json:"owner"`
 	}
 	if !readJSON(w, r, &req) {
 		return
+	}
+	if req.Owner != "" {
+		if req.Mode != "" && req.Owner != req.Mode {
+			respondError(w, errors.New("desktop owner and mode must agree"), nil)
+			return
+		}
+		req.Mode = req.Owner
 	}
 	if req.Mode != "manual" && req.Mode != "agent" {
 		respondError(w, errors.New("controller mode must be manual or agent"), nil)
 		return
 	}
-	s.withComputer(w, r, "desktop", func(ctx context.Context, c *computerSession) error {
+	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
+		if host, ok := c.desktop.(desktopOwnerController); ok {
+			if err := host.SetControlOwner(req.Mode); err != nil {
+				return err
+			}
+			info := desktopSessionInfo(c)
+			jsonResponse(w, 200, v1.DesktopControlResult{ID: info.ID, Mode: req.Mode, Token: info.Control.Token, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded})
+			return nil
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		c.control = v1.DesktopControl{Mode: req.Mode, Token: randomComputerID()}
 		jsonResponse(w, 200, c.control)
 		return nil
@@ -573,7 +609,17 @@ func (s *Server) desktopAction(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	s.withComputer(w, r, "desktop", func(ctx context.Context, c *computerSession) error {
+	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
+		if host, ok := c.desktop.(desktopActionExecutor); ok {
+			result, err := host.ExecuteAction(ctx, req)
+			if err != nil {
+				return err
+			}
+			jsonResponse(w, http.StatusOK, result)
+			return nil
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		if req.ControlToken == "" || req.ControlToken != c.control.Token {
 			return errDenied
 		}

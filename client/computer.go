@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net/url"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
@@ -80,6 +81,39 @@ func (c *Client) OpenDesktop(ctx context.Context, mid string, req v1.DesktopCrea
 
 func (c *Client) CloseDesktop(ctx context.Context, mid, id string) error {
 	return c.json(ctx, "DELETE", desktopPath(mid, id), nil, nil)
+}
+
+func (c *Client) ListDesktops(ctx context.Context, mid string) ([]v1.DesktopSession, error) {
+	var result struct {
+		Desktops []v1.DesktopSession `json:"desktops"`
+	}
+	err := c.json(ctx, "GET", mp(mid)+"/desktops", nil, &result)
+	return result.Desktops, err
+}
+
+func (c *Client) DesktopSnapshot(ctx context.Context, mid, id string) (v1.DesktopSnapshot, error) {
+	var result v1.DesktopSnapshot
+	err := c.json(ctx, "GET", desktopPath(mid, id)+"/snapshot", nil, &result)
+	return result, err
+}
+
+// DesktopControl uses the mode spelling supported by host and legacy servers.
+func (c *Client) DesktopControl(ctx context.Context, mid, id, owner string) (v1.DesktopControlResult, error) {
+	var result v1.DesktopControlResult
+	err := c.json(ctx, "POST", desktopPath(mid, id)+"/control", struct {
+		Mode string `json:"mode"`
+	}{owner}, &result)
+	return result, err
+}
+
+func (c *Client) DesktopActionResult(ctx context.Context, mid, id string, action v1.DesktopAction) (v1.DesktopActionResult, error) {
+	var result v1.DesktopActionResult
+	err := c.json(ctx, "POST", desktopPath(mid, id)+"/actions", action, &result)
+	return result, err
+}
+
+func (c *Client) DesktopScreenshotDisplay(ctx context.Context, mid, id, displayID string) ([]byte, error) {
+	return c.screenshot(ctx, desktopPath(mid, id)+"/screenshot?displayId="+url.QueryEscape(displayID))
 }
 
 func (c *Client) DesktopScreenshot(ctx context.Context, mid, id string) ([]byte, error) {

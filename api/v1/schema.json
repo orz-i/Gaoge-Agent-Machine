@@ -418,10 +418,10 @@
     "DesktopCreate": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["width", "height"],
       "properties": {
         "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 }
+        "height": { "type": "integer", "minimum": 1 },
+        "displayId": { "type": "string" }
       }
     },
     "DesktopControl": {
@@ -442,20 +442,75 @@
         "machine_id": { "type": "string" },
         "kind": { "type": "string" },
         "expires_at": { "type": "string", "format": "date-time" },
-        "control": { "$ref": "#/$defs/DesktopControl" }
+        "control": { "$ref": "#/$defs/DesktopControl" },
+        "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
+        "displayId": { "type": "string" }, "displays": { "type": "array", "items": { "$ref": "#/$defs/DesktopDisplay" } },
+        "activeWindow": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "desktopLocked": { "type": "boolean" }
       }
     },
     "DesktopAction": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["control_token", "kind"],
+      "required": ["kind"],
       "properties": {
         "control_token": { "type": "string" },
-        "kind": { "type": "string", "enum": ["click", "type", "key"] },
+        "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "press", "hotkey", "focus_window", "select_display", "wait"] },
         "x": { "type": "integer" },
         "y": { "type": "integer" },
         "text": { "type": "string" },
-        "key": { "type": "string" }
+        "key": { "type": "string" },
+        "endX": { "type": "integer" }, "endY": { "type": "integer" }, "button": { "type": "string" }, "clickCount": { "type": "integer" },
+        "deltaX": { "type": "integer" }, "deltaY": { "type": "integer" }, "direction": { "type": "string" },
+        "modifiers": { "type": "array", "items": { "type": "string" } }, "keys": { "type": "array", "items": { "type": "string" } },
+        "windowId": { "type": "string" }, "windowTitle": { "type": "string" }, "displayId": { "type": "string" }, "waitMs": { "type": "integer" }
+      }
+    },
+    "DesktopDisplay": {
+      "type": "object", "additionalProperties": false, "required": ["id", "name", "primary", "x", "y", "width", "height"],
+      "properties": {
+        "id": { "type": "string" }, "name": { "type": "string" }, "primary": { "type": "boolean" },
+        "x": { "type": "integer" }, "y": { "type": "integer" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "dpi": { "type": "integer" }
+      }
+    },
+    "DesktopRect": {
+      "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+      "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "width": { "type": "integer" }, "height": { "type": "integer" } }
+    },
+    "DesktopWindow": {
+      "type": "object", "additionalProperties": false, "required": ["id", "title", "bounds"],
+      "properties": {
+        "id": { "type": "string" }, "title": { "type": "string" }, "processName": { "type": "string" }, "pid": { "type": "integer" }, "displayId": { "type": "string" },
+        "active": { "type": "boolean" }, "minimized": { "type": "boolean" }, "elevated": { "type": "boolean" }, "bounds": { "$ref": "#/$defs/DesktopRect" }
+      }
+    },
+    "DesktopControlResult": {
+      "type": "object", "additionalProperties": false, "required": ["id", "controlOwner", "controlEpoch", "observationNeeded"],
+      "properties": {
+        "id": { "type": "string" }, "mode": { "type": "string" }, "token": { "type": "string" },
+        "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" }
+      }
+    },
+    "DesktopSnapshot": {
+      "type": "object", "additionalProperties": false, "required": ["observationId", "controlOwner", "controlEpoch", "observationNeeded", "displayId", "displays", "width", "height", "windows"],
+      "properties": {
+        "observationId": { "type": "string" }, "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
+        "displayId": { "type": "string" }, "displays": { "type": "array", "items": { "$ref": "#/$defs/DesktopDisplay" } },
+        "width": { "type": "integer" }, "height": { "type": "integer" }, "desktopLocked": { "type": "boolean" },
+        "activeWindow": { "$ref": "#/$defs/DesktopWindow" }, "windows": { "type": "array", "items": { "$ref": "#/$defs/DesktopWindow" } }
+      }
+    },
+    "DesktopActionResult": {
+      "type": "object", "additionalProperties": false, "required": ["ok", "controlOwner", "controlEpoch", "observationNeeded", "displayId", "width", "height"],
+      "properties": {
+        "ok": { "type": "boolean" }, "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
+        "displayId": { "type": "string" }, "activeWindow": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "desktopLocked": { "type": "boolean" }
+      }
+    },
+    "DesktopGesture": {
+      "type": "object", "additionalProperties": false, "required": ["actionId", "kind", "phase", "timestamp"],
+      "properties": {
+        "actionId": { "type": "string" }, "kind": { "type": "string" }, "phase": { "type": "string", "enum": ["target", "dispatched", "completed", "failed"] },
+        "point": { "$ref": "#/$defs/BrowserPoint" }, "bbox": { "$ref": "#/$defs/BrowserRect" }, "label": { "type": "string", "maxLength": 60 }, "timestamp": { "type": "string", "format": "date-time" }
       }
     }
   }

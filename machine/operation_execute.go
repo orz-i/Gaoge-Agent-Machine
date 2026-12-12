@@ -217,31 +217,8 @@ func (w *operationWorker) runCommands(ctx context.Context, m *Local, streams Str
 		if i == 0 {
 			w.receipt.StartedAt = result.StartedAt
 		}
-		commandResult := CommandResult{
-			Index: i, State: OperationSucceeded, StartedAt: result.StartedAt, FinishedAt: result.FinishedAt,
-			Signal: result.Signal, Stdout: strings.ToValidUTF8(stdout.String(), ""), Stderr: strings.ToValidUTF8(stderr.String(), ""),
-			StdoutTruncated: out.truncated, StderrTruncated: errOut.truncated,
-		}
-		if commandResult.StartedAt.IsZero() {
-			commandResult.StartedAt = startedAt
-		} else {
-			code := result.ExitCode
-			commandResult.ExitCode = &code
-		}
-		if commandResult.FinishedAt.IsZero() {
-			commandResult.FinishedAt = time.Now().UTC()
-		}
-		if err != nil {
-			commandResult.Error = err.Error()
-		}
-		if result.Cancelled || ctx.Err() != nil {
-			commandResult.State = OperationCancelled
-		} else if err != nil || result.ExitCode != 0 {
-			commandResult.State = OperationFailed
-		}
-		if len(cmds) > 1 || w.record.Request.ContinueOnError {
-			w.receipt.Results = append(w.receipt.Results, commandResult)
-		}
+		commandResult := makeCommandResult(ctx, i, result, err, startedAt, stdout.String(), stderr.String(), out.truncated, errOut.truncated)
+		w.appendCommandResult(commandResult, len(cmds))
 		if result.Cancelled {
 			return result, err
 		}
@@ -253,10 +230,7 @@ func (w *operationWorker) runCommands(ctx context.Context, m *Local, streams Str
 				return result, err
 			}
 			if !failed {
-				firstFailure = result
-				if firstFailure.ExitCode == 0 {
-					firstFailure.ExitCode = 1
-				}
+				firstFailure = failedCommandResult(result)
 				failed = true
 			}
 			if firstErr == nil {
@@ -268,6 +242,45 @@ func (w *operationWorker) runCommands(ctx context.Context, m *Local, streams Str
 		return firstFailure, firstErr
 	}
 	return result, nil
+}
+
+func failedCommandResult(result ProcessResult) ProcessResult {
+	if result.ExitCode == 0 {
+		result.ExitCode = 1
+	}
+	return result
+}
+
+func (w *operationWorker) appendCommandResult(result CommandResult, count int) {
+	if count > 1 || w.record.Request.ContinueOnError {
+		w.receipt.Results = append(w.receipt.Results, result)
+	}
+}
+
+func makeCommandResult(ctx context.Context, index int, result ProcessResult, err error, startedAt time.Time, stdout, stderr string, stdoutTruncated, stderrTruncated bool) CommandResult {
+	commandResult := CommandResult{
+		Index: index, State: OperationSucceeded, StartedAt: result.StartedAt, FinishedAt: result.FinishedAt,
+		Signal: result.Signal, Stdout: strings.ToValidUTF8(stdout, ""), Stderr: strings.ToValidUTF8(stderr, ""),
+		StdoutTruncated: stdoutTruncated, StderrTruncated: stderrTruncated,
+	}
+	if commandResult.StartedAt.IsZero() {
+		commandResult.StartedAt = startedAt
+	} else {
+		code := result.ExitCode
+		commandResult.ExitCode = &code
+	}
+	if commandResult.FinishedAt.IsZero() {
+		commandResult.FinishedAt = time.Now().UTC()
+	}
+	if err != nil {
+		commandResult.Error = err.Error()
+	}
+	if result.Cancelled || ctx.Err() != nil {
+		commandResult.State = OperationCancelled
+	} else if err != nil || result.ExitCode != 0 {
+		commandResult.State = OperationFailed
+	}
+	return commandResult
 }
 
 // watchOperationCancellation returns an idempotent stop that joins the watcher

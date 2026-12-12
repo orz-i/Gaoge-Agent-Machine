@@ -94,7 +94,8 @@ func TestOperationContinueOnErrorHTTPRoundTrip(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	zero, seven := 0, 7
-	want := v1.OperationReceipt{ID: "continue-batch", MachineID: strings.Repeat("a", 64), State: v1.OperationFailed, AcceptedAt: now, StartedAt: now, FinishedAt: now, ExitCode: &seven,
+	want := v1.OperationReceipt{
+		ID: "continue-batch", MachineID: strings.Repeat("a", 64), State: v1.OperationFailed, AcceptedAt: now, StartedAt: now, FinishedAt: now, ExitCode: &seven,
 		Results: []v1.CommandResult{
 			{Index: 0, State: v1.OperationFailed, StartedAt: now, FinishedAt: now, ExitCode: &seven, Stdout: "failed stdout", Stderr: "failed stderr", StdoutTruncated: true, StderrTruncated: true, Signal: "signal", Error: "diagnostic"},
 			{Index: 1, State: v1.OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &zero, Stdout: "success stdout", Stderr: "success stderr"},

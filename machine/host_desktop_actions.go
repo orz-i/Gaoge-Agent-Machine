@@ -1,0 +1,246 @@
+package machine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+	"unicode/utf8"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+)
+
+func (d *HostDesktop) checkDesktopOwner(owner string, observe bool) error {
+	if d.owner != owner {
+		if owner == "agent" {
+			return ErrManualControl
+		}
+		return errors.New("desktop is not under manual control")
+	}
+	if d.state.DesktopLocked {
+		return ErrDesktopLocked
+	}
+	if observe && d.observationNeeded {
+		return ErrObservationRequired
+	}
+	return nil
+}
+
+func (d *HostDesktop) desktopOperation(ctx context.Context) (context.Context, func(), error) {
+	if ctx == nil {
+		return nil, nil, errors.New("desktop operation context is required")
+	}
+	select {
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	case <-d.ctx.Done():
+		return nil, nil, ErrClosed
+	case <-d.gate:
+	}
+	if err := ctx.Err(); err != nil {
+		d.gate <- struct{}{}
+		return nil, nil, err
+	}
+	if d.ctx.Err() != nil {
+		d.gate <- struct{}{}
+		return nil, nil, ErrClosed
+	}
+	op, cancel := context.WithCancel(d.ctx)
+	stop := context.AfterFunc(ctx, cancel)
+	return op, func() { stop(); cancel(); d.gate <- struct{}{} }, nil
+}
+
+func (d *HostDesktop) runDesktopAction(ctx context.Context, owner string, action v1.DesktopAction) error {
+	d.ownerMu.RLock()
+	epoch, revision := d.controlEpoch, d.displayRevision
+	err := d.checkDesktopOwner(owner, owner == "agent")
+	d.ownerMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	op, done, err := d.desktopOperation(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	op, cancel := context.WithCancel(op)
+	defer cancel()
+	d.ownerMu.Lock()
+	d.activeCancel = cancel
+	if owner == "agent" {
+		d.agentActive = true
+	}
+	state := d.stateLocked()
+	d.ownerMu.Unlock()
+	defer func() {
+		d.ownerMu.Lock()
+		d.activeCancel = nil
+		if owner == "agent" {
+			d.agentActive = false
+			d.lastAgentActionAt = time.Now()
+		}
+		d.ownerMu.Unlock()
+	}()
+	if action.DisplayID != "" && action.Kind != "select_display" && action.DisplayID != state.DisplayID {
+		return errors.New("select the requested desktop display before sending input")
+	}
+	dispatch := d.desktopDispatch(op, owner, epoch, revision)
+	if err := dispatch(func() error { return nil }); err != nil {
+		return err
+	}
+	display, err := findHostDisplay(state.Displays, state.DisplayID)
+	if err != nil {
+		return err
+	}
+	if action.Kind == "select_display" {
+		return d.selectDesktopDisplay(op, owner, action.DisplayID, epoch, revision)
+	}
+	if action.Kind == "wait" {
+		err = waitHostDesktop(op, action.WaitMs)
+	} else {
+		err = d.driver.execute(op, action, display, state.Width, state.Height, dispatch)
+	}
+	if fenceErr := dispatch(func() error { return nil }); fenceErr != nil {
+		return fenceErr
+	}
+	return err
+}
+
+func (d *HostDesktop) desktopDispatch(ctx context.Context, owner string, epoch, revision uint64) func(func() error) error {
+	return func(input func() error) error {
+		d.ownerMu.RLock()
+		defer d.ownerMu.RUnlock()
+		if err := d.checkDesktopOwner(owner, owner == "agent"); err != nil {
+			return err
+		}
+		if d.controlEpoch != epoch || d.displayRevision != revision {
+			return ErrObservationRequired
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return input()
+	}
+}
+
+func waitHostDesktop(ctx context.Context, ms int) error {
+	timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+var hostActionKinds = map[string]string{
+	"click": "click", "double_click": "double_click", "right_click": "right_click",
+	"move": "", "drag": "drag", "scroll": "scroll", "type": "type", "key": "key",
+	"press": "key", "hotkey": "hotkey", "focus_window": "focus_window", "select_display": "select_display", "wait": "wait",
+}
+
+func validateHostAction(action v1.DesktopAction) error {
+	if _, ok := hostActionKinds[action.Kind]; !ok {
+		return errors.New("unsupported desktop action")
+	}
+	if len(action.Text) > 16<<10 || !utf8.ValidString(action.Text) {
+		return errors.New("desktop text must be valid UTF-8 and at most 16 KiB")
+	}
+	if action.WaitMs < 0 || action.WaitMs > 10000 {
+		return errors.New("desktop wait must be 0..10000 ms")
+	}
+	if len(action.Keys) > 16 || len(action.Modifiers) > 8 || len(action.WindowTitle) > 1024 {
+		return errors.New("desktop action exceeds input bounds")
+	}
+	if err := validateHostActionCoordinates(action); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateHostActionCoordinates(action v1.DesktopAction) error {
+	for _, value := range []int{action.X, action.Y, action.EndX, action.EndY, action.DeltaX, action.DeltaY} {
+		if value < -100000 || value > 100000 {
+			return errors.New("desktop input coordinates exceed bounds")
+		}
+	}
+	return nil
+}
+
+func (d *HostDesktop) ExecuteAction(ctx context.Context, action v1.DesktopAction) (v1.DesktopActionResult, error) {
+	if err := validateHostAction(action); err != nil {
+		return v1.DesktopActionResult{}, err
+	}
+	gesture := v1.DesktopGesture{ActionID: fmt.Sprintf("desktop-action-%d", d.actionID.Add(1)), Kind: action.Kind, Label: hostActionKinds[action.Kind], Phase: "target"}
+	if hostPointerAction(action.Kind) {
+		gesture.Point = &v1.BrowserPoint{X: float64(action.X), Y: float64(action.Y)}
+	}
+	d.emitDesktopGesture(gesture)
+	gesture.Phase = "dispatched"
+	d.emitDesktopGesture(gesture)
+	err := d.runDesktopAction(ctx, "agent", action)
+	gesture.Phase = "completed"
+	if err != nil {
+		gesture.Phase = "failed"
+	}
+	d.emitDesktopGesture(gesture)
+	if err == nil {
+		d.refreshDesktopWindows()
+	}
+	state := d.CachedState()
+	return hostDesktopResult(state, err == nil), err
+}
+
+func hostPointerAction(kind string) bool {
+	return kind == "click" || kind == "double_click" || kind == "right_click" || kind == "move" || kind == "drag" || kind == "scroll"
+}
+
+func activeWindowDisplayLabel(win *v1.DesktopWindow) string {
+	if win == nil {
+		return ""
+	}
+	if win.Title != "" {
+		return win.Title
+	}
+	if win.ProcessName != "" {
+		return win.ProcessName
+	}
+	return win.ID
+}
+
+func hostDesktopResult(state v1.DesktopSnapshot, ok bool) v1.DesktopActionResult {
+	result := v1.DesktopActionResult{OK: ok, ControlOwner: state.ControlOwner, ControlEpoch: state.ControlEpoch, ObservationNeeded: state.ObservationNeeded, DisplayID: state.DisplayID, Width: state.Width, Height: state.Height, DesktopLocked: state.DesktopLocked}
+	result.ActiveWindow = activeWindowDisplayLabel(state.ActiveWindow)
+	return result
+}
+
+func (d *HostDesktop) Click(ctx context.Context, x, y int) error {
+	_, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click", X: x, Y: y})
+	return err
+}
+
+func (d *HostDesktop) Type(ctx context.Context, text string) error {
+	_, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "type", Text: text})
+	return err
+}
+
+func (d *HostDesktop) Key(ctx context.Context, key string) error {
+	_, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "key", Key: key})
+	return err
+}
+
+// ManualInput also accepts down/up, char and paste for a live operator.
+func (d *HostDesktop) ManualInput(ctx context.Context, action v1.DesktopAction) error {
+	validation := action
+	if action.Kind == "down" || action.Kind == "up" {
+		validation.Kind = "key"
+	}
+	if action.Kind == "char" || action.Kind == "paste" {
+		validation.Kind = "type"
+	}
+	if err := validateHostAction(validation); err != nil {
+		return err
+	}
+	return d.runDesktopAction(ctx, "manual", action)
+}

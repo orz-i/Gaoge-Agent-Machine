@@ -107,6 +107,7 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	flags.Var(&images, "image", "allowed preloaded container image (repeatable)")
 	flags.StringVar(&opts.config.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.BoolVar(&opts.disableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
+	flags.BoolVar(&opts.config.AllowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive Windows host desktop")
 	flags.Var(&browserOrigins, "browser-origin", "allowed explicitly requested HTTP(S) navigation origin (repeatable)")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
@@ -133,7 +134,7 @@ func validateServeOptions(opts serveOptions, images, browserOrigins imageFlags) 
 	if opts.config.Workspace == "" && opts.config.StateDir != "" {
 		return opts, errors.New("--state-dir requires --workspace")
 	}
-	hasWSLCFlags := opts.config.ContainerRuntime == "wslc" || opts.config.WSLCOptions.Session != "" || opts.config.WSLCOptions.WorkspaceVHDBytes != 0 || opts.config.WSLCOptions.AllowUnboundedPids
+	hasWSLCFlags := serveHasWSLCFlags(opts.config)
 	if opts.config.DockerScope == "" && (opts.config.DockerHost != "" || len(images) > 0 || opts.config.AllowBridge || hasWSLCFlags) {
 		return opts, errors.New("docker flags require --docker-scope")
 	}
@@ -146,6 +147,10 @@ func validateServeOptions(opts serveOptions, images, browserOrigins imageFlags) 
 		return opts, err
 	}
 	return opts, nil
+}
+
+func serveHasWSLCFlags(config server.Config) bool {
+	return config.ContainerRuntime == "wslc" || config.WSLCOptions.Session != "" || config.WSLCOptions.WorkspaceVHDBytes != 0 || config.WSLCOptions.AllowUnboundedPids
 }
 
 func configureBrowser(config *server.Config, disabled bool) error {

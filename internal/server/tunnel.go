@@ -36,6 +36,9 @@ func (s *Server) HandleTunnelWS(ctx context.Context, path string, headers http.H
 	if handled, err := s.handleTunnelBrowserRoute(ctx, path, conn); handled {
 		return err
 	}
+	if handled, err := s.handleTunnelDesktopRoute(ctx, path, conn); handled {
+		return err
+	}
 	routeID := tunnelTerminalRoute(path)
 	if routeID == "" {
 		return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "unsupported tunnel WebSocket path"}
@@ -119,6 +122,28 @@ func (s *Server) localPreviewTarget(ctx context.Context, machineID string) error
 		return errDisabled
 	}
 	return nil
+}
+
+func (s *Server) handleTunnelDesktopRoute(ctx context.Context, path string, conn tunnel.TunnelWSConn) (bool, error) {
+	mid, id, ok := tunnelDesktopRoute(path)
+	if !ok {
+		return false, nil
+	}
+	c, err := s.lookupDesktop(ctx, mid, id)
+	if err != nil {
+		return true, &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "desktop session is unavailable"}
+	}
+	if _, ok := c.desktop.(desktopScreencaster); !ok {
+		return true, &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "desktop screencast is unavailable"}
+	}
+	if err := conn.Ready(); err != nil {
+		return true, err
+	}
+	desktopCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	s.serveDesktopScreencast(desktopCtx, c, conn.ReadMessage, conn.WriteMessage, conn.Close)
+	return true, nil
 }
 
 func (s *Server) handleTunnelPreviewWS(ctx context.Context, target url.URL, headers http.Header, conn tunnel.TunnelWSConn) error {

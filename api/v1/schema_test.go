@@ -137,6 +137,13 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.DesktopControl{},
 		v1.DesktopSession{},
 		v1.DesktopAction{},
+		v1.DesktopDisplay{},
+		v1.DesktopRect{},
+		v1.DesktopWindow{},
+		v1.DesktopControlResult{},
+		v1.DesktopSnapshot{},
+		v1.DesktopActionResult{},
+		v1.DesktopGesture{},
 		v1.LocalAPIStatus{},
 		v1.ConnectStatus{},
 	}
@@ -377,6 +384,59 @@ func TestV1ExtensionsPreserveLegacyJSON(t *testing.T) {
 		data, err := json.Marshal(tc.value)
 		if err != nil || string(data) != tc.want {
 			t.Errorf("legacy %T JSON: %s, %v; want %s", tc.value, data, err, tc.want)
+		}
+	}
+}
+
+func TestHostDesktopSchemaContracts(t *testing.T) {
+	var doc schemaDoc
+	if err := json.Unmarshal(v1.SchemaJSON(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"DesktopCreate", `{}`, true},
+		{"DesktopCreate", `{"displayId":"display-2"}`, true},
+		{"DesktopCreate", `{"width":1280,"height":720}`, true},
+		{"DesktopCreate", `{"width":0}`, false},
+		{"DesktopCreate", `{"height":-1}`, false},
+		{"DesktopAction", `{"kind":"click"}`, true},
+		{"DesktopAction", `{"kind":"hotkey","keys":["Ctrl","C"]}`, true},
+		{"DesktopAction", `{"kind":"select_display","displayId":"display-2"}`, true},
+		{"DesktopAction", `{"kind":"click","control_token":"legacy"}`, true},
+		{"DesktopAction", `{"kind":"unknown"}`, false},
+	} {
+		var body any
+		if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateExtensionSchema(doc, doc.Defs[tc.name], body); (err == nil) != tc.valid {
+			t.Errorf("%s %s: %v", tc.name, tc.body, err)
+		}
+	}
+	for _, sample := range []any{
+		v1.DesktopSession{ComputerSession: v1.ComputerSession{ID: "session", MachineID: "local", Kind: "desktop", ExpiresAt: "2026-12-13T12:00:00Z"}, Control: v1.DesktopControl{Mode: "agent", Token: "legacy"}},
+		v1.DesktopDisplay{ID: "display-2", Name: "DISPLAY2", X: -2560, Width: 2560, Height: 1440},
+		v1.DesktopRect{Width: 640, Height: 480},
+		v1.DesktopWindow{ID: "0x123", Title: "Fixture", Bounds: v1.DesktopRect{}},
+		v1.DesktopSnapshot{ObservationID: "observation-1", ControlOwner: "agent", ControlEpoch: 1, Displays: []v1.DesktopDisplay{}, Windows: []v1.DesktopWindow{}},
+		v1.DesktopActionResult{OK: true, ControlOwner: "agent", ControlEpoch: 1},
+		v1.DesktopControlResult{ID: "session", ControlOwner: "manual", ControlEpoch: 2, ObservationNeeded: true},
+		v1.DesktopGesture{ActionID: "action-1", Kind: "type", Label: "type", Phase: "completed", Timestamp: "2026-12-13T12:00:00Z"},
+	} {
+		data, err := json.Marshal(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body any
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Fatal(err)
+		}
+		name := reflect.TypeOf(sample).Name()
+		if err := validateExtensionSchema(doc, doc.Defs[name], body); err != nil {
+			t.Errorf("%s: %s: %v", name, data, err)
 		}
 	}
 }

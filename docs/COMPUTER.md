@@ -75,7 +75,7 @@ labels never contain typed text or form values. Commands include `control`,
 
 ## Desktop
 
-Desktop support requires a dedicated GAM Linux guest with a private X display.
+Container desktop support requires a dedicated GAM Linux guest with a private X display.
 Build the image using `scripts/build-desktop.sh` (Unix) or
 `scripts/build-desktop.ps1` (Windows Docker Desktop) and configure it in the
 Machine Server's image allowlist. Desktop sessions are wired through the shared
@@ -101,6 +101,55 @@ serializes input ownership rather than creating a second identity or
 permission system. Control transfer invalidates the previous token. A trusted
 client may display screenshots and issue input through the Go Client. This
 increment does not ship a GUI viewer or video stream.
+
+### Windows host desktop (Phase 1)
+
+`gam serve --allow-host-desktop` and `gam connect --allow-host-desktop` enable
+preview and control of the current interactive Windows desktop. The flag defaults
+to false and persists with `gam daemon install` or `gam connect --daemon`.
+Session 0 and locked or secure desktops are unavailable. Linux and macOS keep
+host desktop support disabled. Capture and input use pure Go and Win32, with
+`CGO_ENABLED=0` and no additional dependencies.
+
+Routes use the same `/v1/machines/local/desktops` prefix:
+
+- `POST` opens with optional `{ "displayId": "display-1", "width": 1280,
+  "height": 800 }`; image bounds preserve aspect ratio without changing monitor
+  settings. `GET` lists live sessions as `{ "desktops": [...] }`.
+- `GET /{session}/snapshot` returns displays, active window and up to 40 visible
+  windows with bounds, PID and process name. `GET /{session}/screenshot` returns
+  PNG and `X-Desktop-Width`, `X-Desktop-Height`, `X-Desktop-Display-Id` headers.
+  An optional `?displayId=display-2` captures another display.
+- `POST /{session}/control` accepts `{ "owner": "manual" }` or
+  `{ "mode": "agent" }`. Results include the legacy mode/token plus current
+  `controlOwner`, `controlEpoch` and `observationNeeded`.
+- `POST /{session}/actions` accepts click, double_click, right_click, move, drag,
+  scroll, type, key, press, hotkey, focus_window, select_display and wait. Host
+  actions use ownership and return `200` with state; container actions retain
+  their current token requirement and `204` response.
+- `GET /{session}/screencast` upgrades to an authenticated WebSocket, also through
+  the outbound tunnel. All viewers share a deduplicated JPEG capture loop.
+  Commands are `control`, `display`, `mouse`, `key`, `paste`, `hotkey`, `ack`,
+  `ping`, `pause`, `resume`. Acknowledge each frame to receive the next; state
+  and safe gesture events continue independently of frame backpressure.
+- `DELETE /{session}` closes capture and releases held input and the emergency
+  hotkey, while leaving the user's applications running.
+
+Control begins with the agent at epoch 1. Every ownership change cancels active
+input, releases tracked keys/buttons and requires a fresh snapshot or screenshot
+after handback. Live frames never clear this requirement. Display changes also
+require observation. Coordinates refer to the returned image, with negative
+physical monitor origins handled automatically. Physical user input transfers
+control to manual. **Ctrl+Alt+Shift+Pause** immediately stops agent control;
+**Ctrl+Alt+Shift+Backspace** is registered as a fallback if Pause is unavailable.
+Disconnecting a manual viewer releases its held input without handing control
+back to the agent.
+
+Unicode typing supports up to 16 KiB including CJK and emoji without using the
+clipboard. Ctrl+Alt+Delete, Ctrl+Alt+End, Win+L and shell Alt+F4 are blocked.
+Errors `desktop_locked` and `uipi_blocked` return `409`, `hotkey_blocked` returns
+`403`; these are nonfatal WebSocket errors. Elevated applications remain subject
+to Windows privilege isolation. UI Automation semantic controls are deferred.
 
 ## Explicit trusted-node transport
 

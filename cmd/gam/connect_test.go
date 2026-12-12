@@ -632,7 +632,11 @@ func TestResolveConnectPathOptionsFallsBackFromHomeContainingStateDir(t *testing
 	if err := os.Chdir(home); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	t.Cleanup(func() {
+		if err := os.Chdir(cwd); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	})
 
 	opts, err := parseConnectOptions([]string{"--state-dir", stateDir}, io.Discard)
 	if err != nil {

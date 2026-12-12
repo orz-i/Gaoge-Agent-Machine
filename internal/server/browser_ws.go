@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -131,19 +129,7 @@ func (s *Server) browserScreencast(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(60 * time.Second)) })
 	defer closeTerminalResource(conn, "browser screencast")
-	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(c.ctx, cancel)
-	defer func() { stop(); cancel() }()
-	pingDone := make(chan struct{})
-	go s.pingBrowserSocket(ctx, cancel, conn, pingDone)
-	defer func() { cancel(); <-pingDone }()
-	write := func(kind int, data []byte) error {
-		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			return err
-		}
-		return conn.WriteMessage(kind, data)
-	}
-	s.serveBrowserScreencast(ctx, c, conn.ReadMessage, write, conn.Close)
+	s.serveComputerSocket(r.Context(), c, conn, s.serveBrowserScreencast)
 }
 
 func (s *Server) pingBrowserSocket(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, done chan<- struct{}) {
@@ -177,27 +163,7 @@ func (s *Server) serveBrowserScreencast(ctx context.Context, c *computerSession,
 		eventsDone := make(chan struct{})
 		go func() {
 			defer close(eventsDone)
-			for {
-				var err error
-				select {
-				case <-ctx.Done():
-					return
-				case gesture, open := <-gestures:
-					if !open {
-						return
-					}
-					err = s.sendBrowserValue(ctx, writes, browserSocketGesture{Type: "gesture", Gesture: gesture})
-				case _, open := <-states:
-					if !open {
-						return
-					}
-					err = s.sendBrowserState(ctx, c, writes)
-				}
-				if err != nil {
-					cancel()
-					return
-				}
-			}
+			s.forwardBrowserEvents(ctx, cancel, c, gestures, states, writes)
 		}()
 		defer func() { cancel(); <-eventsDone }()
 	}
@@ -219,6 +185,34 @@ func (s *Server) serveBrowserScreencast(ctx context.Context, c *computerSession,
 		}
 	}()
 	defer func() { cancel(); <-screencastDone }()
+	s.readBrowserCommands(ctx, c, read, writes)
+}
+
+func (s *Server) forwardBrowserEvents(ctx context.Context, cancel context.CancelFunc, c *computerSession, gestures <-chan v1.BrowserGesture, states <-chan struct{}, writes chan<- browserSocketWrite) {
+	for {
+		var err error
+		select {
+		case <-ctx.Done():
+			return
+		case gesture, open := <-gestures:
+			if !open {
+				return
+			}
+			err = s.sendBrowserValue(ctx, writes, browserSocketGesture{Type: "gesture", Gesture: gesture})
+		case _, open := <-states:
+			if !open {
+				return
+			}
+			err = s.sendBrowserState(ctx, c, writes)
+		}
+		if err != nil {
+			cancel()
+			return
+		}
+	}
+}
+
+func (s *Server) readBrowserCommands(ctx context.Context, c *computerSession, read func() (int, []byte, error), writes chan<- browserSocketWrite) {
 	for {
 		kind, data, err := read()
 		if err != nil {
@@ -428,23 +422,7 @@ func requireManualBrowserControl(c *computerSession) error {
 }
 
 func tunnelBrowserRoute(path string) (string, string, bool) {
-	u, err := url.ParseRequestURI(path)
-	if err != nil || u.RawQuery != "" || u.RawPath != "" || u.IsAbs() || u.Host != "" {
-		return "", "", false
-	}
-	rest, ok := strings.CutPrefix(u.Path, "/v1/machines/")
-	if !ok {
-		return "", "", false
-	}
-	parts := strings.Split(rest, "/")
-	if len(parts) != 4 || parts[1] != "browsers" || parts[2] == "" || parts[3] != "screencast" {
-		return "", "", false
-	}
-	machineID := parts[0]
-	if machineID != "local" && !resourceID.MatchString(machineID) {
-		return "", "", false
-	}
-	return machineID, parts[2], true
+	return tunnelComputerRoute(path, "browsers")
 }
 
 var _ tunnel.TunnelWSHandler = (*Server)(nil)

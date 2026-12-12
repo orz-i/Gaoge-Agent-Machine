@@ -142,6 +142,9 @@ func mergeDaemonInstallOverrides(saved, requested connectOptions, args []string)
 	if hasDaemonOption(args, "--local-only") {
 		saved.localOnly = requested.localOnly
 	}
+	if hasDaemonOption(args, "--allow-host-desktop") {
+		saved.allowHostDesktop = requested.allowHostDesktop
+	}
 	return saved
 }
 
@@ -351,6 +354,7 @@ func connectServerConfig(opts connectOptions, worker, token string) (server.Conf
 		token = hex.EncodeToString(value)
 	}
 	config := server.Config{Token: token, Workspace: opts.workspace, StateDir: opts.stateDir, WorkerPath: worker, DockerScope: opts.dockerScope, DockerHost: opts.dockerHost, ContainerRuntime: opts.containerRuntime, AllowedImages: opts.images, BrowserExecutable: opts.browserExecutable, BrowserOrigins: opts.browserOrigins}
+	config.AllowHostDesktop = opts.allowHostDesktop
 	if opts.dockerScope == "" {
 		config.ContainerRuntime = ""
 	}
@@ -365,6 +369,9 @@ func connectServerConfig(opts connectOptions, worker, token string) (server.Conf
 
 func connectDaemonArgs(opts connectOptions, config server.Config) []string {
 	args := []string{"--local-listen", opts.localListen}
+	if config.AllowHostDesktop {
+		args = append(args, "--allow-host-desktop")
+	}
 	if opts.allowInsecure {
 		args = append(args, "--allow-insecure-http")
 	}

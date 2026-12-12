@@ -1,0 +1,545 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
+)
+
+type desktopTestSubscription struct {
+	gestures chan v1.DesktopGesture
+	states   chan struct{}
+}
+
+type mockDesktopController struct {
+	mu               sync.Mutex
+	state            v1.DesktopSnapshot
+	subs             map[*desktopTestSubscription]struct{}
+	inputs           []v1.DesktopAction
+	releases, closed int
+	failure          error
+	frames           chan []byte
+}
+
+func newMockDesktop() *mockDesktopController {
+	return &mockDesktopController{state: v1.DesktopSnapshot{ControlOwner: "agent", ControlEpoch: 1, DisplayID: "display-1", Displays: []v1.DesktopDisplay{{ID: "display-1", Primary: true, Width: 2560, Height: 1440}, {ID: "display-2", X: -2560, Width: 2560, Height: 1440}}, Width: 1280, Height: 720, Windows: []v1.DesktopWindow{}}, frames: make(chan []byte, 20), subs: make(map[*desktopTestSubscription]struct{})}
+}
+
+func (f *mockDesktopController) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed++
+	return nil
+}
+func (f *mockDesktopController) Click(context.Context, int, int) error { return nil }
+func (f *mockDesktopController) Type(context.Context, string) error    { return nil }
+func (f *mockDesktopController) Key(context.Context, string) error     { return nil }
+func (f *mockDesktopController) CachedState() v1.DesktopSnapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.state
+}
+func (f *mockDesktopController) ControlOwner() string { return f.CachedState().ControlOwner }
+func (f *mockDesktopController) signalLocked() {
+	for sub := range f.subs {
+		select {
+		case sub.states <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (f *mockDesktopController) SetControlOwner(owner string) error {
+	if owner != "agent" && owner != "manual" {
+		return errors.New("invalid owner")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state.ControlOwner != owner {
+		f.state.ControlOwner = owner
+		f.state.ControlEpoch++
+		f.state.ObservationNeeded = true
+		f.signalLocked()
+	}
+	return nil
+}
+
+func (f *mockDesktopController) Snapshot(context.Context) (v1.DesktopSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failure != nil {
+		return v1.DesktopSnapshot{}, f.failure
+	}
+	if f.state.ControlOwner == "agent" {
+		f.state.ObservationNeeded = false
+	}
+	f.state.ObservationID = "observation-1"
+	f.signalLocked()
+	return f.state, nil
+}
+
+func (f *mockDesktopController) Screenshot(ctx context.Context) ([]byte, error) {
+	_, err := f.Snapshot(ctx)
+	return []byte("png"), err
+}
+
+func (f *mockDesktopController) ScreenshotDisplay(ctx context.Context, id string) ([]byte, int, int, string, error) {
+	data, err := f.Screenshot(ctx)
+	if id == "" {
+		id = f.CachedState().DisplayID
+	}
+	return data, 1280, 720, id, err
+}
+
+func (f *mockDesktopController) ExecuteAction(_ context.Context, action v1.DesktopAction) (v1.DesktopActionResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state.ControlOwner == "manual" {
+		return v1.DesktopActionResult{}, machine.ErrManualControl
+	}
+	if f.state.ObservationNeeded {
+		return v1.DesktopActionResult{}, machine.ErrObservationRequired
+	}
+	if f.failure != nil {
+		return v1.DesktopActionResult{}, f.failure
+	}
+	for _, phase := range []string{"target", "dispatched", "completed"} {
+		for sub := range f.subs {
+			sub.gestures <- v1.DesktopGesture{ActionID: "action-1", Kind: action.Kind, Phase: phase, Label: action.Kind, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+		}
+	}
+	return v1.DesktopActionResult{OK: true, ControlOwner: f.state.ControlOwner, ControlEpoch: f.state.ControlEpoch, Width: 1280, Height: 720, DisplayID: f.state.DisplayID}, nil
+}
+
+func (f *mockDesktopController) ManualInput(_ context.Context, action v1.DesktopAction) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failure != nil {
+		return f.failure
+	}
+	f.inputs = append(f.inputs, action)
+	return nil
+}
+
+func (f *mockDesktopController) ReleaseTrackedInputs() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.releases++
+	return nil
+}
+
+func (f *mockDesktopController) SelectDisplay(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state.ControlOwner != "manual" {
+		return errors.New("manual control required")
+	}
+	f.state.DisplayID = id
+	f.state.ObservationNeeded = true
+	f.signalLocked()
+	return nil
+}
+
+func (f *mockDesktopController) SubscribeEvents(ctx context.Context) (<-chan v1.DesktopGesture, <-chan struct{}) {
+	sub := &desktopTestSubscription{make(chan v1.DesktopGesture, 64), make(chan struct{}, 1)}
+	f.mu.Lock()
+	f.subs[sub] = struct{}{}
+	f.mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		f.mu.Lock()
+		delete(f.subs, sub)
+		close(sub.gestures)
+		close(sub.states)
+		f.mu.Unlock()
+	}()
+	return sub.gestures, sub.states
+}
+
+func (f *mockDesktopController) StartScreencast(ctx context.Context, _ int, _, _ int, callback func([]byte, int, int) error) error {
+	if err := callback([]byte("jpeg"), 1280, 720); err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case frame := <-f.frames:
+			if err := callback(frame, 1280, 720); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func testDesktopSession(t *testing.T, s *Server, f desktopController) *computerSession {
+	t.Helper()
+	ctx, cancel := context.WithCancel(s.ctx)
+	c := &computerSession{info: v1.ComputerSession{ID: "desktop-test", MachineID: "local", Kind: "desktop", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, ctx: ctx, cancel: cancel, desktop: f, control: v1.DesktopControl{Mode: "agent", Token: "legacy-token"}}
+	s.computerMu.Lock()
+	s.computers[c.info.ID] = c
+	s.computerMu.Unlock()
+	t.Cleanup(cancel)
+	return c
+}
+
+func TestDesktopHTTPContractsAndErrors(t *testing.T) {
+	s := newLocalTestServer(t)
+	f := newMockDesktop()
+	testDesktopSession(t, s, f)
+	base := "/v1/machines/local/desktops/desktop-test"
+	list := authenticatedPreviewRequest(s, "GET", "/v1/machines/local/desktops", nil)
+	var listing struct {
+		Desktops []v1.DesktopSession `json:"desktops"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if list.Code != 200 || len(listing.Desktops) != 1 || listing.Desktops[0].Control.Token != "legacy-token" || listing.Desktops[0].ControlEpoch != 1 {
+		t.Fatalf("list: %d %s", list.Code, list.Body)
+	}
+	for _, owner := range []string{"manual", "agent"} {
+		field := "owner"
+		if owner == "agent" {
+			field = "mode"
+		}
+		response := authenticatedPreviewRequest(s, "POST", base+"/control", strings.NewReader(`{"`+field+`":"`+owner+`"}`))
+		var control v1.DesktopControlResult
+		if err := json.Unmarshal(response.Body.Bytes(), &control); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != 200 || control.ID != "desktop-test" || control.ControlOwner != owner || !control.ObservationNeeded {
+			t.Fatalf("control: %d %s", response.Code, response.Body)
+		}
+		response = authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click"}`))
+		code := "manual_control"
+		if owner == "agent" {
+			code = "observation_required"
+		}
+		if response.Code != 409 || !strings.Contains(response.Body.String(), code) {
+			t.Fatalf("ownership: %d %s", response.Code, response.Body)
+		}
+	}
+	for _, route := range []string{"/snapshot", "/screenshot?displayId=display-2"} {
+		response := authenticatedPreviewRequest(s, "GET", base+route, nil)
+		if response.Code != 200 || f.CachedState().ObservationNeeded {
+			t.Fatalf("observe: %d %s", response.Code, response.Body)
+		}
+		if strings.Contains(route, "screenshot") && (response.Header().Get("X-Desktop-Width") != "1280" || response.Header().Get("X-Desktop-Height") != "720" || response.Header().Get("X-Desktop-Display-Id") != "display-2") {
+			t.Fatal("missing screenshot metadata")
+		}
+	}
+	response := authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"type","text":"secret"}`))
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"ok":true`) {
+		t.Fatalf("action %d %s", response.Code, response.Body)
+	}
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{machine.ErrDesktopLocked, 409, "desktop_locked"}, {machine.ErrDesktopInputBlocked, 409, "uipi_blocked"}, {machine.ErrDesktopHotkeyBlocked, 403, "hotkey_blocked"}, {machine.ErrHostDesktopUnsupported, 403, "disabled"},
+	} {
+		f.mu.Lock()
+		f.failure = tc.err
+		f.mu.Unlock()
+		response = authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click"}`))
+		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) {
+			t.Fatalf("error: %d %s", response.Code, response.Body)
+		}
+	}
+	response = authenticatedPreviewRequest(s, "DELETE", base, nil)
+	if response.Code != 204 {
+		t.Fatalf("close: %d %s", response.Code, response.Body)
+	}
+	if f.closed != 1 {
+		t.Fatal("desktop did not close")
+	}
+}
+
+func TestDesktopMultiViewerTunnelManualAndGestures(t *testing.T) {
+	s := newLocalTestServer(t)
+	f := newMockDesktop()
+	testDesktopSession(t, s, f)
+	viewers := []*memoryPreviewConn{newMemoryPreviewConn(t), newMemoryPreviewConn(t)}
+	done := make(chan error, 2)
+	for _, conn := range viewers {
+		go func() {
+			done <- s.HandleTunnelWS(conn.ctx, "/v1/machines/local/desktops/desktop-test/screencast", nil, conn)
+		}()
+		select {
+		case <-conn.ready:
+		case <-time.After(3 * time.Second):
+			t.Fatal("desktop tunnel not ready")
+		}
+		state := readBrowserMessageType(t, conn, "state")
+		if state["controlOwner"] != "agent" || state["controlEpoch"] != float64(1) {
+			t.Fatalf("state: %v", state)
+		}
+		frame := readBrowserMessageType(t, conn, "frame")
+		if frame["format"] != "jpeg" || frame["displayId"] != "display-1" || frame["data"] != "anBlZw==" {
+			t.Fatalf("frame: %v", frame)
+		}
+	}
+	viewers[0].sendJSON(t, desktopSocketCommand{Type: "control", Owner: "manual"})
+	for _, conn := range viewers {
+		for readBrowserMessageType(t, conn, "state")["controlOwner"] != "manual" {
+		}
+	}
+	for _, command := range []desktopSocketCommand{
+		{Type: "mouse", Action: "down", X: 10, Y: 20, Button: "left"},
+		{Type: "key", Action: "down", Key: "Control"},
+		{Type: "paste", Text: "你好😀"},
+		{Type: "hotkey", Keys: []string{"Ctrl", "C"}},
+		{Type: "display", DisplayID: "display-2"},
+	} {
+		viewers[0].sendJSON(t, command)
+		state := readBrowserMessageType(t, viewers[0], "state")
+		if command.Type == "display" {
+			for state["displayId"] != command.DisplayID {
+				state = readBrowserMessageType(t, viewers[0], "state")
+			}
+		}
+	}
+	f.mu.Lock()
+	if len(f.inputs) != 4 || f.inputs[0].Button != "left" || f.inputs[1].Key != "Control" || f.inputs[2].Text != "你好😀" || len(f.inputs[3].Keys) != 2 {
+		t.Errorf("manual dispatch: %+v", f.inputs)
+	}
+	f.mu.Unlock()
+	if f.CachedState().DisplayID != "display-2" {
+		t.Fatal("display was not switched")
+	}
+	if err := f.SetControlOwner("agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Snapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/desktops/desktop-test/actions", strings.NewReader(`{"kind":"type","text":"do-not-broadcast"}`))
+	if response.Code != 200 {
+		t.Fatalf("AI action: %d %s", response.Code, response.Body)
+	}
+	for _, conn := range viewers {
+		for _, phase := range []string{"target", "dispatched", "completed"} {
+			message := readBrowserMessageType(t, conn, "gesture")
+			gesture, ok := message["gesture"].(map[string]any)
+			if !ok || gesture["phase"] != phase || gesture["label"] != "type" {
+				t.Fatalf("gesture: %v", message)
+			}
+		}
+	}
+	if err := f.SetControlOwner("manual"); err != nil {
+		t.Fatal(err)
+	}
+	for _, conn := range viewers {
+		closeServerTestResource(t, conn)
+	}
+	for range 2 {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("viewer leaked")
+		}
+	}
+	if f.ControlOwner() != "manual" {
+		t.Fatal("disconnect handed back agent control")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.releases != 1 {
+		t.Fatalf("disconnect releases: %d", f.releases)
+	}
+}
+
+func TestDesktopSocketAckPauseResumeAndNonfatalErrors(t *testing.T) {
+	s := newLocalTestServer(t)
+	f := newMockDesktop()
+	testDesktopSession(t, s, f)
+	conn := newMemoryPreviewConn(t)
+	done := make(chan error, 1)
+	go func() {
+		done <- s.HandleTunnelWS(conn.ctx, "/v1/machines/local/desktops/desktop-test/screencast", nil, conn)
+	}()
+	readBrowserMessageType(t, conn, "state")
+	readBrowserMessageType(t, conn, "frame")
+	conn.sendJSON(t, desktopSocketCommand{Type: "pause"})
+	conn.sendJSON(t, desktopSocketCommand{Type: "ack"})
+	f.frames <- []byte("next")
+	conn.sendJSON(t, desktopSocketCommand{Type: "ping"})
+	readBrowserMessageType(t, conn, "pong")
+	select {
+	case message := <-conn.output:
+		t.Fatalf("paused frame: %s", message.data)
+	case <-time.After(80 * time.Millisecond):
+	}
+	conn.sendJSON(t, desktopSocketCommand{Type: "resume"})
+	frame := readBrowserMessageType(t, conn, "frame")
+	if frame["data"] != "bmV4dA==" {
+		t.Fatalf("resume: %v", frame)
+	}
+	f.frames <- []byte("third")
+	conn.sendJSON(t, desktopSocketCommand{Type: "ping"})
+	readBrowserMessageType(t, conn, "pong")
+	select {
+	case message := <-conn.output:
+		t.Fatalf("unacked frame: %s", message.data)
+	case <-time.After(80 * time.Millisecond):
+	}
+	conn.sendJSON(t, desktopSocketCommand{Type: "ack"})
+	readBrowserMessageType(t, conn, "frame")
+	conn.sendJSON(t, desktopSocketCommand{Type: "control", Owner: "manual"})
+	readBrowserMessageType(t, conn, "state")
+	for _, failure := range []error{machine.ErrDesktopLocked, machine.ErrDesktopInputBlocked, machine.ErrDesktopHotkeyBlocked} {
+		f.mu.Lock()
+		f.failure = failure
+		f.mu.Unlock()
+		conn.sendJSON(t, desktopSocketCommand{Type: "paste", Text: "private"})
+		var message map[string]any
+		for range 10 {
+			message = readBrowserSocketMessage(t, conn)
+			if message["type"] == "error" {
+				break
+			}
+		}
+		body, ok := message["error"].(map[string]any)
+		_, code := desktopError(failure)
+		if !ok || body["code"] != code || body["fatal"] != false {
+			t.Fatalf("error: %v", message)
+		}
+	}
+	closeServerTestResource(t, conn)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("socket leaked")
+	}
+}
+
+func TestDirectDesktopWebSocketAndTunnelPaths(t *testing.T) {
+	s := newLocalTestServer(t)
+	testDesktopSession(t, s, newMockDesktop())
+	httpServer := httptest.NewServer(s)
+	defer httpServer.Close()
+	endpoint := strings.Replace(httpServer.URL, "http://", "ws://", 1) + "/v1/machines/local/desktops/desktop-test/screencast"
+	conn, response, err := websocket.DefaultDialer.Dial(endpoint, http.Header{"Authorization": {"Bearer " + strings.Repeat("t", 32)}})
+	if response != nil && response.Body != nil {
+		defer closeServerTestResource(t, response.Body)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeServerTestResource(t, conn)
+	for _, kind := range []string{"state", "frame"} {
+		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var message map[string]any
+		if err := conn.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] != kind {
+			t.Fatalf("message: %v", message)
+		}
+	}
+	for _, path := range []string{"/v1/machines/local/desktops/x/screencast?token=x", "/v1/machines/local/desktops//screencast", "/v1/machines/invalid/desktops/x/screencast", "/v1/machines/local/desktops/x/screenshot"} {
+		if _, _, ok := tunnelDesktopRoute(path); ok {
+			t.Fatalf("accepted invalid route %s", path)
+		}
+	}
+}
+
+type legacyMockDesktop struct{ clicks int }
+
+func (*legacyMockDesktop) Close() error                               { return nil }
+func (*legacyMockDesktop) Screenshot(context.Context) ([]byte, error) { return []byte("png"), nil }
+func (f *legacyMockDesktop) Click(context.Context, int, int) error    { f.clicks++; return nil }
+func (*legacyMockDesktop) Type(context.Context, string) error         { return nil }
+func (*legacyMockDesktop) Key(context.Context, string) error          { return nil }
+
+func TestDesktopLegacyLeaseAndNoContentRemainCompatible(t *testing.T) {
+	s := newLocalTestServer(t)
+	f := &legacyMockDesktop{}
+	testDesktopSession(t, s, f)
+	base := "/v1/machines/local/desktops/desktop-test"
+	for _, token := range []string{"", "wrong", "legacy-token"} {
+		response := authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click","control_token":"`+token+`"}`))
+		want := 403
+		if token == "legacy-token" {
+			want = 204
+		}
+		if response.Code != want {
+			t.Fatalf("legacy action: %d %s", response.Code, response.Body)
+		}
+	}
+	response := authenticatedPreviewRequest(s, "POST", base+"/control", strings.NewReader(`{"mode":"manual"}`))
+	var lease v1.DesktopControl
+	if err := json.Unmarshal(response.Body.Bytes(), &lease); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 200 || lease.Mode != "manual" || lease.Token == "" || lease.Token == "legacy-token" {
+		t.Fatalf("legacy lease: %d %s", response.Code, response.Body)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 2 {
+		t.Fatalf("legacy response changed: %v", fields)
+	}
+	response = authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click","control_token":"legacy-token"}`))
+	if response.Code != 403 {
+		t.Fatal("previous lease remained valid")
+	}
+	response = authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click","control_token":"`+lease.Token+`"}`))
+	if response.Code != 204 || f.clicks != 2 {
+		t.Fatalf("legacy manual action: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestDesktopHostOptInAndStartup(t *testing.T) {
+	s := newLocalTestServer(t)
+	if s.localInfo().Desktop {
+		t.Fatal("host desktop enabled by default")
+	}
+	s.allowHostDesktop = true
+	if s.localInfo().Desktop != machine.HostDesktopAvailable() {
+		t.Fatal("desktop availability not reflected")
+	}
+	s.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (desktopController, error) {
+		return newMockDesktop(), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := &computerSession{ctx: ctx, cancel: cancel, info: v1.ComputerSession{Kind: "desktop"}}
+	if err := s.startComputer(c, v1.Machine{ID: "local", Backend: "local", Desktop: true}, v1.DesktopCreate{DisplayID: "display-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.desktop == nil || c.control.Token == "" {
+		t.Fatal("missing host controller or compatibility control")
+	}
+	if !machine.HostDesktopAvailable() {
+		return
+	}
+	response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/desktops", strings.NewReader(`{}`))
+	var session v1.DesktopSession
+	if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 201 || session.ControlOwner != "agent" || session.ControlEpoch != 1 || session.Width != 1280 || len(session.Displays) != 2 {
+		t.Fatalf("host open: %d %s", response.Code, response.Body)
+	}
+}

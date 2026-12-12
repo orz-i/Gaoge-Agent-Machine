@@ -137,7 +137,8 @@ func TestGuestOperationContinueOnErrorRoundTrip(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	zero, seven := 0, 7
 	req := OperationRequest{Commands: []Command{{Args: []string{"first"}}, {Args: []string{"second"}, Dir: "sub"}}, ContinueOnError: true, TimeoutMS: 1000, Input: []byte("input")}
-	want := OperationReceipt{ID: "batch", MachineID: "cid", State: OperationFailed, AcceptedAt: now, StartedAt: now, FinishedAt: now, ExitCode: &seven,
+	want := OperationReceipt{
+		ID: "batch", MachineID: "cid", State: OperationFailed, AcceptedAt: now, StartedAt: now, FinishedAt: now, ExitCode: &seven,
 		Results: []CommandResult{
 			{Index: 0, State: OperationFailed, StartedAt: now, FinishedAt: now, ExitCode: &seven, Signal: "signal", Error: "error", Stdout: "out", Stderr: "err", StdoutTruncated: true, StderrTruncated: true},
 			{Index: 1, State: OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &zero, Stdout: "second"},

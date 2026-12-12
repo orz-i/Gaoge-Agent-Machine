@@ -28,6 +28,7 @@ type connectOptions struct {
 	docker, wslc, daemon, allowInsecure, wslcAllowUnboundedPids  bool
 	localOnly, workspaceExplicit                                 bool
 	disableBrowser                                               bool
+	allowHostDesktop                                             bool
 }
 
 func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error) {
@@ -62,6 +63,7 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	flags.BoolVar(&opts.wslcAllowUnboundedPids, "wslc-allow-unbounded-pids", false, "accept WSLC root workloads without an enforced PID limit")
 	flags.StringVar(&opts.browserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.BoolVar(&opts.disableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
+	flags.BoolVar(&opts.allowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive Windows host desktop")
 	flags.Var(&opts.browserOrigins, "browser-origin", "allowed HTTP(S) navigation origin (repeatable or comma-separated)")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
@@ -363,4 +365,4 @@ func splitCommaValues(values imageFlags) imageFlags {
 	return result
 }
 
-const connectUsage = "usage: gam connect [--daemon] [--local-only | --server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--disable-browser | --browser-executable PATH] [--browser-origin ORIGIN]"
+const connectUsage = "usage: gam connect [--daemon] [--local-only | --server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--disable-browser | --browser-executable PATH] [--browser-origin ORIGIN] [--allow-host-desktop]"

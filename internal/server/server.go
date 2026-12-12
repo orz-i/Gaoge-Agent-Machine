@@ -51,6 +51,7 @@ type Config struct {
 	WSLCOptions       machine.WSLCOptions
 	AllowedImages     []string
 	AllowBridge       bool
+	AllowHostDesktop  bool
 	BrowserExecutable string
 	BrowserOrigins    []string
 	ConnectStatus     func() v1.ConnectStatus // Optional connect runtime snapshot; must support concurrent calls.
@@ -64,6 +65,7 @@ type Server struct {
 	containerRuntime  string
 	images            map[string]bool
 	allowBridge       bool
+	allowHostDesktop  bool
 	maxUploadBytes    int64
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -77,6 +79,7 @@ type Server struct {
 	browserExecutable string
 	browserOrigins    map[string]bool
 	newBrowser        func(context.Context, string) (browserController, error)
+	newHostDesktop    func(context.Context, machine.HostDesktopOptions) (desktopController, error)
 	connectStatus     func() v1.ConnectStatus
 }
 
@@ -88,6 +91,10 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
 	s.maxUploadBytes = cfg.MaxUploadBytes
 	s.connectStatus = cfg.ConnectStatus
+	s.allowHostDesktop = cfg.AllowHostDesktop
+	s.newHostDesktop = func(ctx context.Context, opts machine.HostDesktopOptions) (desktopController, error) {
+		return machine.StartHostDesktop(ctx, opts)
+	}
 	if s.maxUploadBytes == 0 {
 		s.maxUploadBytes = machine.MaxUploadBytes
 	}
@@ -281,6 +288,10 @@ func fail(w http.ResponseWriter, status int, code string, err error, receipt *ma
 }
 
 func respondError(w http.ResponseWriter, err error, receipt *machine.OperationReceipt) {
+	if status, code := desktopError(err); code != "" {
+		fail(w, status, code, err, nil)
+		return
+	}
 	switch {
 	case errors.Is(err, errNotFound), errors.Is(err, machine.ErrUnmanagedResource), errors.Is(err, os.ErrNotExist), errdefs.IsNotFound(err):
 		fail(w, 404, "not_found", errNotFound, nil)
@@ -380,7 +391,8 @@ func (s *Server) localInfo() v1.Machine {
 	return v1.Machine{
 		ID: "local", Backend: "local", Workspace: "local", State: i.State,
 		Terminal: true, Browser: s.browserExecutable != "",
-		OS: runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: DefaultShellForBackend("local"),
+		Desktop: s.allowHostDesktop && machine.HostDesktopAvailable(),
+		OS:      runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: DefaultShellForBackend("local"),
 	}
 }
 
