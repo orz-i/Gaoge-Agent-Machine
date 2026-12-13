@@ -41,24 +41,29 @@ type HostDesktop struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	driver   hostDesktopDriver
+	a11y     hostDesktopAccessibilityDriver
 	gate     chan struct{}
 	shutdown sync.Once
 	done     chan struct{}
 	closeErr error
 	workers  sync.WaitGroup
 
-	ownerMu           sync.RWMutex
-	owner             string
-	controlEpoch      uint64
-	observationNeeded bool
-	activeCancel      context.CancelFunc
-	agentActive       bool
-	lastAgentActionAt time.Time
-	displayRevision   uint64
-	state             v1.DesktopSnapshot
-	maxWidth          int
-	maxHeight         int
-	actionID          atomic.Uint64
+	ownerMu            sync.RWMutex
+	owner              string
+	controlEpoch       uint64
+	observationNeeded  bool
+	activeCancel       context.CancelFunc
+	agentActive        bool
+	lastAgentActionAt  time.Time
+	displayRevision    uint64
+	elements           map[string]DesktopResolvedElement
+	elementsEpoch      uint64
+	elementsRevision   uint64
+	elementsGeneration uint64
+	state              v1.DesktopSnapshot
+	maxWidth           int
+	maxHeight          int
+	actionID           atomic.Uint64
 
 	captureMu                          sync.Mutex
 	eventMu                            sync.Mutex
@@ -97,6 +102,9 @@ func newHostDesktop(ctx context.Context, opts HostDesktopOptions, driver hostDes
 	w, h := hostImageBounds(opts.Width, opts.Height)
 	d := &HostDesktop{ctx: lifetime, cancel: cancel, driver: driver, gate: make(chan struct{}, 1), done: make(chan struct{}), owner: "agent", controlEpoch: 1, maxWidth: w, maxHeight: h, castWake: make(chan struct{}, 1)}
 	d.state = v1.DesktopSnapshot{DisplayID: display.ID, Displays: displays, Windows: []v1.DesktopWindow{}}
+	d.a11y = desktopAccessibility(driver)
+	info := d.a11y.info()
+	d.state.Accessibility = &info
 	d.state.ActiveWindow, d.state.Windows = active, windows
 	d.state.Width, d.state.Height = hostFrameSize(display.Width, display.Height, w, h)
 	d.gate <- struct{}{}
@@ -142,6 +150,7 @@ func (d *HostDesktop) SetControlOwner(owner string) error {
 		return nil
 	}
 	d.owner, d.controlEpoch, d.observationNeeded = owner, d.controlEpoch+1, true
+	d.invalidateDesktopElements()
 	if d.activeCancel != nil {
 		d.activeCancel()
 	}
@@ -164,6 +173,10 @@ func (d *HostDesktop) stateLocked() v1.DesktopSnapshot {
 	state.ControlOwner, state.ControlEpoch, state.ObservationNeeded = d.owner, d.controlEpoch, d.observationNeeded
 	state.Displays = append([]v1.DesktopDisplay{}, state.Displays...)
 	state.Windows = append([]v1.DesktopWindow{}, state.Windows...)
+	if state.Accessibility != nil {
+		info := *state.Accessibility
+		state.Accessibility = &info
+	}
 	if state.ActiveWindow != nil {
 		active := *state.ActiveWindow
 		state.ActiveWindow = &active
@@ -183,7 +196,7 @@ func (d *HostDesktop) Close() error {
 		<-d.gate
 		d.workers.Wait()
 		d.captureMu.Lock()
-		d.closeErr = errors.Join(d.ReleaseTrackedInputs(), d.driver.close())
+		d.closeErr = errors.Join(d.ReleaseTrackedInputs(), d.a11y.close(), d.driver.close())
 		d.captureMu.Unlock()
 		close(d.done)
 	})

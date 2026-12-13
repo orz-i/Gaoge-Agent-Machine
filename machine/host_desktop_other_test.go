@@ -15,4 +15,11 @@ func TestHostDesktopUnsupportedPlatform(t *testing.T) {
 	if _, err := StartHostDesktop(context.Background(), HostDesktopOptions{}); !errors.Is(err, ErrHostDesktopUnsupported) {
 		t.Fatalf("unsupported host: %v", err)
 	}
+	driver := newHostDesktopAccessibilityDriver()
+	if driver.info().Supported {
+		t.Fatal("accessibility reported supported outside implemented platforms")
+	}
+	if err := driver.close(); err != nil {
+		t.Fatal(err)
+	}
 }

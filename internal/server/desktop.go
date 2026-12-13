@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 
@@ -44,6 +46,10 @@ type desktopActionExecutor interface {
 
 type desktopSnapshotter interface {
 	Snapshot(context.Context) (v1.DesktopSnapshot, error)
+}
+
+type desktopQuerySnapshotter interface {
+	SnapshotWithQuery(context.Context, machine.DesktopElementQuery) (v1.DesktopSnapshot, error)
 }
 
 type desktopManualInput interface {
@@ -156,18 +162,71 @@ func (s *Server) withDesktop(w http.ResponseWriter, r *http.Request, action func
 }
 
 func (s *Server) desktopSnapshot(w http.ResponseWriter, r *http.Request) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
+		return
+	}
+	query, err := parseDesktopElementQuery(values)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
+		return
+	}
 	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		reader, ok := c.desktop.(desktopSnapshotter)
-		if !ok {
-			return errDisabled
-		}
-		state, err := reader.Snapshot(ctx)
+		state, err := queryDesktopSnapshot(ctx, c.desktop, query)
 		if err != nil {
 			return err
 		}
 		jsonResponse(w, http.StatusOK, state)
 		return nil
 	})
+}
+
+func queryDesktopSnapshot(ctx context.Context, desktop desktopController, query machine.DesktopElementQuery) (v1.DesktopSnapshot, error) {
+	if reader, ok := desktop.(desktopQuerySnapshotter); ok {
+		return reader.SnapshotWithQuery(ctx, query)
+	}
+	if query.WantsElements() {
+		return v1.DesktopSnapshot{}, machine.ErrDesktopAccessibilityUnavailable
+	}
+	if reader, ok := desktop.(desktopSnapshotter); ok {
+		return reader.Snapshot(ctx)
+	}
+	return v1.DesktopSnapshot{}, errDisabled
+}
+
+func parseDesktopElementQuery(values url.Values) (machine.DesktopElementQuery, error) {
+	q := machine.DesktopElementQuery{WindowID: values.Get("windowId"), WindowTitle: values.Get("windowTitle"), Role: values.Get("role"), Name: values.Get("name"), AutomationID: values.Get("automationId")}
+	for _, key := range []string{"windowId", "windowTitle", "role", "name", "automationId"} {
+		if len(values[key]) > 1 {
+			return q, fmt.Errorf("%s must occur once", key)
+		}
+	}
+	if entries, exists := values["includeTree"]; exists {
+		if len(entries) != 1 {
+			return q, errors.New("includeTree must occur once")
+		}
+		switch entries[0] {
+		case "true", "1":
+			q.IncludeTree = true
+		case "false", "0":
+		default:
+			return q, errors.New("includeTree must be true, 1, false or 0")
+		}
+	}
+	for key, target := range map[string]*int{"maxDepth": &q.MaxDepth, "maxElements": &q.MaxElements} {
+		if entries, exists := values[key]; exists {
+			if len(entries) != 1 {
+				return q, fmt.Errorf("%s must occur once", key)
+			}
+			number, err := strconv.Atoi(entries[0])
+			if err != nil {
+				return q, fmt.Errorf("invalid %s: %w", key, err)
+			}
+			*target = number
+		}
+	}
+	return q, q.Validate()
 }
 
 func setDesktopScreenshotHeaders(w http.ResponseWriter, width, height int, id string) {
@@ -178,6 +237,14 @@ func setDesktopScreenshotHeaders(w http.ResponseWriter, width, height int, id st
 
 func desktopError(err error) (int, string) {
 	switch {
+	case errors.Is(err, machine.ErrDesktopElementNotFound):
+		return http.StatusNotFound, "element_not_found"
+	case errors.Is(err, machine.ErrDesktopElementStale):
+		return http.StatusConflict, "element_stale"
+	case errors.Is(err, machine.ErrDesktopActionUnsupported):
+		return http.StatusConflict, "action_unsupported"
+	case errors.Is(err, machine.ErrDesktopAccessibilityUnavailable):
+		return http.StatusNotImplemented, "accessibility_unavailable"
 	case errors.Is(err, machine.ErrDesktopLocked):
 		return http.StatusConflict, "desktop_locked"
 	case errors.Is(err, machine.ErrDesktopInputBlocked):

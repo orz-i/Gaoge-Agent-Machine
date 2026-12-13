@@ -28,6 +28,7 @@ func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string
 	w, h := d.desktopCaptureBounds()
 	d.state.Width, d.state.Height = hostFrameSize(display.Width, display.Height, w, h)
 	d.displayRevision++
+	d.invalidateDesktopElements()
 	d.observationNeeded = true
 	d.castMu.Lock()
 	d.castLast = nil
@@ -55,23 +56,60 @@ func (d *HostDesktop) observationContext(ctx context.Context) error {
 }
 
 func (d *HostDesktop) Snapshot(ctx context.Context) (v1.DesktopSnapshot, error) {
+	return d.SnapshotWithQuery(ctx, DesktopElementQuery{})
+}
+
+func (d *HostDesktop) SnapshotWithQuery(ctx context.Context, query DesktopElementQuery) (v1.DesktopSnapshot, error) {
+	if err := query.Validate(); err != nil {
+		return v1.DesktopSnapshot{}, err
+	}
 	if err := d.observationContext(ctx); err != nil {
 		return v1.DesktopSnapshot{}, err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(d.ctx, cancel)
+	defer func() { stop(); cancel() }()
 	before, revision := d.desktopObservationFence()
 	active, windows, err := d.driver.windows(before.Displays)
 	if err != nil {
 		d.setDesktopLocked(errors.Is(err, ErrDesktopLocked))
 		return v1.DesktopSnapshot{}, err
 	}
+	var elements DesktopAccessibilityResult
+	if query.WantsElements() {
+		display, findErr := findHostDisplay(before.Displays, before.DisplayID)
+		if findErr != nil {
+			return v1.DesktopSnapshot{}, findErr
+		}
+		elements, err = d.a11y.queryElements(ctx, query.withDefaults(), active, windows, display, before.Width, before.Height)
+		if err != nil {
+			if errors.Is(err, ErrDesktopLocked) {
+				d.setDesktopLocked(true)
+			}
+			return v1.DesktopSnapshot{}, err
+		}
+	}
 	if err := d.observationContext(ctx); err != nil {
 		return v1.DesktopSnapshot{}, err
 	}
 	d.ownerMu.Lock()
+	if query.WantsElements() && (before.ControlEpoch != d.controlEpoch || revision != d.displayRevision) {
+		d.ownerMu.Unlock()
+		return v1.DesktopSnapshot{}, ErrDesktopElementStale
+	}
+	var snapshotElements []v1.DesktopUIElement
+	if query.WantsElements() {
+		snapshotElements = d.storeDesktopElements(elements)
+	}
 	d.state.ActiveWindow, d.state.Windows, d.state.DesktopLocked = active, windows, false
 	d.acknowledgeDesktopObservation(before, revision)
 	d.state.ObservationID = fmt.Sprintf("desktop-observation-%d", d.actionID.Add(1))
 	result := d.stateLocked()
+	if query.WantsElements() {
+		result.Elements = snapshotElements
+		result.ElementsWindowID = elements.WindowID
+		result.ElementsTruncated = elements.Truncated
+	}
 	d.ownerMu.Unlock()
 	d.notifyDesktopState()
 	return result, nil
@@ -149,6 +187,7 @@ func (d *HostDesktop) setDesktopLocked(locked bool) {
 	if changed {
 		d.observationNeeded = true
 		d.displayRevision++
+		d.invalidateDesktopElements()
 		if d.activeCancel != nil {
 			d.activeCancel()
 		}

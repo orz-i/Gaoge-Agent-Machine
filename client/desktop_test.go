@@ -68,3 +68,26 @@ func TestDesktopSDKWireContracts(t *testing.T) {
 		})
 	}
 }
+
+func TestDesktopSnapshotQueryWireContract(t *testing.T) {
+	for _, query := range []DesktopSnapshotQuery{{}, {IncludeTree: true, WindowID: "opaque:window", WindowTitle: "Window & 中文", Role: "button", Name: "Open 中文", AutomationID: "open/id", MaxDepth: 12, MaxElements: 300}} {
+		c := &Client{base: "http://127.0.0.1", http: &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method != "GET" || req.URL.Path != "/v1/machines/local/desktops/session/snapshot" {
+				t.Fatalf("request %s %s", req.Method, req.URL)
+			}
+			q := req.URL.Query()
+			if query.IncludeTree {
+				if q.Get("includeTree") != "true" || q.Get("windowId") != query.WindowID || q.Get("windowTitle") != query.WindowTitle || q.Get("role") != query.Role || q.Get("name") != query.Name || q.Get("automationId") != query.AutomationID || q.Get("maxDepth") != "12" || q.Get("maxElements") != "300" {
+					t.Fatalf("query %v", q)
+				}
+			} else if req.URL.RawQuery != "" {
+				t.Fatalf("empty query changed existing snapshot URL: %s", req.URL)
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"accessibility":{"supported":true,"engine":"uia","backgroundDispatch":true},"elements":[{"ref":"e1","role":"button","enabled":true,"depth":1,"bounds":{"x":10,"y":20,"width":30,"height":40}}],"elementsWindowId":"opaque:window"}`))}, nil
+		})}}
+		snapshot, err := c.DesktopSnapshotWithQuery(context.Background(), "local", "session", query)
+		if err != nil || snapshot.Accessibility == nil || snapshot.Accessibility.Engine != "uia" || len(snapshot.Elements) != 1 || snapshot.Elements[0].Role != "button" {
+			t.Fatalf("snapshot %+v error %v", snapshot, err)
+		}
+	}
+}

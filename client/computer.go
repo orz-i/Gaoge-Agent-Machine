@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/url"
+	"strconv"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
@@ -94,6 +95,37 @@ func (c *Client) ListDesktops(ctx context.Context, mid string) ([]v1.DesktopSess
 func (c *Client) DesktopSnapshot(ctx context.Context, mid, id string) (v1.DesktopSnapshot, error) {
 	var result v1.DesktopSnapshot
 	err := c.json(ctx, "GET", desktopPath(mid, id)+"/snapshot", nil, &result)
+	return result, err
+}
+
+type DesktopSnapshotQuery struct {
+	IncludeTree                                     bool
+	WindowID, WindowTitle, Role, Name, AutomationID string
+	MaxDepth, MaxElements                           int
+}
+
+func (c *Client) DesktopSnapshotWithQuery(ctx context.Context, mid, id string, query DesktopSnapshotQuery) (v1.DesktopSnapshot, error) {
+	values := url.Values{}
+	if query.IncludeTree {
+		values.Set("includeTree", "true")
+	}
+	for key, value := range map[string]string{"windowId": query.WindowID, "windowTitle": query.WindowTitle, "role": query.Role, "name": query.Name, "automationId": query.AutomationID} {
+		if value != "" {
+			values.Set(key, value)
+		}
+	}
+	if query.MaxDepth != 0 {
+		values.Set("maxDepth", strconv.Itoa(query.MaxDepth))
+	}
+	if query.MaxElements != 0 {
+		values.Set("maxElements", strconv.Itoa(query.MaxElements))
+	}
+	path := desktopPath(mid, id) + "/snapshot"
+	if len(values) != 0 {
+		path += "?" + values.Encode()
+	}
+	var result v1.DesktopSnapshot
+	err := c.json(ctx, "GET", path, nil, &result)
 	return result, err
 }
 

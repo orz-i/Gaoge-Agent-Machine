@@ -153,6 +153,8 @@ type DesktopSession struct {
 type DesktopAction struct {
 	ControlToken string   `json:"control_token,omitempty"`
 	Kind         string   `json:"kind"`
+	Ref          string   `json:"ref,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
 	X            int      `json:"x,omitempty"`
 	Y            int      `json:"y,omitempty"`
 	Text         string   `json:"text,omitempty"`
@@ -190,6 +192,38 @@ type DesktopRect struct {
 	Height int `json:"height"`
 }
 
+// DesktopAccessibilityInfo describes the platform's semantic desktop support.
+type DesktopAccessibilityInfo struct {
+	Supported          bool   `json:"supported"`
+	Engine             string `json:"engine,omitempty"`
+	BackgroundDispatch bool   `json:"backgroundDispatch,omitempty"`
+}
+
+// DesktopUIElement uses normalized roles and actions across accessibility engines.
+// Bounds are screen coordinates; FrameBounds are captured-frame coordinates.
+type DesktopUIElement struct {
+	Ref          string       `json:"ref"`
+	ParentRef    string       `json:"parentRef,omitempty"`
+	WindowID     string       `json:"windowId,omitempty"`
+	Role         string       `json:"role"`
+	PlatformRole string       `json:"platformRole,omitempty"`
+	Name         string       `json:"name,omitempty"`
+	AutomationID string       `json:"automationId,omitempty"`
+	Value        string       `json:"value,omitempty"`
+	Enabled      bool         `json:"enabled"`
+	Focused      bool         `json:"focused,omitempty"`
+	Selected     bool         `json:"selected,omitempty"`
+	Checked      string       `json:"checked,omitempty"`
+	Expanded     *bool        `json:"expanded,omitempty"`
+	Offscreen    bool         `json:"offscreen,omitempty"`
+	ReadOnly     bool         `json:"readOnly,omitempty"`
+	Password     bool         `json:"password,omitempty"`
+	Actions      []string     `json:"actions,omitempty"`
+	Bounds       DesktopRect  `json:"bounds"`
+	FrameBounds  *DesktopRect `json:"frameBounds,omitempty"`
+	Depth        int          `json:"depth"`
+}
+
 type DesktopWindow struct {
 	ID          string      `json:"id"`
 	Title       string      `json:"title"`
@@ -212,21 +246,26 @@ type DesktopControlResult struct {
 }
 
 type DesktopSnapshot struct {
-	ObservationID     string           `json:"observationId"`
-	ControlOwner      string           `json:"controlOwner"`
-	ControlEpoch      uint64           `json:"controlEpoch"`
-	ObservationNeeded bool             `json:"observationNeeded"`
-	DisplayID         string           `json:"displayId"`
-	Displays          []DesktopDisplay `json:"displays"`
-	Width             int              `json:"width"`
-	Height            int              `json:"height"`
-	DesktopLocked     bool             `json:"desktopLocked,omitempty"`
-	ActiveWindow      *DesktopWindow   `json:"activeWindow,omitempty"`
-	Windows           []DesktopWindow  `json:"windows"`
+	ObservationID     string                    `json:"observationId"`
+	ControlOwner      string                    `json:"controlOwner"`
+	ControlEpoch      uint64                    `json:"controlEpoch"`
+	ObservationNeeded bool                      `json:"observationNeeded"`
+	DisplayID         string                    `json:"displayId"`
+	Displays          []DesktopDisplay          `json:"displays"`
+	Width             int                       `json:"width"`
+	Height            int                       `json:"height"`
+	DesktopLocked     bool                      `json:"desktopLocked,omitempty"`
+	ActiveWindow      *DesktopWindow            `json:"activeWindow,omitempty"`
+	Windows           []DesktopWindow           `json:"windows"`
+	Accessibility     *DesktopAccessibilityInfo `json:"accessibility,omitempty"`
+	Elements          []DesktopUIElement        `json:"elements,omitempty"`
+	ElementsWindowID  string                    `json:"elementsWindowId,omitempty"`
+	ElementsTruncated bool                      `json:"elementsTruncated,omitempty"`
 }
 
 type DesktopActionResult struct {
 	OK                bool   `json:"ok"`
+	Method            string `json:"method,omitempty"`
 	ControlOwner      string `json:"controlOwner"`
 	ControlEpoch      uint64 `json:"controlEpoch"`
 	ObservationNeeded bool   `json:"observationNeeded"`

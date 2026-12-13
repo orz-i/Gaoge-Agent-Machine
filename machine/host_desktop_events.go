@@ -205,6 +205,7 @@ func (d *HostDesktop) updateDesktopFrameSize(width, height int) {
 	}
 	d.state.Width, d.state.Height = width, height
 	d.displayRevision++
+	d.invalidateDesktopElements()
 	d.observationNeeded = true
 	if d.activeCancel != nil {
 		d.activeCancel()

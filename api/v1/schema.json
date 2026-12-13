@@ -454,7 +454,9 @@
       "required": ["kind"],
       "properties": {
         "control_token": { "type": "string" },
-        "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "press", "hotkey", "focus_window", "select_display", "wait"] },
+        "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "press", "hotkey", "focus_window", "select_display", "wait", "invoke", "set_value", "toggle", "select", "expand", "collapse", "focus"] },
+        "ref": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "mode": { "type": "string", "enum": ["", "auto", "accessibility", "background", "input"] },
         "x": { "type": "integer" },
         "y": { "type": "integer" },
         "text": { "type": "string" },
@@ -483,6 +485,25 @@
         "active": { "type": "boolean" }, "minimized": { "type": "boolean" }, "elevated": { "type": "boolean" }, "bounds": { "$ref": "#/$defs/DesktopRect" }
       }
     },
+    "DesktopAccessibilityInfo": {
+      "type": "object", "additionalProperties": false, "required": ["supported"],
+      "properties": {
+        "supported": { "type": "boolean" }, "engine": { "type": "string", "enum": ["", "uia", "ax", "atspi"] }, "backgroundDispatch": { "type": "boolean" }
+      }
+    },
+    "DesktopUIElement": {
+      "type": "object", "additionalProperties": false, "required": ["ref", "role", "enabled", "bounds", "depth"],
+      "properties": {
+        "ref": { "type": "string" }, "parentRef": { "type": "string" }, "windowId": { "type": "string" },
+        "role": { "type": "string" }, "platformRole": { "type": "string" }, "name": { "type": "string", "maxLength": 200 },
+        "automationId": { "type": "string", "maxLength": 128 }, "value": { "type": "string", "maxLength": 200 },
+        "enabled": { "type": "boolean" }, "focused": { "type": "boolean" }, "selected": { "type": "boolean" },
+        "checked": { "type": "string", "enum": ["on", "off", "mixed"] }, "expanded": { "type": "boolean" },
+        "offscreen": { "type": "boolean" }, "readOnly": { "type": "boolean" }, "password": { "type": "boolean" },
+        "actions": { "type": "array", "items": { "type": "string" } },
+        "bounds": { "$ref": "#/$defs/DesktopRect" }, "frameBounds": { "$ref": "#/$defs/DesktopRect" }, "depth": { "type": "integer" }
+      }
+    },
     "DesktopControlResult": {
       "type": "object", "additionalProperties": false, "required": ["id", "controlOwner", "controlEpoch", "observationNeeded"],
       "properties": {
@@ -496,13 +517,15 @@
         "observationId": { "type": "string" }, "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
         "displayId": { "type": "string" }, "displays": { "type": "array", "items": { "$ref": "#/$defs/DesktopDisplay" } },
         "width": { "type": "integer" }, "height": { "type": "integer" }, "desktopLocked": { "type": "boolean" },
-        "activeWindow": { "$ref": "#/$defs/DesktopWindow" }, "windows": { "type": "array", "items": { "$ref": "#/$defs/DesktopWindow" } }
+        "activeWindow": { "$ref": "#/$defs/DesktopWindow" }, "windows": { "type": "array", "items": { "$ref": "#/$defs/DesktopWindow" } },
+        "accessibility": { "$ref": "#/$defs/DesktopAccessibilityInfo" }, "elements": { "type": "array", "items": { "$ref": "#/$defs/DesktopUIElement" } },
+        "elementsWindowId": { "type": "string" }, "elementsTruncated": { "type": "boolean" }
       }
     },
     "DesktopActionResult": {
       "type": "object", "additionalProperties": false, "required": ["ok", "controlOwner", "controlEpoch", "observationNeeded", "displayId", "width", "height"],
       "properties": {
-        "ok": { "type": "boolean" }, "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
+        "ok": { "type": "boolean" }, "method": { "type": "string", "enum": ["accessibility", "background", "input", "window", "session"] }, "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
         "displayId": { "type": "string" }, "activeWindow": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "desktopLocked": { "type": "boolean" }
       }
     },

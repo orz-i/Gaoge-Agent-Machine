@@ -75,6 +75,13 @@ type hostWindowsDriver struct {
 	injectedPos  hostWinPoint
 	injectedTick uint32
 	hotkeyStop   func() error
+	a11yOnce     sync.Once
+	a11y         hostDesktopAccessibilityDriver
+}
+
+func (w *hostWindowsDriver) accessibility() hostDesktopAccessibilityDriver {
+	w.a11yOnce.Do(func() { w.a11y = newHostDesktopAccessibilityDriver() })
+	return w.a11y
 }
 
 func StartHostDesktop(ctx context.Context, opts HostDesktopOptions) (*HostDesktop, error) {

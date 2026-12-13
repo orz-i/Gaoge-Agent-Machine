@@ -137,6 +137,8 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.DesktopControl{},
 		v1.DesktopSession{},
 		v1.DesktopAction{},
+		v1.DesktopAccessibilityInfo{},
+		v1.DesktopUIElement{},
 		v1.DesktopDisplay{},
 		v1.DesktopRect{},
 		v1.DesktopWindow{},
@@ -406,6 +408,10 @@ func TestHostDesktopSchemaContracts(t *testing.T) {
 		{"DesktopAction", `{"kind":"hotkey","keys":["Ctrl","C"]}`, true},
 		{"DesktopAction", `{"kind":"select_display","displayId":"display-2"}`, true},
 		{"DesktopAction", `{"kind":"click","control_token":"legacy"}`, true},
+		{"DesktopAction", `{"kind":"invoke","ref":"e1","mode":"accessibility"}`, true},
+		{"DesktopAction", `{"kind":"set_value","ref":"e2","text":"Hello 中文","mode":"background"}`, true},
+		{"DesktopAction", `{"kind":"toggle","ref":"e3","mode":"auto"}`, true},
+		{"DesktopAction", `{"kind":"click","mode":"unknown"}`, false},
 		{"DesktopAction", `{"kind":"unknown"}`, false},
 	} {
 		var body any
@@ -421,8 +427,10 @@ func TestHostDesktopSchemaContracts(t *testing.T) {
 		v1.DesktopDisplay{ID: "display-2", Name: "DISPLAY2", X: -2560, Width: 2560, Height: 1440},
 		v1.DesktopRect{Width: 640, Height: 480},
 		v1.DesktopWindow{ID: "0x123", Title: "Fixture", Bounds: v1.DesktopRect{}},
+		v1.DesktopAccessibilityInfo{Supported: true, Engine: "atspi", BackgroundDispatch: true},
+		v1.DesktopUIElement{Ref: "e1", Role: "button", Enabled: true, Actions: []string{"invoke", "focus"}, Bounds: v1.DesktopRect{Width: 80, Height: 30}},
 		v1.DesktopSnapshot{ObservationID: "observation-1", ControlOwner: "agent", ControlEpoch: 1, Displays: []v1.DesktopDisplay{}, Windows: []v1.DesktopWindow{}},
-		v1.DesktopActionResult{OK: true, ControlOwner: "agent", ControlEpoch: 1},
+		v1.DesktopActionResult{OK: true, Method: "accessibility", ControlOwner: "agent", ControlEpoch: 1},
 		v1.DesktopControlResult{ID: "session", ControlOwner: "manual", ControlEpoch: 2, ObservationNeeded: true},
 		v1.DesktopGesture{ActionID: "action-1", Kind: "type", Label: "type", Phase: "completed", Timestamp: "2026-12-13T12:00:00Z"},
 	} {
