@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -551,9 +552,30 @@ func (s *Server) browserScreenshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
+		return
+	}
+	opts, err := parseDesktopScreenshotOptions(values)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
+		return
+	}
 	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
+		if host, ok := c.desktop.(desktopOptionsScreenshotter); ok {
+			result, err := host.ScreenshotWithOptions(ctx, opts)
+			if err != nil {
+				return err
+			}
+			setDesktopScreenshotResultHeaders(w, result)
+			return sendScreenshot(w, result.PNG)
+		}
+		if opts.MaxWidth != 0 || opts.MaxHeight != 0 || opts.Region != nil {
+			return errDisabled
+		}
 		if host, ok := c.desktop.(desktopDisplayScreenshotter); ok {
-			data, width, height, id, err := host.ScreenshotDisplay(ctx, r.URL.Query().Get("displayId"))
+			data, width, height, id, err := host.ScreenshotDisplay(ctx, opts.DisplayID)
 			if err != nil {
 				return err
 			}
@@ -626,7 +648,10 @@ func (s *Server) desktopAction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch req.Kind {
 		case "click":
-			err = c.desktop.Click(ctx, req.X, req.Y)
+			if math.IsNaN(req.X) || math.IsInf(req.X, 0) || math.IsNaN(req.Y) || math.IsInf(req.Y, 0) {
+				return errors.New("desktop click coordinates must be finite")
+			}
+			err = c.desktop.Click(ctx, int(math.Round(req.X)), int(math.Round(req.Y)))
 		case "type":
 			err = c.desktop.Type(ctx, req.Text)
 		case "key":

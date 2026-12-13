@@ -69,9 +69,37 @@ func (d *HostDesktop) StartScreencast(ctx context.Context, quality, maxWidth, ma
 	return d.StartDisplayScreencast(ctx, quality, maxWidth, maxHeight, func(data []byte, width, height int, _ string) error { return onFrame(data, width, height) })
 }
 
+// DesktopScreencastControl dynamically updates an active viewer's stream bounds
+// without affecting AI observation state or UIA element references.
+type DesktopScreencastControl struct {
+	update func(quality, maxWidth, maxHeight int)
+}
+
+func NewDesktopScreencastControl(update func(quality, maxWidth, maxHeight int)) *DesktopScreencastControl {
+	return &DesktopScreencastControl{update: update}
+}
+
+func (c *DesktopScreencastControl) SetViewport(quality, maxWidth, maxHeight int) {
+	if c != nil && c.update != nil {
+		c.update(quality, maxWidth, maxHeight)
+	}
+}
+
 // StartDisplayScreencast preserves the captured monitor identity across a
 // concurrent display switch, including buffered frames and slow viewers.
 func (d *HostDesktop) StartDisplayScreencast(ctx context.Context, quality, maxWidth, maxHeight int, onFrame func([]byte, int, int, string) error) error {
+	return d.StartDisplayScreencastWithControl(ctx, quality, maxWidth, maxHeight, nil, onFrame)
+}
+
+// StartDisplayScreencastWithControl registers a per-viewer viewport preference
+// and invokes onControl once the viewer is attached so callers can negotiate
+// stream resolution dynamically while connected.
+func (d *HostDesktop) StartDisplayScreencastWithControl(
+	ctx context.Context,
+	quality, maxWidth, maxHeight int,
+	onControl func(*DesktopScreencastControl),
+	onFrame func([]byte, int, int, string) error,
+) error {
 	if onFrame == nil {
 		return errors.New("desktop screencast callback is required")
 	}
@@ -79,36 +107,90 @@ func (d *HostDesktop) StartDisplayScreencast(ctx context.Context, quality, maxWi
 		return err
 	}
 	frames := make(chan hostDesktopFrame, 1)
+	pref := normalizeDesktopViewerPref(quality, maxWidth, maxHeight)
 	d.castMu.Lock()
 	if d.viewers == nil {
-		d.viewers = make(map[chan hostDesktopFrame]struct{})
+		d.viewers = make(map[chan hostDesktopFrame]*hostDesktopViewerPref)
 	}
-	if len(d.viewers) == 0 {
-		d.configureDesktopCast(quality, maxWidth, maxHeight)
-	}
-	d.viewers[frames] = struct{}{}
+	d.viewers[frames] = &pref
+	d.recomputeDesktopCastLocked()
 	if d.castLast != nil {
 		offerBrowserValue(frames, *d.castLast)
 	}
 	d.castMu.Unlock()
 	offerBrowserValue(d.castWake, struct{}{})
-	defer func() { d.castMu.Lock(); delete(d.viewers, frames); d.castMu.Unlock() }()
+	defer func() {
+		d.castMu.Lock()
+		delete(d.viewers, frames)
+		changed := d.recomputeDesktopCastLocked()
+		d.castMu.Unlock()
+		if changed {
+			offerBrowserValue(d.castWake, struct{}{})
+		}
+	}()
+	if onControl != nil {
+		onControl(&DesktopScreencastControl{update: func(q, w, h int) {
+			d.updateDesktopViewerPref(frames, q, w, h)
+		}})
+	}
 	return d.consumeDesktopFrames(ctx, frames, onFrame)
 }
 
-func (d *HostDesktop) configureDesktopCast(quality, width, height int) {
+func normalizeDesktopViewerPref(quality, width, height int) hostDesktopViewerPref {
 	if quality == 0 {
 		quality = 60
 	}
-	quality = clampHostInt(quality, 40, 85)
 	width, height = hostImageBounds(width, height)
-	width, height = min(width, d.maxWidth), min(height, d.maxHeight)
-	if d.castQuality == quality && d.castWidth == width && d.castHeight == height {
+	return hostDesktopViewerPref{
+		quality: clampHostInt(quality, 40, 85),
+		width:   clampHostInt(width, 320, 2560),
+		height:  clampHostInt(height, 240, 1440),
+	}
+}
+
+func (d *HostDesktop) updateDesktopViewerPref(frames chan hostDesktopFrame, quality, width, height int) {
+	d.castMu.Lock()
+	pref, ok := d.viewers[frames]
+	if !ok {
+		d.castMu.Unlock()
 		return
+	}
+	if quality != 0 {
+		pref.quality = clampHostInt(quality, 40, 85)
+	}
+	if width != 0 {
+		pref.width = clampHostInt(width, 320, 2560)
+	}
+	if height != 0 {
+		pref.height = clampHostInt(height, 240, 1440)
+	}
+	changed := d.recomputeDesktopCastLocked()
+	d.castMu.Unlock()
+	if changed {
+		offerBrowserValue(d.castWake, struct{}{})
+	}
+}
+
+func (d *HostDesktop) recomputeDesktopCastLocked() bool {
+	if len(d.viewers) == 0 {
+		return false
+	}
+	var quality, width, height int
+	for _, pref := range d.viewers {
+		quality = max(quality, pref.quality)
+		width = max(width, pref.width)
+		height = max(height, pref.height)
+	}
+	quality = clampHostInt(quality, 40, 85)
+	width = clampHostInt(width, 320, 2560)
+	height = clampHostInt(height, 240, 1440)
+	if d.castQuality == quality && d.castWidth == width && d.castHeight == height {
+		return false
 	}
 	d.castQuality, d.castWidth, d.castHeight = quality, width, height
 	d.castRevision++
 	d.castLast = nil
+	return true
 }
 
 func (d *HostDesktop) consumeDesktopFrames(ctx context.Context, frames <-chan hostDesktopFrame, onFrame func([]byte, int, int, string) error) error {
@@ -142,6 +224,7 @@ func (d *HostDesktop) captureLoop() {
 		case <-ticker.C:
 		case <-d.castWake:
 		case <-metadata.C:
+			d.refreshDesktopTopology()
 			d.refreshDesktopWindows()
 		}
 		d.castMu.Lock()
@@ -191,7 +274,6 @@ func (d *HostDesktop) captureDesktopFrame(previous *hostDesktopFrame) *hostDeskt
 	if d.castRevision != revision {
 		return nil
 	}
-	d.updateDesktopFrameSize(frame.width, frame.height)
 	d.castLast = &frame
 	for viewer := range d.viewers {
 		offerBrowserValue(viewer, frame)

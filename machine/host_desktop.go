@@ -35,6 +35,16 @@ type hostDesktopDriver interface {
 	close() error
 }
 
+type hostDesktopRegionCapturer interface {
+	captureRegion(v1.DesktopDisplay, *v1.DesktopRect, int, int, string, int, *uint64) (hostDesktopFrame, error)
+}
+
+type hostDesktopViewerPref struct {
+	quality int
+	width   int
+	height  int
+}
+
 // HostDesktop owns input state, never the user's applications or display mode.
 // Capture has its own lock and never consumes the action gate.
 type HostDesktop struct {
@@ -69,7 +79,7 @@ type HostDesktop struct {
 	eventMu                            sync.Mutex
 	events                             map[*hostDesktopSubscription]struct{}
 	castMu                             sync.Mutex
-	viewers                            map[chan hostDesktopFrame]struct{}
+	viewers                            map[chan hostDesktopFrame]*hostDesktopViewerPref
 	castLast                           *hostDesktopFrame
 	castWake                           chan struct{}
 	castQuality, castWidth, castHeight int

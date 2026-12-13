@@ -155,12 +155,13 @@ type DesktopAction struct {
 	Kind         string   `json:"kind"`
 	Ref          string   `json:"ref,omitempty"`
 	Mode         string   `json:"mode,omitempty"`
-	X            int      `json:"x,omitempty"`
-	Y            int      `json:"y,omitempty"`
+	CoordSpace   string   `json:"coordSpace,omitempty"`
+	X            float64  `json:"x,omitempty"`
+	Y            float64  `json:"y,omitempty"`
 	Text         string   `json:"text,omitempty"`
 	Key          string   `json:"key,omitempty"`
-	EndX         int      `json:"endX,omitempty"`
-	EndY         int      `json:"endY,omitempty"`
+	EndX         float64  `json:"endX,omitempty"`
+	EndY         float64  `json:"endY,omitempty"`
 	Button       string   `json:"button,omitempty"`
 	ClickCount   int      `json:"clickCount,omitempty"`
 	DeltaX       int      `json:"deltaX,omitempty"`
@@ -175,14 +176,15 @@ type DesktopAction struct {
 }
 
 type DesktopDisplay struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Primary bool   `json:"primary"`
-	X       int    `json:"x"`
-	Y       int    `json:"y"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-	DPI     int    `json:"dpi,omitempty"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Primary     bool    `json:"primary"`
+	X           int     `json:"x"`
+	Y           int     `json:"y"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	DPI         int     `json:"dpi,omitempty"`
+	ScaleFactor float64 `json:"scaleFactor,omitempty"`
 }
 
 type DesktopRect struct {
@@ -200,7 +202,8 @@ type DesktopAccessibilityInfo struct {
 }
 
 // DesktopUIElement uses normalized roles and actions across accessibility engines.
-// Bounds are screen coordinates; FrameBounds are captured-frame coordinates.
+// Bounds are screen coordinates; FrameBounds are captured-frame coordinates;
+// NormBounds are 0..1000 normalized bounds clipped to the active display.
 type DesktopUIElement struct {
 	Ref          string       `json:"ref"`
 	ParentRef    string       `json:"parentRef,omitempty"`
@@ -221,6 +224,7 @@ type DesktopUIElement struct {
 	Actions      []string     `json:"actions,omitempty"`
 	Bounds       DesktopRect  `json:"bounds"`
 	FrameBounds  *DesktopRect `json:"frameBounds,omitempty"`
+	NormBounds   *DesktopRect `json:"normBounds,omitempty"`
 	Depth        int          `json:"depth"`
 }
 
@@ -278,11 +282,12 @@ type DesktopActionResult struct {
 
 // DesktopGesture contains only action names, never typed text, keys or titles.
 type DesktopGesture struct {
-	ActionID  string        `json:"actionId"`
-	Kind      string        `json:"kind"`
-	Phase     string        `json:"phase"`
-	Point     *BrowserPoint `json:"point,omitempty"`
-	BBox      *BrowserRect  `json:"bbox,omitempty"`
-	Label     string        `json:"label,omitempty"`
-	Timestamp string        `json:"timestamp"`
+	ActionID   string        `json:"actionId"`
+	Kind       string        `json:"kind"`
+	Phase      string        `json:"phase"`
+	CoordSpace string        `json:"coordSpace,omitempty"`
+	Point      *BrowserPoint `json:"point,omitempty"`
+	BBox       *BrowserRect  `json:"bbox,omitempty"`
+	Label      string        `json:"label,omitempty"`
+	Timestamp  string        `json:"timestamp"`
 }

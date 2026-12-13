@@ -91,3 +91,60 @@ func TestDesktopSnapshotQueryWireContract(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopScreenshotWithOptionsWireContract(t *testing.T) {
+	opts := DesktopScreenshotOptions{
+		DisplayID: "display-2",
+		MaxWidth:  1920,
+		MaxHeight: 1080,
+		Region:    &v1.DesktopRect{X: 100, Y: 200, Width: 300, Height: 400},
+	}
+	c := &Client{base: "http://127.0.0.1", http: &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != "GET" || req.URL.Path != "/v1/machines/local/desktops/session/screenshot" {
+			t.Fatalf("request %s %s", req.Method, req.URL)
+		}
+		q := req.URL.Query()
+		if q.Get("displayId") != "display-2" || q.Get("maxWidth") != "1920" || q.Get("maxHeight") != "1080" || q.Get("region") != "100,200,300,400" {
+			t.Fatalf("query %v", q)
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header: http.Header{
+				"Content-Type":             {"image/png"},
+				"X-Desktop-Width":          {"960"},
+				"X-Desktop-Height":         {"540"},
+				"X-Desktop-Display-Id":     {"display-2"},
+				"X-Desktop-Display-Width":  {"3840"},
+				"X-Desktop-Display-Height": {"2160"},
+				"X-Desktop-Scale-Factor":   {"1.5"},
+				"X-Desktop-Region":         {"100,200,300,400"},
+			},
+			Body: io.NopCloser(strings.NewReader("png-bytes")),
+		}, nil
+	})}}
+	res, err := c.DesktopScreenshotWithOptions(context.Background(), "local", "session", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(res.PNG) != "png-bytes" || res.Width != 960 || res.Height != 540 || res.DisplayID != "display-2" ||
+		res.DisplayWidth != 3840 || res.DisplayHeight != 2160 || res.ScaleFactor != 1.5 ||
+		!reflect.DeepEqual(res.Region, opts.Region) {
+		t.Fatalf("unexpected screenshot result: %+v", res)
+	}
+
+	// Empty options keeps legacy URL with no query string.
+	cEmpty := &Client{base: "http://127.0.0.1", http: &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.RawQuery != "" {
+			t.Fatalf("unexpected query on empty options: %s", req.URL.RawQuery)
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"image/png"}, "X-Desktop-Width": {"1280"}, "X-Desktop-Height": {"720"}, "X-Desktop-Display-Id": {"display-1"}},
+			Body:       io.NopCloser(strings.NewReader("png")),
+		}, nil
+	})}}
+	emptyRes, err := cEmpty.DesktopScreenshotWithOptions(context.Background(), "local", "session", DesktopScreenshotOptions{})
+	if err != nil || emptyRes.Width != 1280 || emptyRes.Height != 720 || emptyRes.Region != nil {
+		t.Fatalf("empty options result: %+v %v", emptyRes, err)
+	}
+}

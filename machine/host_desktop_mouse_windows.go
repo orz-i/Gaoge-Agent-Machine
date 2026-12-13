@@ -34,7 +34,10 @@ func hostButtonEvent(x, y int32, flags, upFlag uint32, up bool) hostInputEvent {
 
 func (w *hostWindowsDriver) hostMouseAction(action v1.DesktopAction, display v1.DesktopDisplay, fw, fh int) error {
 	vx, vy, vw, vh := hostVirtualBounds()
-	x, y, _, _ := mapFramePointToVirtualDesktop(action.X, action.Y, fw, fh, display, vx, vy, vw, vh)
+	x, y, _, _, err := mapDesktopPointToVirtualDesktop(action.X, action.Y, action.CoordSpace, fw, fh, display, vx, vy, vw, vh)
+	if err != nil {
+		return err
+	}
 	if action.Kind == "move" {
 		return w.sendHostMouseInputs(action, []hostInputEvent{hostMouseEvent(x, y, 0xc001, 0)})
 	}

@@ -194,7 +194,15 @@ func validateHostActionTarget(action v1.DesktopAction) error {
 }
 
 func validateHostActionCoordinates(action v1.DesktopAction) error {
-	for _, value := range []int{action.X, action.Y, action.EndX, action.EndY, action.DeltaX, action.DeltaY} {
+	if err := validateDesktopCoordSpace(action.CoordSpace); err != nil {
+		return err
+	}
+	for _, value := range []float64{action.X, action.Y, action.EndX, action.EndY} {
+		if err := validateDesktopCoordValue(value, action.CoordSpace); err != nil {
+			return err
+		}
+	}
+	for _, value := range []int{action.DeltaX, action.DeltaY} {
 		if value < -100000 || value > 100000 {
 			return errors.New("desktop input coordinates exceed bounds")
 		}
@@ -202,21 +210,40 @@ func validateHostActionCoordinates(action v1.DesktopAction) error {
 	return nil
 }
 
+func (d *HostDesktop) desktopActionGesture(action v1.DesktopAction) v1.DesktopGesture {
+	gesture := v1.DesktopGesture{
+		ActionID:   fmt.Sprintf("desktop-action-%d", d.actionID.Add(1)),
+		Kind:       action.Kind,
+		Label:      hostActionKinds[action.Kind],
+		Phase:      "target",
+		CoordSpace: "normalized",
+	}
+	state := d.CachedState()
+	display, err := findHostDisplay(state.Displays, state.DisplayID)
+	if err != nil {
+		return gesture
+	}
+	if hostPointerAction(action.Kind) {
+		if point, ok := desktopPointNormalized(action.X, action.Y, action.CoordSpace, state.Width, state.Height, display); ok {
+			gesture.Point = point
+		}
+	}
+	if action.Ref != "" {
+		if target, resolveErr := d.resolveDesktopElement(action.Ref); resolveErr == nil {
+			if bbox := desktopGestureNormBBox(target.Element.Bounds, display); bbox != nil {
+				gesture.BBox = bbox
+				gesture.Point = &v1.BrowserPoint{X: bbox.X + bbox.Width/2, Y: bbox.Y + bbox.Height/2}
+			}
+		}
+	}
+	return gesture
+}
+
 func (d *HostDesktop) ExecuteAction(ctx context.Context, action v1.DesktopAction) (v1.DesktopActionResult, error) {
 	if err := validateHostAction(action); err != nil {
 		return v1.DesktopActionResult{}, err
 	}
-	gesture := v1.DesktopGesture{ActionID: fmt.Sprintf("desktop-action-%d", d.actionID.Add(1)), Kind: action.Kind, Label: hostActionKinds[action.Kind], Phase: "target"}
-	if hostPointerAction(action.Kind) {
-		gesture.Point = &v1.BrowserPoint{X: float64(action.X), Y: float64(action.Y)}
-	}
-	if action.Ref != "" {
-		if target, err := d.resolveDesktopElement(action.Ref); err == nil && target.Element.FrameBounds != nil {
-			bounds := target.Element.FrameBounds
-			gesture.BBox = &v1.BrowserRect{X: float64(bounds.X), Y: float64(bounds.Y), Width: float64(bounds.Width), Height: float64(bounds.Height)}
-			gesture.Point = &v1.BrowserPoint{X: float64(bounds.X) + float64(bounds.Width)/2, Y: float64(bounds.Y) + float64(bounds.Height)/2}
-		}
-	}
+	gesture := d.desktopActionGesture(action)
 	d.emitDesktopGesture(gesture)
 	gesture.Phase = "dispatched"
 	d.emitDesktopGesture(gesture)
@@ -259,7 +286,7 @@ func hostDesktopResult(state v1.DesktopSnapshot, ok bool) v1.DesktopActionResult
 }
 
 func (d *HostDesktop) Click(ctx context.Context, x, y int) error {
-	_, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click", X: x, Y: y})
+	_, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click", X: float64(x), Y: float64(y)})
 	return err
 }
 

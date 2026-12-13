@@ -457,11 +457,12 @@
         "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "press", "hotkey", "focus_window", "select_display", "wait", "invoke", "set_value", "toggle", "select", "expand", "collapse", "focus"] },
         "ref": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
         "mode": { "type": "string", "enum": ["", "auto", "accessibility", "background", "input"] },
-        "x": { "type": "integer" },
-        "y": { "type": "integer" },
+        "coordSpace": { "type": "string", "enum": ["", "frame", "normalized_1000", "normalized", "screen"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
         "text": { "type": "string" },
         "key": { "type": "string" },
-        "endX": { "type": "integer" }, "endY": { "type": "integer" }, "button": { "type": "string" }, "clickCount": { "type": "integer" },
+        "endX": { "type": "number" }, "endY": { "type": "number" }, "button": { "type": "string" }, "clickCount": { "type": "integer" },
         "deltaX": { "type": "integer" }, "deltaY": { "type": "integer" }, "direction": { "type": "string" },
         "modifiers": { "type": "array", "items": { "type": "string" } }, "keys": { "type": "array", "items": { "type": "string" } },
         "windowId": { "type": "string" }, "windowTitle": { "type": "string" }, "displayId": { "type": "string" }, "waitMs": { "type": "integer" }
@@ -471,7 +472,7 @@
       "type": "object", "additionalProperties": false, "required": ["id", "name", "primary", "x", "y", "width", "height"],
       "properties": {
         "id": { "type": "string" }, "name": { "type": "string" }, "primary": { "type": "boolean" },
-        "x": { "type": "integer" }, "y": { "type": "integer" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "dpi": { "type": "integer" }
+        "x": { "type": "integer" }, "y": { "type": "integer" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "dpi": { "type": "integer" }, "scaleFactor": { "type": "number" }
       }
     },
     "DesktopRect": {
@@ -501,7 +502,7 @@
         "checked": { "type": "string", "enum": ["on", "off", "mixed"] }, "expanded": { "type": "boolean" },
         "offscreen": { "type": "boolean" }, "readOnly": { "type": "boolean" }, "password": { "type": "boolean" },
         "actions": { "type": "array", "items": { "type": "string" } },
-        "bounds": { "$ref": "#/$defs/DesktopRect" }, "frameBounds": { "$ref": "#/$defs/DesktopRect" }, "depth": { "type": "integer" }
+        "bounds": { "$ref": "#/$defs/DesktopRect" }, "frameBounds": { "$ref": "#/$defs/DesktopRect" }, "normBounds": { "$ref": "#/$defs/DesktopRect" }, "depth": { "type": "integer" }
       }
     },
     "DesktopControlResult": {
@@ -533,6 +534,7 @@
       "type": "object", "additionalProperties": false, "required": ["actionId", "kind", "phase", "timestamp"],
       "properties": {
         "actionId": { "type": "string" }, "kind": { "type": "string" }, "phase": { "type": "string", "enum": ["target", "dispatched", "completed", "failed"] },
+        "coordSpace": { "type": "string", "enum": ["", "frame", "normalized"] },
         "point": { "$ref": "#/$defs/BrowserPoint" }, "bbox": { "$ref": "#/$defs/BrowserRect" }, "label": { "type": "string", "maxLength": 60 }, "timestamp": { "type": "string", "format": "date-time" }
       }
     }

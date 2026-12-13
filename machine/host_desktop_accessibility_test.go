@@ -119,8 +119,8 @@ func TestHostDesktopAccessibilityRouting(t *testing.T) {
 			if engine.elementCalls != tc.elementCalls || engine.backgroundCalls != tc.backgroundCalls || int(physical.injections.Load()) != tc.inputs {
 				t.Fatalf("routes: element=%d background=%d input=%d", engine.elementCalls, engine.backgroundCalls, physical.injections.Load())
 			}
-			if tc.mode == "input" && (engine.lastAction.X != 40 || engine.lastAction.Y != 50) {
-				t.Fatalf("input did not target element center: %+v", engine.lastAction)
+			if tc.mode == "input" && (engine.lastAction.CoordSpace != "screen" || engine.lastAction.X != 80 || engine.lastAction.Y != 100) {
+				t.Fatalf("input did not target element physical center: %+v", engine.lastAction)
 			}
 		})
 	}
@@ -248,17 +248,25 @@ func TestHostDesktopElementGestureAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if snapshot.Elements[0].NormBounds == nil {
+		t.Fatal("missing auto-populated NormBounds")
+	}
 	snapshot.Elements[0].FrameBounds.X = 999
+	snapshot.Elements[0].NormBounds.X = 999
 	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "invoke", Ref: "e1"}); err != nil {
 		t.Fatal(err)
 	}
 	gesture := <-gestures
-	if gesture.BBox == nil || gesture.BBox.X != 20 || gesture.Point == nil || gesture.Point.X != 40 || gesture.Point.Y != 50 {
-		t.Fatalf("gesture: %+v", gesture)
+	wantX, wantY := 40.0/2560.0, 80.0/1440.0
+	wantW, wantH := 80.0/2560.0, 40.0/1440.0
+	if gesture.CoordSpace != "normalized" || gesture.BBox == nil || gesture.Point == nil ||
+		gesture.BBox.X != wantX || gesture.BBox.Y != wantY || gesture.BBox.Width != wantW || gesture.BBox.Height != wantH ||
+		gesture.Point.X != wantX+wantW/2 || gesture.Point.Y != wantY+wantH/2 {
+		t.Fatalf("gesture: %+v (bbox=%+v point=%+v)", gesture, gesture.BBox, gesture.Point)
 	}
 	d.ownerMu.Lock()
 	target := d.elements["e1"]
-	target.Element.FrameBounds = nil
+	target.Element.Bounds = v1.DesktopRect{}
 	d.elements["e1"] = target
 	d.ownerMu.Unlock()
 	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click", Ref: "e1", Mode: "input"}); !errors.Is(err, ErrDesktopActionUnsupported) {
@@ -300,6 +308,14 @@ func TestHostDesktopFrameBounds(t *testing.T) {
 	}
 	if desktopFrameBounds(v1.DesktopRect{X: 20, Y: 20, Width: 10, Height: 10}, display, 1280, 720) != nil {
 		t.Fatal("non-intersecting element")
+	}
+	norm := desktopNormBounds(v1.DesktopRect{X: -2600, Y: 144, Width: 356, Height: 288}, display)
+	wantNorm := &v1.DesktopRect{X: 0, Y: 100, Width: 124, Height: 200}
+	if !reflect.DeepEqual(norm, wantNorm) {
+		t.Fatalf("norm bounds %+v want %+v", norm, wantNorm)
+	}
+	if desktopNormBounds(v1.DesktopRect{X: 20, Y: 20, Width: 10, Height: 10}, display) != nil {
+		t.Fatal("non-intersecting norm bounds")
 	}
 }
 

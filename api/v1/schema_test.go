@@ -287,6 +287,11 @@ func validateExtensionSchema(doc schemaDoc, rule schemaDefEntry, value any) erro
 		if !ok || n != math.Trunc(n) || rule.Minimum != nil && n < float64(*rule.Minimum) || rule.Maximum != nil && n > float64(*rule.Maximum) {
 			return fmt.Errorf("invalid integer")
 		}
+	case "number":
+		n, ok := value.(float64)
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || rule.Minimum != nil && n < float64(*rule.Minimum) || rule.Maximum != nil && n > float64(*rule.Maximum) {
+			return fmt.Errorf("invalid number")
+		}
 	case "string":
 		text, ok := value.(string)
 		if !ok || rule.MaxLength != nil && utf8.RuneCountInString(text) > *rule.MaxLength || len(rule.Enum) > 0 && !slices.Contains(rule.Enum, text) {
@@ -411,8 +416,14 @@ func TestHostDesktopSchemaContracts(t *testing.T) {
 		{"DesktopAction", `{"kind":"invoke","ref":"e1","mode":"accessibility"}`, true},
 		{"DesktopAction", `{"kind":"set_value","ref":"e2","text":"Hello 中文","mode":"background"}`, true},
 		{"DesktopAction", `{"kind":"toggle","ref":"e3","mode":"auto"}`, true},
+		{"DesktopAction", `{"kind":"click","coordSpace":"normalized","x":0.5,"y":0.25}`, true},
+		{"DesktopAction", `{"kind":"drag","coordSpace":"normalized_1000","x":100,"y":200,"endX":800,"endY":900}`, true},
+		{"DesktopAction", `{"kind":"click","coordSpace":"screen","x":-1280,"y":720}`, true},
+		{"DesktopAction", `{"kind":"click","coordSpace":"invalid","x":10,"y":20}`, false},
 		{"DesktopAction", `{"kind":"click","mode":"unknown"}`, false},
 		{"DesktopAction", `{"kind":"unknown"}`, false},
+		{"DesktopGesture", `{"actionId":"a1","kind":"click","phase":"target","coordSpace":"normalized","point":{"x":0.5,"y":0.5},"timestamp":"2026-12-13T12:00:00Z"}`, true},
+		{"DesktopGesture", `{"actionId":"a1","kind":"click","phase":"target","coordSpace":"invalid","timestamp":"2026-12-13T12:00:00Z"}`, false},
 	} {
 		var body any
 		if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
@@ -424,15 +435,15 @@ func TestHostDesktopSchemaContracts(t *testing.T) {
 	}
 	for _, sample := range []any{
 		v1.DesktopSession{ComputerSession: v1.ComputerSession{ID: "session", MachineID: "local", Kind: "desktop", ExpiresAt: "2026-12-13T12:00:00Z"}, Control: v1.DesktopControl{Mode: "agent", Token: "legacy"}},
-		v1.DesktopDisplay{ID: "display-2", Name: "DISPLAY2", X: -2560, Width: 2560, Height: 1440},
+		v1.DesktopDisplay{ID: "display-2", Name: "DISPLAY2", X: -2560, Width: 2560, Height: 1440, DPI: 144, ScaleFactor: 1.5},
 		v1.DesktopRect{Width: 640, Height: 480},
 		v1.DesktopWindow{ID: "0x123", Title: "Fixture", Bounds: v1.DesktopRect{}},
 		v1.DesktopAccessibilityInfo{Supported: true, Engine: "atspi", BackgroundDispatch: true},
-		v1.DesktopUIElement{Ref: "e1", Role: "button", Enabled: true, Actions: []string{"invoke", "focus"}, Bounds: v1.DesktopRect{Width: 80, Height: 30}},
+		v1.DesktopUIElement{Ref: "e1", Role: "button", Enabled: true, Actions: []string{"invoke", "focus"}, Bounds: v1.DesktopRect{Width: 80, Height: 30}, NormBounds: &v1.DesktopRect{X: 0, Y: 0, Width: 32, Height: 21}},
 		v1.DesktopSnapshot{ObservationID: "observation-1", ControlOwner: "agent", ControlEpoch: 1, Displays: []v1.DesktopDisplay{}, Windows: []v1.DesktopWindow{}},
 		v1.DesktopActionResult{OK: true, Method: "accessibility", ControlOwner: "agent", ControlEpoch: 1},
 		v1.DesktopControlResult{ID: "session", ControlOwner: "manual", ControlEpoch: 2, ObservationNeeded: true},
-		v1.DesktopGesture{ActionID: "action-1", Kind: "type", Label: "type", Phase: "completed", Timestamp: "2026-12-13T12:00:00Z"},
+		v1.DesktopGesture{ActionID: "action-1", Kind: "type", Label: "type", Phase: "completed", CoordSpace: "normalized", Point: &v1.BrowserPoint{X: 0.5, Y: 0.25}, BBox: &v1.BrowserRect{X: 0.1, Y: 0.2, Width: 0.3, Height: 0.4}, Timestamp: "2026-12-13T12:00:00Z"},
 	} {
 		data, err := json.Marshal(sample)
 		if err != nil {

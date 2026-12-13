@@ -54,11 +54,20 @@ func hostMonitorDisplay(monitor uintptr) (v1.DesktopDisplay, bool) {
 		return v1.DesktopDisplay{}, false
 	}
 	dpiX, dpiY := uint32(96), uint32(96)
-	if result, exists := hostOptionalCall(hostShcore, "GetDpiForMonitor", monitor, 0, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY))); !exists || result != 0 {
+	if result, exists := hostOptionalCall(hostShcore, "GetDpiForMonitor", monitor, 0, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY))); !exists || result != 0 || dpiX == 0 {
 		dpiX = 96
 	}
 	r := info.monitor
-	return v1.DesktopDisplay{Name: windows.UTF16ToString(info.device[:]), Primary: info.flags&1 != 0, X: int(r.left), Y: int(r.top), Width: int(r.right - r.left), Height: int(r.bottom - r.top), DPI: int(dpiX)}, true
+	return v1.DesktopDisplay{
+		Name:        windows.UTF16ToString(info.device[:]),
+		Primary:     info.flags&1 != 0,
+		X:           int(r.left),
+		Y:           int(r.top),
+		Width:       int(r.right - r.left),
+		Height:      int(r.bottom - r.top),
+		DPI:         int(dpiX),
+		ScaleFactor: float64(dpiX) / 96.0,
+	}, true
 }
 
 func EnumDisplays() ([]v1.DesktopDisplay, error) {

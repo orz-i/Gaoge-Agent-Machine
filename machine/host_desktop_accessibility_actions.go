@@ -85,12 +85,13 @@ func (d *HostDesktop) dispatchDesktopInput(ctx context.Context, target *DesktopR
 	if hostSemanticAction(action.Kind) {
 		return "", ErrDesktopActionUnsupported
 	}
-	if target != nil && ((action.X == 0 && action.Y == 0) || hostPointerAction(action.Kind)) {
-		bounds := target.Element.FrameBounds
-		if bounds == nil {
+	if target != nil && action.Mode == "input" && ((action.X == 0 && action.Y == 0 && action.CoordSpace == "") || hostPointerAction(action.Kind)) {
+		bounds := target.Element.Bounds
+		if bounds.Width <= 0 || bounds.Height <= 0 {
 			return "", ErrDesktopActionUnsupported
 		}
-		action.X, action.Y = bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2
+		action.X, action.Y = float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+		action.CoordSpace = "screen"
 	}
 	method := "input"
 	if action.Kind == "focus_window" {

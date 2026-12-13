@@ -27,6 +27,12 @@ func (s *Server) dispatchDesktopCommand(ctx context.Context, c *computerSession,
 	case "ack", "pause", "resume":
 		flow.update(command.Type)
 		return nil
+	case "viewport":
+		if err := validateDesktopSocketViewport(command); err != nil {
+			return err
+		}
+		flow.setViewport(command.Quality, command.MaxWidth, command.MaxHeight)
+		return nil
 	case "ping":
 		return s.sendBrowserValue(ctx, writes, map[string]string{"type": "pong"})
 	case "control":
@@ -96,7 +102,13 @@ func desktopCommandAction(command desktopSocketCommand) (v1.DesktopAction, error
 		if action.Kind == "wheel" {
 			action.Kind = "scroll"
 		}
-		action.X, action.Y = int(math.Round(command.X)), int(math.Round(command.Y))
+		if command.CoordSpace == "normalized" {
+			action.CoordSpace = "normalized"
+			action.X, action.Y = command.X, command.Y
+		} else {
+			action.CoordSpace = command.CoordSpace
+			action.X, action.Y = math.Round(command.X), math.Round(command.Y)
+		}
 		action.Button, action.ClickCount = command.Button, command.ClickCount
 		if action.Button == "" && (action.Kind == "down" || action.Kind == "up") {
 			action.Button = "left"
@@ -108,11 +120,32 @@ func desktopCommandAction(command desktopSocketCommand) (v1.DesktopAction, error
 	return action, nil
 }
 
+func validateDesktopSocketViewport(command desktopSocketCommand) error {
+	if command.MaxWidth != 0 && (command.MaxWidth < 320 || command.MaxWidth > 3840) {
+		return errors.New("desktop viewport maxWidth must be 0 or 320..3840")
+	}
+	if command.MaxHeight != 0 && (command.MaxHeight < 240 || command.MaxHeight > 2160) {
+		return errors.New("desktop viewport maxHeight must be 0 or 240..2160")
+	}
+	if command.Quality != 0 && (command.Quality < 40 || command.Quality > 85) {
+		return errors.New("desktop viewport quality must be 0 or 40..85")
+	}
+	return nil
+}
+
 func validateDesktopSocketCoordinates(command desktopSocketCommand) error {
+	switch command.CoordSpace {
+	case "", "frame", "normalized":
+	default:
+		return errors.New("unsupported desktop mouse coordSpace")
+	}
 	for _, value := range []float64{command.X, command.Y, command.DeltaX, command.DeltaY} {
 		if math.IsNaN(value) || math.IsInf(value, 0) || math.Abs(value) > 100000 {
 			return errors.New("desktop mouse coordinates exceed bounds")
 		}
+	}
+	if command.CoordSpace == "normalized" && (command.X < 0 || command.X > 1 || command.Y < 0 || command.Y > 1) {
+		return errors.New("normalized desktop mouse coordinates must be in 0..1")
 	}
 	return nil
 }
@@ -122,7 +155,7 @@ func (s *Server) streamDesktopSocket(ctx context.Context, cancel context.CancelF
 	frames := make(chan desktopSocketFrame, 1)
 	producerDone := make(chan error, 1)
 	go func() {
-		err := startDesktopSocketFrames(ctx, c, func(data []byte, width, height int, displayID string) error {
+		err := startDesktopSocketFrames(ctx, c, flow, func(data []byte, width, height int, displayID string) error {
 			state := desktopSocketInfo(c, "frame")
 			state.DisplayID = displayID
 			state.Width, state.Height = width, height
@@ -144,7 +177,10 @@ func (s *Server) streamDesktopSocket(ctx context.Context, cancel context.CancelF
 	s.sendDesktopFrames(ctx, c, flow, writes, frames)
 }
 
-func startDesktopSocketFrames(ctx context.Context, c *computerSession, callback func([]byte, int, int, string) error) error {
+func startDesktopSocketFrames(ctx context.Context, c *computerSession, flow *desktopSocketFlow, callback func([]byte, int, int, string) error) error {
+	if cast, ok := c.desktop.(desktopControlScreencaster); ok {
+		return cast.StartDisplayScreencastWithControl(ctx, 60, 1280, 800, flow.attachViewport, callback)
+	}
 	if cast, ok := c.desktop.(desktopDisplayScreencaster); ok {
 		return cast.StartDisplayScreencast(ctx, 60, 1280, 800, callback)
 	}

@@ -543,3 +543,114 @@ func TestDesktopHostOptInAndStartup(t *testing.T) {
 		t.Fatalf("host open: %d %s", response.Code, response.Body)
 	}
 }
+
+type viewportTestDesktop struct {
+	*mockDesktopController
+	viewportCh chan [3]int
+}
+
+func (f *viewportTestDesktop) StartDisplayScreencastWithControl(
+	ctx context.Context,
+	quality, maxWidth, maxHeight int,
+	onControl func(*machine.DesktopScreencastControl),
+	callback func([]byte, int, int, string) error,
+) error {
+	if onControl != nil {
+		onControl(machine.NewDesktopScreencastControl(func(q, w, h int) {
+			f.viewportCh <- [3]int{q, w, h}
+		}))
+	}
+	return f.StartScreencast(ctx, quality, maxWidth, maxHeight, func(data []byte, w, h int) error {
+		return callback(data, w, h, f.CachedState().DisplayID)
+	})
+}
+
+func TestDesktopSocketViewportAndNormalizedMouse(t *testing.T) {
+	s := newLocalTestServer(t)
+	f := &viewportTestDesktop{mockDesktopController: newMockDesktop(), viewportCh: make(chan [3]int, 8)}
+	testDesktopSession(t, s, f)
+	conn := newMemoryPreviewConn(t)
+	done := make(chan error, 1)
+	go func() {
+		done <- s.HandleTunnelWS(conn.ctx, "/v1/machines/local/desktops/desktop-test/screencast", nil, conn)
+	}()
+	state := readBrowserMessageType(t, conn, "state")
+	if state["controlOwner"] != "agent" {
+		t.Fatalf("expected agent control: %v", state)
+	}
+	readBrowserMessageType(t, conn, "frame")
+
+	// 1. Viewport update succeeds while controlOwner == "agent" (viewing quality is not a control mutation).
+	conn.sendJSON(t, desktopSocketCommand{Type: "viewport", MaxWidth: 1920, MaxHeight: 1080, Quality: 80})
+	select {
+	case got := <-f.viewportCh:
+		if got != [3]int{80, 1920, 1080} {
+			t.Fatalf("viewport = %v, want [80 1920 1080]", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("viewport command was not delivered to screencast control")
+	}
+	if f.ControlOwner() != "agent" || f.CachedState().ObservationNeeded {
+		t.Fatalf("viewport altered control/observation state: %+v", f.CachedState())
+	}
+
+	// 2. Invalid viewport bounds return non-fatal input_rejected errors.
+	for _, invalid := range []desktopSocketCommand{
+		{Type: "viewport", MaxWidth: 100},
+		{Type: "viewport", MaxWidth: 5000},
+		{Type: "viewport", MaxHeight: 100},
+		{Type: "viewport", MaxHeight: 3000},
+		{Type: "viewport", Quality: 10},
+		{Type: "viewport", Quality: 99},
+	} {
+		conn.sendJSON(t, invalid)
+		msg := readBrowserMessageType(t, conn, "error")
+		body, ok := msg["error"].(map[string]any)
+		if !ok || body["code"] != "input_rejected" || body["fatal"] != false {
+			t.Fatalf("invalid viewport %+v response: %v", invalid, msg)
+		}
+	}
+
+	// 3. Switch to manual and verify normalized mouse preserves exact float precision while frame rounds.
+	conn.sendJSON(t, desktopSocketCommand{Type: "control", Owner: "manual"})
+	readBrowserMessageType(t, conn, "state")
+
+	conn.sendJSON(t, desktopSocketCommand{Type: "mouse", Action: "click", CoordSpace: "normalized", X: 0.3333333, Y: 0.6666667, Button: "left"})
+	readBrowserMessageType(t, conn, "state")
+	conn.sendJSON(t, desktopSocketCommand{Type: "mouse", Action: "click", CoordSpace: "frame", X: 100.6, Y: 200.4, Button: "left"})
+	readBrowserMessageType(t, conn, "state")
+
+	// Reject out-of-range normalized mouse coordinates and unsupported coordSpace.
+	for _, invalid := range []desktopSocketCommand{
+		{Type: "mouse", Action: "click", CoordSpace: "normalized", X: -0.1, Y: 0.5},
+		{Type: "mouse", Action: "click", CoordSpace: "normalized", X: 0.5, Y: 1.1},
+		{Type: "mouse", Action: "click", CoordSpace: "screen", X: 100, Y: 100},
+	} {
+		conn.sendJSON(t, invalid)
+		msg := readBrowserMessageType(t, conn, "error")
+		body, ok := msg["error"].(map[string]any)
+		if !ok || body["code"] != "input_rejected" || body["fatal"] != false {
+			t.Fatalf("invalid mouse %+v response: %v", invalid, msg)
+		}
+	}
+
+	f.mu.Lock()
+	inputs := append([]v1.DesktopAction{}, f.inputs...)
+	f.mu.Unlock()
+	if len(inputs) != 2 {
+		t.Fatalf("manual inputs count = %d, want 2: %+v", len(inputs), inputs)
+	}
+	if inputs[0].CoordSpace != "normalized" || inputs[0].X != 0.3333333 || inputs[0].Y != 0.6666667 {
+		t.Fatalf("normalized mouse did not preserve precision: %+v", inputs[0])
+	}
+	if inputs[1].CoordSpace != "frame" || inputs[1].X != 101 || inputs[1].Y != 200 {
+		t.Fatalf("frame mouse did not round: %+v", inputs[1])
+	}
+
+	closeServerTestResource(t, conn)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("socket leaked")
+	}
+}

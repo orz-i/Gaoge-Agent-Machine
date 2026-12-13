@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
@@ -32,6 +33,10 @@ type desktopScreencaster interface {
 
 type desktopDisplayScreencaster interface {
 	StartDisplayScreencast(context.Context, int, int, int, func([]byte, int, int, string) error) error
+}
+
+type desktopControlScreencaster interface {
+	StartDisplayScreencastWithControl(context.Context, int, int, int, func(*machine.DesktopScreencastControl), func([]byte, int, int, string) error) error
 }
 
 type desktopStateReader interface{ CachedState() v1.DesktopSnapshot }
@@ -63,6 +68,10 @@ type desktopDisplaySwitcher interface {
 
 type desktopDisplayScreenshotter interface {
 	ScreenshotDisplay(context.Context, string) ([]byte, int, int, string, error)
+}
+
+type desktopOptionsScreenshotter interface {
+	ScreenshotWithOptions(context.Context, machine.DesktopScreenshotOptions) (machine.DesktopScreenshotResult, error)
 }
 
 var (
@@ -233,6 +242,68 @@ func setDesktopScreenshotHeaders(w http.ResponseWriter, width, height int, id st
 	w.Header().Set("X-Desktop-Width", strconv.Itoa(width))
 	w.Header().Set("X-Desktop-Height", strconv.Itoa(height))
 	w.Header().Set("X-Desktop-Display-Id", id)
+}
+
+func setDesktopScreenshotResultHeaders(w http.ResponseWriter, result machine.DesktopScreenshotResult) {
+	setDesktopScreenshotHeaders(w, result.Width, result.Height, result.DisplayID)
+	if result.DisplayWidth > 0 {
+		w.Header().Set("X-Desktop-Display-Width", strconv.Itoa(result.DisplayWidth))
+	}
+	if result.DisplayHeight > 0 {
+		w.Header().Set("X-Desktop-Display-Height", strconv.Itoa(result.DisplayHeight))
+	}
+	if result.ScaleFactor > 0 {
+		w.Header().Set("X-Desktop-Scale-Factor", strconv.FormatFloat(result.ScaleFactor, 'f', -1, 64))
+	}
+	if result.Region != nil {
+		w.Header().Set("X-Desktop-Region", fmt.Sprintf("%d,%d,%d,%d", result.Region.X, result.Region.Y, result.Region.Width, result.Region.Height))
+	}
+}
+
+func parseDesktopScreenshotOptions(values url.Values) (machine.DesktopScreenshotOptions, error) {
+	opts := machine.DesktopScreenshotOptions{DisplayID: values.Get("displayId")}
+	if len(values["displayId"]) > 1 {
+		return opts, errors.New("displayId must occur once")
+	}
+	for key, target := range map[string]*int{"maxWidth": &opts.MaxWidth, "maxHeight": &opts.MaxHeight} {
+		if entries, exists := values[key]; exists {
+			if len(entries) != 1 {
+				return opts, fmt.Errorf("%s must occur once", key)
+			}
+			number, err := strconv.Atoi(entries[0])
+			if err != nil {
+				return opts, fmt.Errorf("invalid %s: %w", key, err)
+			}
+			*target = number
+		}
+	}
+	if entries, exists := values["region"]; exists {
+		if len(entries) != 1 {
+			return opts, errors.New("region must occur once")
+		}
+		region, err := parseDesktopRegionParam(entries[0])
+		if err != nil {
+			return opts, err
+		}
+		opts.Region = region
+	}
+	return opts, opts.Validate()
+}
+
+func parseDesktopRegionParam(raw string) (*v1.DesktopRect, error) {
+	parts := strings.Split(raw, ",")
+	if len(parts) != 4 {
+		return nil, errors.New("region must be x,y,w,h")
+	}
+	var vals [4]int
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return nil, fmt.Errorf("invalid region value: %w", err)
+		}
+		vals[i] = n
+	}
+	return &v1.DesktopRect{X: vals[0], Y: vals[1], Width: vals[2], Height: vals[3]}, nil
 }
 
 func desktopError(err error) (int, string) {

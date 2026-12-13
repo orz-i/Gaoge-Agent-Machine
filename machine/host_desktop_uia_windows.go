@@ -164,6 +164,7 @@ func uiaReadElement(node *uiaObject, hwnd uintptr, windowID string, path []int, 
 	}
 	e.Bounds = v1.DesktopRect{X: int(rect.left), Y: int(rect.top), Width: int(rect.right - rect.left), Height: int(rect.bottom - rect.top)}
 	e.FrameBounds = desktopFrameBounds(e.Bounds, display, fw, fh)
+	e.NormBounds = desktopNormBounds(e.Bounds, display)
 	if err := uiaReadPatterns(node, &e); err != nil {
 		return DesktopResolvedElement{}, err
 	}

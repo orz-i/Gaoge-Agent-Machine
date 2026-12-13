@@ -95,3 +95,82 @@ func TestDesktopElementErrorsHTTP(t *testing.T) {
 		}
 	}
 }
+
+type optionsScreenshotTestDesktop struct {
+	*mockDesktopController
+	lastOpts machine.DesktopScreenshotOptions
+}
+
+func (f *optionsScreenshotTestDesktop) ScreenshotWithOptions(_ context.Context, opts machine.DesktopScreenshotOptions) (machine.DesktopScreenshotResult, error) {
+	f.lastOpts = opts
+	id := opts.DisplayID
+	if id == "" {
+		id = "display-1"
+	}
+	return machine.DesktopScreenshotResult{
+		PNG:           []byte("png"),
+		Width:         960,
+		Height:        540,
+		DisplayID:     id,
+		DisplayWidth:  3840,
+		DisplayHeight: 2160,
+		ScaleFactor:   1.5,
+		Region:        opts.Region,
+	}, nil
+}
+
+func TestDesktopScreenshotOptionsHTTP(t *testing.T) {
+	s := newLocalTestServer(t)
+	f := &optionsScreenshotTestDesktop{mockDesktopController: newMockDesktop()}
+	testDesktopSession(t, s, f)
+	base := "/v1/machines/local/desktops/desktop-test/screenshot"
+
+	resp := authenticatedPreviewRequest(s, "GET", base+"?displayId=display-2&maxWidth=1920&maxHeight=1080&region=100,200,300,400", nil)
+	if resp.Code != 200 {
+		t.Fatalf("screenshot options HTTP %d: %s", resp.Code, resp.Body)
+	}
+	wantOpts := machine.DesktopScreenshotOptions{
+		DisplayID: "display-2",
+		MaxWidth:  1920,
+		MaxHeight: 1080,
+		Region:    &v1.DesktopRect{X: 100, Y: 200, Width: 300, Height: 400},
+	}
+	if !reflect.DeepEqual(f.lastOpts, wantOpts) {
+		t.Fatalf("parsed opts %+v, want %+v", f.lastOpts, wantOpts)
+	}
+	for key, want := range map[string]string{
+		"X-Desktop-Width":          "960",
+		"X-Desktop-Height":         "540",
+		"X-Desktop-Display-Id":     "display-2",
+		"X-Desktop-Display-Width":  "3840",
+		"X-Desktop-Display-Height": "2160",
+		"X-Desktop-Scale-Factor":   "1.5",
+		"X-Desktop-Region":         "100,200,300,400",
+	} {
+		if got := resp.Header().Get(key); got != want {
+			t.Fatalf("header %s = %q, want %q", key, got, want)
+		}
+	}
+
+	for _, bad := range []string{
+		"maxWidth=100",
+		"maxWidth=4000",
+		"maxWidth=abc",
+		"maxWidth=640&maxWidth=800",
+		"maxHeight=100",
+		"maxHeight=3000",
+		"region=1,2,3",
+		"region=1,2,3,4,5",
+		"region=a,2,3,4",
+		"region=-1,0,100,100",
+		"region=0,0,0,100",
+		"region=600,0,500,100",
+		"region=0,600,100,500",
+		"displayId=a&displayId=b",
+	} {
+		badResp := authenticatedPreviewRequest(s, "GET", base+"?"+bad, nil)
+		if badResp.Code != 400 {
+			t.Fatalf("accepted invalid screenshot query %q: %d %s", bad, badResp.Code, badResp.Body)
+		}
+	}
+}

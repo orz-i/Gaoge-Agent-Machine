@@ -42,34 +42,49 @@ func hostResolveBackground(window uintptr, element *DesktopResolvedElement, acti
 		}
 		return hostBackgroundNative(element.NativeHandle, action, display, fw, fh)
 	}
+	hwnd, err := hostResolveBackgroundWindow(window, element, action)
+	if err != nil {
+		return hostBackgroundTarget{}, err
+	}
+	point, err := hostResolveBackgroundPoint(element, action, display, fw, fh)
+	if err != nil {
+		return hostBackgroundTarget{}, err
+	}
+	hwnd = hostBackgroundChild(hwnd, point)
+	client := point
+	if hostCall(hostUser32, "ScreenToClient", hwnd, uintptr(unsafe.Pointer(&client))) == 0 {
+		return hostBackgroundTarget{}, ErrDesktopElementStale
+	}
+	return hostBackgroundTarget{hwnd: hwnd, client: client, screen: point}, nil
+}
+
+func hostResolveBackgroundWindow(window uintptr, element *DesktopResolvedElement, action v1.DesktopAction) (uintptr, error) {
 	if element != nil {
 		window = element.WindowHandle
 	}
 	if window == 0 {
 		displays, err := EnumDisplays()
 		if err != nil {
-			return hostBackgroundTarget{}, err
+			return 0, err
 		}
 		active, items, err := ListVisibleWindows(displays)
 		if err != nil {
-			return hostBackgroundTarget{}, err
+			return 0, err
 		}
 		window = uiaTargetWindow(DesktopElementQuery{WindowID: action.WindowID, WindowTitle: action.WindowTitle}, active, items)
 	}
 	if window == 0 || hostCall(hostUser32, "IsWindow", window) == 0 {
-		return hostBackgroundTarget{}, ErrDesktopElementStale
+		return 0, ErrDesktopElementStale
 	}
-	point := hostBackgroundScreenPoint(action, display, fw, fh)
-	if element != nil && action.X == 0 && action.Y == 0 {
+	return window, nil
+}
+
+func hostResolveBackgroundPoint(element *DesktopResolvedElement, action v1.DesktopAction, display v1.DesktopDisplay, fw, fh int) (hostWinPoint, error) {
+	if element != nil && action.X == 0 && action.Y == 0 && action.CoordSpace == "" {
 		b := element.Element.Bounds
-		point = hostWinPoint{x: int32(b.X + b.Width/2), y: int32(b.Y + b.Height/2)}
+		return hostWinPoint{x: int32(b.X + b.Width/2), y: int32(b.Y + b.Height/2)}, nil
 	}
-	hwnd := hostBackgroundChild(window, point)
-	client := point
-	if hostCall(hostUser32, "ScreenToClient", hwnd, uintptr(unsafe.Pointer(&client))) == 0 {
-		return hostBackgroundTarget{}, ErrDesktopElementStale
-	}
-	return hostBackgroundTarget{hwnd: hwnd, client: client, screen: point}, nil
+	return hostBackgroundScreenPoint(action, display, fw, fh)
 }
 
 func hostBackgroundElementWindow(element DesktopResolvedElement) error {
@@ -82,8 +97,12 @@ func hostBackgroundElementWindow(element DesktopResolvedElement) error {
 	return nil
 }
 
-func hostBackgroundScreenPoint(action v1.DesktopAction, display v1.DesktopDisplay, fw, fh int) hostWinPoint {
-	return hostWinPoint{x: int32(display.X + hostPhysicalOffset(action.X, fw, display.Width)), y: int32(display.Y + hostPhysicalOffset(action.Y, fh, display.Height))}
+func hostBackgroundScreenPoint(action v1.DesktopAction, display v1.DesktopDisplay, fw, fh int) (hostWinPoint, error) {
+	physX, physY, err := resolveDesktopPoint(action.X, action.Y, action.CoordSpace, fw, fh, display)
+	if err != nil {
+		return hostWinPoint{}, err
+	}
+	return hostWinPoint{x: int32(physX), y: int32(physY)}, nil
 }
 
 func hostBackgroundNative(hwnd uintptr, action v1.DesktopAction, display v1.DesktopDisplay, fw, fh int) (hostBackgroundTarget, error) {
@@ -99,8 +118,12 @@ func hostBackgroundNative(hwnd uintptr, action v1.DesktopAction, display v1.Desk
 	if hostCall(hostUser32, "ClientToScreen", hwnd, uintptr(unsafe.Pointer(&screen))) == 0 {
 		return hostBackgroundTarget{}, ErrDesktopElementStale
 	}
-	if action.X != 0 || action.Y != 0 {
-		screen = hostBackgroundScreenPoint(action, display, fw, fh)
+	if action.X != 0 || action.Y != 0 || action.CoordSpace != "" {
+		var err error
+		screen, err = hostBackgroundScreenPoint(action, display, fw, fh)
+		if err != nil {
+			return hostBackgroundTarget{}, err
+		}
 		client = screen
 		if hostCall(hostUser32, "ScreenToClient", hwnd, uintptr(unsafe.Pointer(&client))) == 0 {
 			return hostBackgroundTarget{}, ErrDesktopElementStale

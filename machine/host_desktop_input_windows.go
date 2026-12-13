@@ -165,8 +165,17 @@ func (w *hostWindowsDriver) execute(ctx context.Context, action v1.DesktopAction
 }
 
 func (w *hostWindowsDriver) hostDrag(ctx context.Context, action v1.DesktopAction, display v1.DesktopDisplay, fw, fh int, dispatch func(func() error) error) error {
+	startX, startY, err := resolveDesktopPoint(action.X, action.Y, action.CoordSpace, fw, fh, display)
+	if err != nil {
+		return err
+	}
+	endX, endY, err := resolveDesktopPoint(action.EndX, action.EndY, action.CoordSpace, fw, fh, display)
+	if err != nil {
+		return err
+	}
 	start := action
 	start.Kind, start.Button = "down", nonempty(action.Button, "left")
+	start.CoordSpace, start.X, start.Y = "screen", float64(startX), float64(startY)
 	if err := dispatch(func() error { return w.hostMouseAction(start, display, fw, fh) }); err != nil {
 		return err
 	}
@@ -177,11 +186,12 @@ func (w *hostWindowsDriver) hostDrag(ctx context.Context, action v1.DesktopActio
 		if err := waitHostDesktop(ctx, 12); err != nil {
 			return err
 		}
-		move := v1.DesktopAction{Kind: "move", X: action.X + (action.EndX-action.X)*step/12, Y: action.Y + (action.EndY-action.Y)*step/12}
+		px, py := hostInterpolateDragPoint(startX, startY, endX, endY, step, 12)
+		move := v1.DesktopAction{Kind: "move", CoordSpace: "screen", X: float64(px), Y: float64(py)}
 		if err := dispatch(func() error { return w.hostMouseAction(move, display, fw, fh) }); err != nil {
 			return err
 		}
 	}
-	start.Kind, start.X, start.Y = "up", action.EndX, action.EndY
+	start.Kind, start.X, start.Y = "up", float64(endX), float64(endY)
 	return dispatch(func() error { return w.hostMouseAction(start, display, fw, fh) })
 }

@@ -184,11 +184,15 @@ func (d *HostDesktop) storeDesktopElements(result DesktopAccessibilityResult) []
 	d.invalidateDesktopElements()
 	d.elements = make(map[string]DesktopResolvedElement, len(result.Elements))
 	d.elementsEpoch, d.elementsRevision = d.controlEpoch, d.displayRevision
+	display, hasDisplay := findHostDisplay(d.state.Displays, d.state.DisplayID)
 	elements := make([]v1.DesktopUIElement, 0, len(result.Elements))
 	for _, target := range result.Elements {
 		// Apply privacy at the shared boundary as well as inside each OS engine.
 		if target.Element.Password {
 			target.Element.Value = ""
+		}
+		if hasDisplay == nil && target.Element.NormBounds == nil {
+			target.Element.NormBounds = desktopNormBounds(target.Element.Bounds, display)
 		}
 		d.elements[target.Element.Ref] = target
 		elements = append(elements, target.Element)
@@ -220,6 +224,10 @@ func cloneDesktopElements(elements []v1.DesktopUIElement) []v1.DesktopUIElement 
 		if e.FrameBounds != nil {
 			bounds := *e.FrameBounds
 			e.FrameBounds = &bounds
+		}
+		if e.NormBounds != nil {
+			normBounds := *e.NormBounds
+			e.NormBounds = &normBounds
 		}
 		if e.Expanded != nil {
 			expanded := *e.Expanded
