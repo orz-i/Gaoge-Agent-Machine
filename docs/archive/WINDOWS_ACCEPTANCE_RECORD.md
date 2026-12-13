@@ -81,7 +81,7 @@ GAM-20 原始验收未覆盖外层 Job 约束；本轮后续只补测下述两�
 推广为对所有 Job 嵌套/脱离组合的结论。arm64 和 macOS 的交叉编译不计作原生运行。
 本记录冻结于 GAM-20 验收时；当时 TLS 私钥 ACL 与 GAM-21 尚未覆盖。后续 M6
 收口补上 TLS 私钥私有性检查及正反测试，并实测 Windows Operation 迟到 worker
-与同 ID 新预留、普通/nested Job 关闭的观察结果，详见[规划收口记录](PLAN.md)。
+与同 ID 新预留、普通/nested Job 关闭的观察结果，详见[规划收口记录](../PLAN.md)。
 GAM-21 只读评估见[Windows 桌面评估](WINDOWS_DESKTOP_EVALUATION.md)。ReFS 128 位
 文件身份等平台补测仍未完成，不属于本轮 GAM-20 阻塞项。
 

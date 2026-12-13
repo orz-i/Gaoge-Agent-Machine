@@ -77,7 +77,7 @@ Remove-Item Env:GAM_WORKBENCH_SERVER_BINARY
 ```
 
 该测试只在临时工作区和私有状态目录启动独立前台 CLI 进程，并在结束时回收；不安装
-OS 服务、不使用用户默认配置，也不启动真实 GUI。覆盖范围见下文和[验收记录](../docs/WORKBENCH_ACCEPTANCE.md)。
+OS 服务、不使用用户默认配置，也不启动真实 GUI。覆盖范围见下文和[验收记录](../docs/archive/WORKBENCH_ACCEPTANCE.md)。
 
 插件原生库测试可通过 MyGo 测试验证其发布 manifest 的下载和 SHA-256；测试库缺失或
 不匹配时会报错，不能忽略错误：
@@ -214,7 +214,7 @@ go run ./cmd/portable -arch amd64
   验收，执行 workbench 全模块 `go test -mod=readonly -race -count=1 ./...`；workbench 全模块
   vet、严格 lint 和 root quality lint 通过，lint 零问题。Linux amd64 / Darwin arm64 的
   `CGO_ENABLED=0 go build -mod=readonly ./...` 通过，仅编译，未执行。
-- [布局审查](../docs/WORKBENCH_LAYOUT_REVIEW.md)记录独立布局树已完成并获审查接受的
+- [布局审查](../docs/archive/WORKBENCH_LAYOUT_REVIEW.md)记录独立布局树已完成并获审查接受的
   48 场景矩阵：两种逻辑尺寸、四档 Tester scale。最终组合重跑了提交的全部测试，包括
   `TestWorkbenchTaskColumnsAtSupportedSizes` 在 scale 1 / 1.25 / 1.5 / 2 下从 1180×780
   resize 到 900×640 的任务列 bounds 回归；没有在整合树重跑完整 48 场景 overlay。
@@ -226,7 +226,7 @@ go run ./cmd/portable -arch amd64
   workflow 已通过本地检查，托管 CI 尚未运行。临时前台服务的启动和认证关闭已验收；
   OS 服务安装 / 后台启停、开机或登录自启、账号登录流程仍未验收。上述控制器测试不代表
   真实 GUI、IME、DPI / 多屏或系统选择器人工验收通过。
-  完整命令、历史门禁和验证边界见 [验收记录](../docs/WORKBENCH_ACCEPTANCE.md)。
+  完整命令、历史门禁和验证边界见 [验收记录](../docs/archive/WORKBENCH_ACCEPTANCE.md)。
 
 工作台无全局注册、服务安装、browser shell 或本地 terminal process。所有生成的
 `bin/`、`build/`、`dist/` 和 MyGo Windows staging 文件由 `.gitignore` 排除。

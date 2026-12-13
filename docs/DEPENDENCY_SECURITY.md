@@ -1,6 +1,6 @@
 # Go 工具链与依赖安全基线
 
-核验日期：2026-12-02。起点为 `206ab5262900e3ed50f7aec5e96c35c82a357d33`；首轮最终验证针对验收时尚未提交的治理工作树，分段提交及 `e9c14ec` 提交后本地补验见 [治理验收记录](QUALITY_ACCEPTANCE.md)。依赖修改仅涉及 `go.mod`、`go.sum`，本文记录修复选择、兼容性与验收范围。
+核验日期：2026-12-02。起点为 `206ab5262900e3ed50f7aec5e96c35c82a357d33`；首轮最终验证针对验收时尚未提交的治理工作树，分段提交及 `e9c14ec` 提交后本地补验见 [治理验收记录](archive/QUALITY_ACCEPTANCE.md)。依赖修改仅涉及 `go.mod`、`go.sum`，本文记录修复选择、兼容性与验收范围。
 
 ## 固定版本与修复依据
 
@@ -95,7 +95,7 @@ Windows 交叉 Linux 得到相同文件、行列和诊断；交叉 Darwin 报 `m
 
 这次最终回归显式设置 `GAM_SERVER_BINARY` 为本次 Go 1.27.4 重新生成的 `gam-final-security-windows-amd64.exe`，同时设置 `GAM_BROWSER_EXECUTABLE` 为上述 Edge，执行 `go test -race -count=1 -timeout 240s -json ./...`。它是独立于主线 `quality test` 默认快测的额外验收；integration 包 28.51 秒、machine 包 33.57 秒。共跳过 14 个测试：12 项仍缺环境的外部能力入口，以及 `TestWindowsTTYHelper`、`TestWindowsLockHelper` 两个仅供辅助进程调用的入口；没有把无测试文件的 api/v1 包计入测试跳过数。首轮暴露的 ACL、已退出进程清理和重启前旧 client 问题，由对应代码 owner 修复后均在本轮验证通过。
 
-本节首轮尚未满足的外部验收包括 Docker/guest/desktop、物理双设备、Linux 浏览器/服务及 macOS 原生运行。`e9c14ec` 续接已补齐 Linux 浏览器、真实服务、Docker/guest/desktop/本机远程节点专项及完整统一能力入口，其余边界见最新 [治理验收记录](QUALITY_ACCEPTANCE.md)。交叉构建或静态扫描不代表这些运行验收已完成。已有 `dist/`、已部署二进制及容器没有在本子任务中替换，发布时需以修补工具链重新生成并检查构建信息。
+本节首轮尚未满足的外部验收包括 Docker/guest/desktop、物理双设备、Linux 浏览器/服务及 macOS 原生运行。`e9c14ec` 续接已补齐 Linux 浏览器、真实服务、Docker/guest/desktop/本机远程节点专项及完整统一能力入口，其余边界见最新 [治理验收记录](archive/QUALITY_ACCEPTANCE.md)。交叉构建或静态扫描不代表这些运行验收已完成。已有 `dist/`、已部署二进制及容器没有在本子任务中替换，发布时需以修补工具链重新生成并检查构建信息。
 
 ## Linux 原生产品补充验证
 
@@ -113,7 +113,7 @@ golangci-lint 由真实 Go 1.27.4 执行 `go install github.com/golangci/golangc
 主线收尾已修正这些工具告警。随后使用真实 Go 1.27.4 驱动完成 Windows 全仓、
 Linux/amd64 与 Darwin/arm64 交叉全仓严格 lint，均为 **0 issues**；相应 JSON 位于
 `.cache/quality/reports/lint.json`、`lint-linux.json`、`lint-darwin.json`。
-最终统一入口及六目标制品扫描结果另见 [治理验收记录](QUALITY_ACCEPTANCE.md)。
+最终统一入口及六目标制品扫描结果另见 [治理验收记录](archive/QUALITY_ACCEPTANCE.md)。
 
 这轮使用统一入口的默认能力集，17 个跳过项全部为显式外部能力入口：integration 的 BrowserService、DesktopService、RemoteAcceptance、RemoteAcceptanceFixture、RemoteDockerNode、RemoteService、ServerProcess，以及 machine 的 BrowserAcceptance、DockerDesktopFixture、DockerGuestFiles、DockerOperations、DockerPolicyEngine、DockerPolicyRejectImageVolumes、DockerScopeEngine、DockerTerminalInputDoesNotBlockLease、DockerTerminalLease、DockerLifecycle。具体原因保存在 JSON 日志，均为缺少相应 `GAM_*` 验收配置。本轮未运行 Docker、远程物理设备或 Linux 浏览器/服务能力验收；不将这些 skip 当作完成。
 
@@ -146,7 +146,7 @@ Linux/amd64 与 Darwin/arm64 交叉全仓严格 lint，均为 **0 issues**；相
 及 Chrome **145.0.7632.159** 的两个浏览器/服务顶层测试，均取得 exact pass、
 0 fail、0 skip；服务进程 counters 独立保留，不并入快速测试覆盖率。
 Windows 完整统一入口亦在显式原始基准 `206ab52` 下重新通过，模块完整性、整洁性、
-源码及新原生制品扫描均成功。新证据路径见 [治理验收记录](QUALITY_ACCEPTANCE.md)。
+源码及新原生制品扫描均成功。新证据路径见 [治理验收记录](archive/QUALITY_ACCEPTANCE.md)。
 现有 Docker Desktop 正常启动后，11 个 Docker/guest/desktop/本机远程节点指定测试
 均通过；随后完整 `quality capabilities` 退出 0，17 个指定能力入口全部 exact pass。
 原有镜像和卷保留，临时资源清理；这些本机 fixture 结果不替代物理双设备验收。

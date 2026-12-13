@@ -6,15 +6,15 @@ GAS, Gaoge, or any model provider.
 
 See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/API.md).
 
-## Version and current outlets
+## Version and components
 
-| Outlet | Path / Artifact | Current version / status |
+| Component | Path / Artifact | Current version / status |
 |---|---|---|
-| Go CLI & Machine Server | `cmd/gam`, `machine/`, `client/` | `gam version` reports `0.4.0` on untagged `main` (tagged pre-releases: `v0.1.0-rc.1`–`v0.3.0-rc.3`). M6 native Windows preparation is recorded in [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md); `main` also includes the `api/v1` schema decoupling and Windows WSLC backend. |
-| Protocol & JSON Schema | `api/v1/`, [api/v1/schema.json](api/v1/schema.json) | `v1` wire protocol (stdlib-only Go package; compiles for `GOOS=wasip1/wasm` and `GOOS=js/wasm`, exports `v1.SchemaJSON()`). |
-| Container Backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine (`backend: "docker"`) and Windows 11 WSL Containers (`backend: "wslc"`, zero Docker Desktop dependency; verified on `wslc 3.0.5.0`). |
-| Computer Capabilities | `internal/server/computer.go`, [docs/COMPUTER.md](docs/COMPUTER.md) | Ephemeral Browser (fresh local Chromium profile) and Linux Desktop Guest (private Xvfb + Tk editor) sessions, plus private-node mTLS. |
-| Semantic Computer (M7 / v0.5) | Planned (`GAM-22`–`GAM-29`) | Planned in [docs/PLAN.md](docs/PLAN.md#10-m7-语义计算能力v05-规划); not yet implemented. |
+| Go CLI & Machine Server | `cmd/gam/`, `internal/server/`, `machine/` | `gam version` reports `0.4.0`. The [M6 release notes](docs/releases/v0.4.0.md) cover the native Windows preparation baseline. The latest pre-release tag is `v0.3.0-rc.3`. |
+| Protocol & Go client | `api/v1/`, `client/` | The standalone `api/` module defines the v1 wire types and embeds the [JSON Schema](api/v1/schema.json). The client provides HTTP, SSE and terminal WebSocket access. |
+| Windows Workbench | [workbench/README.md](workbench/README.md) | Native MyGo GUI for machines, workspaces, files, tasks and terminals. Connects to a running GAM service. |
+| Container backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine or Windows 11 WSL Containers. WSLC runs without Docker Desktop. |
+| Computer sessions | [docs/COMPUTER.md](docs/COMPUTER.md) | Local Chromium, opt-in Windows host desktop with UI Automation (UIA), and Linux desktop guest with private Xvfb and Tk. See the [M7 plan](docs/PLAN.md#10-m7-语义计算能力v05-规划) for remaining v0.5 work. |
 
 ## Platforms
 
@@ -22,17 +22,19 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
 - **Windows 10/11 hosts** (`amd64` verified natively on Windows 11; Windows 10 and `arm64` remain follow-up validation) are supported in M6:
   - Local processes run in Job Objects, local terminals use ConPTY, private state/token/TLS key files are enforced with Windows ACLs, and durable Operations run in detached workers.
   - Linux OCI containers run natively through either **Docker Desktop (Linux engine)** or **Windows WSL Containers (`wslc >= 2.9.3`, zero Docker Desktop)**; see [Container Machine](#container-machine) and [Windows quick start](#windows-quick-start-powershell).
-  - **WSL2 (`wsl.exe`) policy:** GAM runs natively as a Linux binary inside WSL2 distributions (verified on WSL2 Rocky Linux) and can be consumed from Windows over the existing Remote Machine mTLS protocol; GAM intentionally does not add a Windows-to-WSL-distro driver backend (see [docs/WSL_WSLC_EVALUATION.md](docs/WSL_WSLC_EVALUATION.md)).
-  - See [docs/PLAN.md](docs/PLAN.md#9-m6-windows-原生支持v04-已收口范围), [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md), and [docs/WINDOWS_ACCEPTANCE_RECORD.md](docs/WINDOWS_ACCEPTANCE_RECORD.md).
+  - **WSL2 distributions** run the Linux GAM binary directly. Windows clients can connect over the Remote Machine mTLS protocol. See the archived [WSL and WSLC evaluation](docs/archive/WSL_WSLC_EVALUATION.md).
+  - See the [M6 plan](docs/PLAN.md#9-m6-windows-原生支持v04-已收口范围), [release notes](docs/releases/v0.4.0.md), and [Windows acceptance record](docs/archive/WINDOWS_ACCEPTANCE_RECORD.md).
 
 ## Development
 
-Go 1.26 or newer; release builds and quality checks use Go 1.27.4. Keep local credentials, token files, TLS private keys,
+The root and API modules require Go 1.26 or newer. Workbench requires Go 1.27.3
+or newer. All three specify toolchain Go 1.27.4. Keep local credentials, token files, TLS private keys,
 workspace data, and operation state outside the repository. The examples use
 operator-selected paths and generate test credentials at runtime.
 
 ```sh
 go test ./...
+go -C api test ./...
 go build ./cmd/gam
 go run ./cmd/gam version
 ```
@@ -52,14 +54,23 @@ coverage; `build` verifies all six OS/architecture targets. Reports and local
 tools live in `.cache/quality/`. See [the quality guide](docs/QUALITY.md) for
 coverage comparisons, CI requirements, and capability acceptance.
 
-## Protocol and JSON Schema (`api/v1`)
+## Go modules and dependencies
 
-The versioned v1 wire contracts live in [`api/v1`](api/v1/types.go) and depend
-only on the Go standard library (`embed`, `time`). The package compiles cleanly
-for `GOOS=wasip1 GOARCH=wasm` and `GOOS=js GOARCH=wasm`, and embeds the
-canonical JSON Schema at [api/v1/schema.json](api/v1/schema.json) (returned by
-`v1.SchemaJSON()`). `machine/` retains Go type aliases for compatibility. See
-[docs/API.md](docs/API.md).
+- The [protocol module](api/go.mod) is `github.com/orz-i/Gaoge-Agent-Machine/api`
+  with zero external dependencies. Import `github.com/orz-i/Gaoge-Agent-Machine/api/v1`
+  for wire types, shared validation and `v1.SchemaJSON()`. The package also targets
+  `wasip1/wasm` and `js/wasm`. The standalone TypeScript `web/` runtime is retired.
+- The [root module](go.mod) contains both `client/` and `machine/`. The client
+  imports `api/v1` directly. Both the client and Workbench build without
+  `machine/`, the Docker Engine SDK or chromedp.
+  `machine/` keeps compatibility aliases and delegates to `machine/browser`
+  and `machine/hostdesktop`. Shared errors and Windows Job Object setup live
+  under `machine/internal/`. The WSLC backend spans `machine/wslc*.go`.
+- The former top-level `desktop/` GUI module is now
+  [`github.com/orz-i/Gaoge-Agent-Machine/workbench`](workbench/go.mod).
+  See the [Workbench guide](workbench/README.md) for its separate tests and
+  portable build. [Dockerfile.desktop](Dockerfile.desktop) builds the Linux
+  container desktop guest.
 
 ## Local Machine
 
@@ -88,8 +99,8 @@ streaming, search/patch limits, and guest image compatibility.
 
 GAM supports two Linux OCI container backends behind the shared `machine.ContainerBackend` contract:
 
-- **Docker Engine (`--runtime docker`, default; `backend: "docker"`)** on macOS, Linux, and Windows Docker Desktop (Linux engine).
-- **Windows WSL Containers (`--runtime wslc`; `backend: "wslc"`)** on Windows 11 with WSL `2.9.3+` / `3.x` (`wslc.exe`, verified on `3.0.5.0`), running per-user isolated Hyper-V session VMs with **zero Docker Desktop dependency**, zero CGO, and zero third-party SDK dependencies.
+- **Docker Engine** (`--runtime docker`, default) runs on macOS, Linux, and Windows Docker Desktop (Linux engine). Docker Machine records report `backend: "container"`.
+- **Windows WSL Containers** (`--runtime wslc`, `backend: "wslc"`) use `wslc.exe` on Windows 11 with WSL `2.9.3+` (verified on `3.0.5.0`). The backend runs in per-user Hyper-V session VMs and requires no Docker Desktop, CGO or third-party container SDK.
 
 ### Docker Engine (`--runtime docker`)
 
@@ -156,7 +167,8 @@ The guest image reuses the local file and operation CLI. Generic Linux images
 supporting `sh`/`sleep` can run direct commands; guest file, durable operation,
 and interactive PTY APIs require GAM in the image. Images declaring Docker
 `VOLUME`s are rejected on both backends. Machines default to 1 CPU, 512 MiB RAM,
-128 PIDs, network `none`, and 64 MiB each for `/tmp` and `/dev/shm`. Override on
+network `none`, and 64 MiB each for `/tmp` and `/dev/shm`. Docker also defaults
+to 128 PIDs. Override on
 `container create` with `--nano-cpus`, `--memory`, `--pids`, `--network`,
 `--tmpfs`, and `--shm` (byte-based size flags). Explicit `bridge` enables
 ordinary container networking, not an egress allowlist. Containers run as UID 0
@@ -171,7 +183,7 @@ Backend-specific resource and kernel differences:
   - Supports OS-enforced workspace hard disk quotas via `--wslc-workspace-vhd-bytes` (`vhd` volume driver).
   - WSL2 kernel leaves `memory.swap.max=max` (swap is not capped by cgroup).
   - WSLC CLI has no `--pids-limit`, and root bypasses `RLIMIT_NPROC`. Execution is denied unless `--wslc-allow-unbounded-pids` explicitly accepts **no PID limit**. Explicit `PidsLimit` requests are always rejected, not silently ignored.
-  - WSLC CLI has no `--security-opt no-new-privileges` or `--init`; GAM sets `GAM_GUEST_NO_NEW_PRIVS=1` so guest workers atomically apply Linux `PR_SET_NO_NEW_PRIVS` across all OS threads before spawning workloads (covering durable operations, PTY terminals, desktops, and all `gam serve` endpoints). Direct `WSLC.Run` (`gam container run --runtime wslc`) bypasses `gam-guest` and therefore runs with `NoNewPrivs=0`. See [docs/WSL_WSLC_EVALUATION.md](docs/WSL_WSLC_EVALUATION.md).
+  - WSLC CLI has no `--security-opt no-new-privileges` or `--init`. GAM sets `GAM_GUEST_NO_NEW_PRIVS=1` so guest workers apply Linux `PR_SET_NO_NEW_PRIVS` across all OS threads before spawning workloads. Direct `WSLC.Run` (`gam container run --runtime wslc`) bypasses `gam-guest` and therefore runs with `NoNewPrivs=0`. See the [archived WSLC evaluation](docs/archive/WSL_WSLC_EVALUATION.md).
 
 ## Durable operations
 
@@ -229,8 +241,9 @@ To enable container Machines, rebuild the GAM guest and add `--docker-scope pers
 - **Windows WSLC, trusted workloads without PID isolation only:** `--container-runtime wslc --wslc-allow-unbounded-pids --docker-scope personal --image gaoge-agent-machine:wslc-dev` (optionally `--wslc-session <name>` and `--wslc-workspace-vhd-bytes 67108864`). Without explicit acceptance of unbounded processes, server startup fails.
 
 Use a stable scope when restarting the service. Only allowlisted images and
-resources belonging to that scope are exposed. The Go Client is in `client/`;
-the protocol is described in [docs/API.md](docs/API.md). Durable operations
+resources belonging to that scope are exposed. For conditional file writes,
+send `If-Match-SHA256` on uploads or `if_match_sha256` in a patch body.
+See [the file API](docs/API.md#json-and-file-api) for Go client support. Durable operations
 survive a service restart; interactive PTY connections close on disconnect. Use
 the current guest image for container PTY and WSLC `NoNewPrivs` hardening. A
 systemd user-unit example is in `deploy/gam.service`.
@@ -331,23 +344,28 @@ These use trusted preloaded `node:24-bookworm-slim` and `postgres:16-alpine`
 images by default and build disposable guests from the current source.
 `verify-v03.ps1` includes `verify-v02.ps1` and the Docker remote-node fixture;
 it requires a real browser and desktop guest. Optional follow-up
-[physical two-device acceptance](docs/REMOTE_ACCEPTANCE.md) with Windows as
+[physical two-device acceptance](docs/archive/REMOTE_ACCEPTANCE.md) with Windows as
 the Server is recorded separately from these local checks.
 
-## Computer capabilities (M4 / v0.3)
+## Computer capabilities
 
-The initial Browser API supports a fresh local Chromium profile, navigation,
-page text, form actions and screenshots. The dedicated Linux desktop guest
-provides a private X display, initial graphical editor, PNG screenshots,
-input and explicit control transfer. See [docs/COMPUTER.md](docs/COMPUTER.md)
-for the resource session API, capability limits and trusted-node TLS setup.
-Windows host desktop preview and input are available with the explicit
-`--allow-host-desktop` flag on `serve`, `connect`, and daemon installation.
-This pure-Go engine shares live JPEG frames, supports manual takeover, and
-requires a fresh observation after handing control back to the agent.
-Windows Workbench application automation (UIA) is evaluated separately in
-[docs/WINDOWS_DESKTOP_EVALUATION.md](docs/WINDOWS_DESKTOP_EVALUATION.md) and
-is not implemented.
+Check each Machine's `browser` and `desktop` flags before opening a session.
+The server and Go client limit HTTP PNG screenshots to 16 MiB
+(`v1.MaxScreenshotBytes`).
+
+- **Browser** sessions use a fresh local Chromium profile and support DOM
+  snapshots, element references and form actions. With `BrowserAction.Clear`
+  omitted, `fill` replaces text and `type` appends it.
+- **Windows host desktop** access requires `--allow-host-desktop` on `serve`,
+  `connect` or daemon installation. It supports display selection, region
+  screenshots, UIA element queries and actions on the interactive desktop.
+- **Linux desktop guests** run a private X display and a Tk editor. Transfer
+  control with `mode` and use the returned token for input.
+
+Browser and Windows host desktop sessions use `owner` for manual takeover
+and share live JPEG frames across viewers. After handback, capture a fresh
+observation before sending input. See [Computer capabilities](docs/COMPUTER.md)
+for the session API and trusted-node TLS setup.
 
 ```sh
 ./scripts/build-desktop.sh gaoge-agent-machine:desktop-dev
@@ -360,9 +378,8 @@ The v0.3 acceptance script requires both real capabilities and includes a
 cross-network mTLS node test (`./scripts/verify-remote-node.sh`). Physical
 two-device acceptance has also passed from a Windows/WSL2 client to a native
 macOS server, including operation recovery after a dedicated service restart;
-see the [acceptance record](docs/REMOTE_ACCEPTANCE_RECORD.md).
-The API provides live preview; a Workbench GUI viewer is separate.
-The opt-in [physical two-device procedure](docs/REMOTE_ACCEPTANCE.md) uses
+see the [acceptance record](docs/archive/REMOTE_ACCEPTANCE_RECORD.md).
+The opt-in [physical two-device procedure](docs/archive/REMOTE_ACCEPTANCE.md) uses
 `scripts/verify-remote-acceptance.sh` with private runtime configuration and
 an operator-controlled restart of the dedicated remote service.
 

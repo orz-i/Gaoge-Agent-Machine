@@ -103,7 +103,7 @@ CLI，运行跨进程 WebSocket/PTy、mTLS 和本机远程 fixture，独立保�
 `verify-v03.sh`，预检真实浏览器与桌面镜像，复用 Docker/Browser/Desktop/远程节点
 验收。保存原始测试 JSON，并要求每个指定顶层测试的 pass 事件；缺失、skip 或能力
 环境缺失即失败。常规测试允许报告 capability skip；物理双设备验收
-继续使用 `docs/REMOTE_ACCEPTANCE.md` 的显式设备流程，发版前保存实际结果。
+继续使用[双设备验收手册](archive/REMOTE_ACCEPTANCE.md)的显式设备流程，发版前保存实际结果。
 
 合并汇总检查 `Quality / gate` 对失败、取消和非预期 skipped 都返回失败。
 仓库管理员应将它设为受保护分支和 merge queue 的 required check。workflow 文件
@@ -123,6 +123,6 @@ PATH Go 分析新版标准库。成功设置 `GOTOOLCHAIN` 不能替代实际驱
 
 初始数据及规则取舍保留在 [调研报告](CODE_QUALITY_GOVERNANCE.md)，依赖修复与专项
 验收见 [安全基线记录](DEPENDENCY_SECURITY.md)。本轮最终检查结果及分段提交记录见
-[治理验收记录](QUALITY_ACCEPTANCE.md)。纯格式化提交 `0e4c4a7` 已登记到
+[治理验收记录](archive/QUALITY_ACCEPTANCE.md)。纯格式化提交 `0e4c4a7` 已登记到
 `.git-blame-ignore-revs`；可用 `git blame --ignore-revs-file .git-blame-ignore-revs <path>`
 查看跳过该提交的行历史。依赖、各核心模块、脚本工具和 CI 分别提交，便于独立审阅。

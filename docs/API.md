@@ -1,12 +1,14 @@
 # Machine Service v1
 
-GAM serves a single trusted operator. Plain HTTP accepts literal loopback addresses only. An explicitly configured private listener can use mutual TLS with operator-managed certificates; see [COMPUTER.md](COMPUTER.md). Every API request (including WebSocket upgrade) requires an `Authorization: Bearer` token from the configured private token file. `GET /healthz` only returns readiness. There is no browser-origin (CORS) support or public multi-tenant boundary.
+GAM serves a single trusted operator. Plain HTTP accepts literal loopback addresses only. An explicitly configured private listener can use [mutual TLS](COMPUTER.md#explicit-trusted-node-transport) with operator-managed certificates. Each `/v1` request, including a direct WebSocket upgrade, requires `Authorization: Bearer <token>`. The unauthenticated `GET /healthz` returns `status`, `os`, `arch` and `defaultShell`.
 
-The service binds one explicitly configured local workspace under the ID `local` (`backend: "local"`) and/or a scoped container backend (`--container-runtime docker` by default, `backend: "docker"`; or `--container-runtime wslc` on Windows 11 with WSL `>= 2.9.3`, `backend: "wslc"`). Scoped container resources persist in engine/volume labels under `--docker-scope`; the runtime, scope, optional WSLC options (`--wslc-session`, `--wslc-workspace-vhd-bytes`), and preloaded `--image` allowlist are startup configuration. Full 64-hex container IDs and scoped workspace volume names (`gam-workspace-<32-hex>`) are required; callers cannot select a daemon/session, host path, bind mount, or unrestricted image. The operator retains control of the container engine. The HTTP service adds no Agent execution state, database or scheduler.
+The service can bind a trusted local workspace as `local`, a scoped container runtime, or both. `--container-runtime` selects `docker` (default) or `wslc`. The built-in Docker backend reports `backend: "container"` on Machine records, while WSLC reports `backend: "wslc"`. The operator sets `--docker-scope`, the preloaded `--image` allowlist and any WSLC options at startup. Container and volume labels preserve scope ownership. Requests use full 64-hex container IDs and scoped workspace names (`gam-workspace-<32-hex>`). Callers cannot select a daemon, session, host path, bind mount or unrestricted image.
 
 ## Protocol package and JSON Schema (`api/v1`)
 
-The `github.com/orz-i/Gaoge-Agent-Machine/api/v1` package contains the wire types and shared validation. Its standard-library-only module starts at [`api/go.mod`](../api/go.mod) because Go reserves module path version suffixes for `/v2` and higher. Run `go -C api/v1 test ./...` to check the protocol independently. The package supports native targets, `GOOS=wasip1 GOARCH=wasm`, and `GOOS=js GOARCH=wasm`. `machine/` preserves Go type aliases for backward compatibility.
+[`api/go.mod`](../api/go.mod) declares the standalone module `github.com/orz-i/Gaoge-Agent-Machine/api` with zero external dependencies. Import `github.com/orz-i/Gaoge-Agent-Machine/api/v1` (package `v1`) for wire types, shared limits and validation. The package uses only the Go standard library and supports native, `wasip1/wasm` and `js/wasm` targets. Run `go -C api test ./...` from the repository root to test it independently.
+
+The [root module](../go.mod) contains the Go client and the machine implementations. `client/` uses `api/v1` directly. The [Workbench module](../workbench/go.mod) consumes the client and the protocol. Neither imports `machine/` or pulls in its Docker Engine or chromedp dependencies. Existing Go callers can use aliases such as `machine.Command` and `machine.OperationRequest`.
 
 The canonical machine-readable schema is checked in at [`api/v1/schema.json`](../api/v1/schema.json) and exposed programmatically via `v1.SchemaJSON()`. Shared protocol limits (`x-gam-limits`):
 
@@ -15,7 +17,7 @@ The canonical machine-readable schema is checked in at [`api/v1/schema.json`](..
 - Operation retained output limit: 8 MiB per stream (`stdout` / `stderr`)
 - Per-command receipt output limit: 16 KiB (`16384` bytes) per stream per command (`max_command_result_output_bytes`)
 - Single output chunk limit: 1 MiB (`1048576` bytes)
-- Browser and desktop HTTP screenshot limit: 16 MiB (`16777216` bytes)
+- Browser and desktop HTTP PNG screenshots have a shared 16 MiB limit (`v1.MaxScreenshotBytes`, `max_screenshot_bytes` = `16777216`). Both the server and Go client enforce it.
 
 ## JSON and file API
 
@@ -23,7 +25,7 @@ All routes below are relative to `/v1`. Non-2xx errors contain `code`, `message`
 
 | Method | Route | Request / response |
 |---|---|---|
-| GET | /machines | Machine list (`backend`: `local`, `docker`, or `wslc`) |
+| GET | /machines | `[]v1.Machine` with `backend`, `state` and `terminal`, `browser`, `desktop` capabilities |
 | POST | /machines | `v1.CreateMachine` / `v1.Machine` (container backends: `docker` or `wslc`) |
 | GET | /machines/{id} | `v1.Machine` |
 | POST | /machines/{id}/start or /stop | Container lifecycle (`docker` or `wslc`) |
@@ -44,7 +46,14 @@ Search defaults to literal substring matching. Set `regex: true` for Go RE2 patt
 
 Patch accepts `path`, nonempty `old_text`, `new_text` (empty deletes the match), and optional `replace_all`. No match returns HTTP 409 `conflict` with `old_text not found`. Multiple matches without `replace_all` return HTTP 409 `conflict` with `old_text is ambiguous; provide more context or set replace_all`. Binary files and invalid requests return 400; missing files return 404; input or resulting files larger than 4 MiB return 413 `too_large`. Successful patches preserve file permission bits and publish a synced sibling temporary file by atomic rename; failed patches leave the original intact. Both APIs confine all file access to `os.Root`, reject symbolic path components, and support request cancellation. Docker and WSLC use the same implementation through `gam search-files` / `gam patch-file` in a rebuilt GAM guest image; these commands receive JSON on stdin and the path after `--workspace DIR -- PATH`.
 
-Patches optionally accept `if_match_sha256`; uploads accept the `If-Match-SHA256` header or `if_match_sha256` query parameter (the header takes precedence). Empty values skip the check; other values must be exactly 64 hex characters, case insensitive, or return 400 `invalid_request`. A mismatching hash returns 409 `conflict` with `file modified since last read (sha256 mismatch)`; a checked upload to a missing file also returns 409. Successful patches and uploads return the published content's lowercase `sha256` alongside their existing fields. The Go client adds `UploadChecked(..., ifMatchSHA256)` returning bytes and digest; existing `Upload` callers retain their signature. Native backends add `UploadWithOptions` with `MaxBytes` and `IfMatchSHA256`, retaining `Upload` and `UploadWithLimit`. Container hash checks require a rebuilt GAM guest; unchecked uploads keep their existing guest protocol.
+### Conditional writes
+
+| Operation | SHA-256 precondition | Go client |
+|---|---|---|
+| `PUT /machines/{id}/file?path=...` | The server reads `If-Match-SHA256` first. A missing or empty header falls back to the `if_match_sha256` query parameter. | `UploadChecked` sends a nonempty digest in the query and returns the byte count and digest. `Upload` skips the check. |
+| `POST /machines/{id}/files/patch` | Set `if_match_sha256` in the JSON body. | `PatchFile` uses `v1.PatchFileRequest.IfMatchSHA256`. |
+
+An empty effective value skips the check. Otherwise supply exactly 64 hex characters, case insensitive. Malformed hashes return `400 invalid_request`. A mismatch returns `409 conflict` with `file modified since last read (sha256 mismatch)`. A checked upload to a missing file also returns `409`. Successful writes return the published content's lowercase `sha256`. Native backends expose `UploadWithOptions` with `MaxBytes` and `IfMatchSHA256`. Container checks require a compatible GAM guest.
 
 ## Durable operations
 
@@ -72,7 +81,17 @@ SSE emits `output`, `receipt` or `error` events. Use each stream's `next_offset`
 
 ## Computer capabilities and remote mTLS
 
-Ephemeral Browser (`/v1/machines/{id}/browsers...`, local backend) and Linux Desktop Guest (`/v1/machines/{id}/desktops...`, container backends with a desktop-enabled guest image) routes, control-token leasing, and private-node mTLS transport (`--tls-cert`, `--tls-key`, `--client-ca`) are specified in [COMPUTER.md](COMPUTER.md).
+Use `POST /machines/{id}/browsers` or `POST /machines/{id}/desktops` to open a session. The following requests go to the session's `/control` endpoint. Both `agent` and `manual` are valid values.
+
+| Surface | Request | Go client | Action success |
+|---|---|---|---|
+| Local Chromium | `{"owner":"manual"}` | `BrowserControl` | `200` with `v1.BrowserActionResult` |
+| Windows host desktop (`--allow-host-desktop`) | `{"owner":"manual"}` | `DesktopControl` | `200` with `v1.DesktopActionResult` |
+| Linux container desktop | `{"mode":"manual"}` | `TransferDesktopControl` | `204` with the current `control_token` supplied in the request |
+
+The desktop handler accepts either field for compatibility and rejects conflicting nonempty values. Only container desktop actions require the token. For browser `fill` and `type`, `v1.BrowserAction` declares `Clear *bool`. Omitting `clear` selects replace for `fill` and append for `type`. Explicit `true` replaces and `false` appends for either action.
+
+See [COMPUTER.md](COMPUTER.md) for observation requirements, Windows UI Automation, screencasts, and private-node mTLS (`--tls-cert`, `--tls-key`, `--client-ca`).
 
 ## Deployment and compatibility
 
@@ -157,15 +176,15 @@ saved task, sends this instance-bound shutdown request, and waits for its task
 instances to exit; it returns an error if shutdown cannot be verified. It does
 not terminate process names, PID trees, or detached operation workers.
 
-`--workspace` defaults to the current directory. `--state-dir` defaults to `gam` under the OS user configuration directory and must be private and outside the workspace. `--credentials-file` defaults to `<state-dir>/tunnel-credentials.json`; its JSON keys are `serverURL`, `nodePublicID`, `tunnelToken`, and `tunnelPath`. Credentials are synced and atomically saved with Unix mode 0600 or a protected Windows owner DACL. An explicit `--server` on restart must match the saved origin; pair explicitly to change servers. `--name` is sent only during pairing.
+`--state-dir` defaults to `gam` under the OS user configuration directory and must be private and outside the workspace. When `--workspace` is omitted, `connect` uses the current directory. If that would include the state directory, it tries `gam-workspace` under the user's home directory. `--credentials-file` defaults to `<state-dir>/tunnel-credentials.json` with keys `serverURL`, `nodePublicID`, `tunnelToken`, and `tunnelPath`. Credentials are synced and atomically saved with Unix mode 0600 or a protected Windows owner DACL. An explicit `--server` on restart must match the saved origin. Pair explicitly to change servers. `--name` is sent only during pairing.
 
 `gam connect` also starts one authenticated local management listener using the same `server.Server` instance as the outbound tunnel (or as the entire local-only service). `--local-listen` accepts only a literal loopback IP and numeric port, including port `0`; it defaults to `127.0.0.1:0` so it does not collide with `gam serve`. The selected address is recorded in the private `<state-dir>/management.json` discovery file. That versioned file contains `version`, `instance_id`, `pid`, `process_running`, `local_api {listening,address}`, `tunnel_state`, `started_at`, and `updated_at`; it never contains the outbound tunnel token. The separate private `<state-dir>/local-management-token` file holds the persistent local bearer credential. Both files use the existing private atomic-write checks. A process crash leaves the last snapshot as historical; `gam daemon status` labels it unverified unless it can authenticate to the saved loopback address and match the instance identity.
 
-Authenticated `GET /v1/management/status` returns the public `api/v1.ConnectStatus` contract. `process_running`, `local_api.listening`, and `tunnel_state` are independent facts. Tunnel states are `connecting`, `connected` (only after the WebSocket handshake), `disconnected` (after loss before reconnect), and `stopped` (local-only mode or cancellation/shutdown). Health remains the unauthenticated readiness-only `GET /healthz`; the management status endpoint is authenticated.
+Authenticated `GET /v1/management/status` returns `v1.ConnectStatus` when the connect status provider is configured. `process_running`, `local_api.listening`, and `tunnel_state` are independent facts. Tunnel states are `connecting`, `connected` (only after the WebSocket handshake), `disconnected` (after loss before reconnect), and `stopped` (local-only mode or cancellation/shutdown).
 
 The Go client exposes `Client.ManagementStatus(ctx)` through its normal bearer request path; non-2xx responses return `*client.APIError`. The Workbench attempts discovery in `os.UserConfigDir()/gam` on startup, with an explicit “重新发现本机 GAM” action to retry. Discovery checks the private state directory and uses `connectstate.LoadRuntime` for `<state-dir>/management.json` and `connectstate.LoadToken` for `<state-dir>/local-management-token`. It requires version 1, a running process, a listening literal loopback IP with a nonzero port, and an authenticated live response matching `instance_id`, `pid`, `started_at`, and the saved listener address. Stopped, stale, malformed, missing or non-private state fails closed to the normal setup/empty state. The token stays in the session-only profile and never enters `ProfileInfo`, UI snapshots, logs or workbench persistence. Discovery never reads `<state-dir>/tunnel-credentials.json`; remote profiles are manually configured and HTTPS-only.
 
-Pairing posts `pairingToken`, optional `name`, hostname, `backends: ["local"]`, and the running local machine's capabilities to `/api/v1/machines/tunnel/pair`. The Gaoge `data` envelope supplies the node identity, tunnel token, and connection path. The client then opens WSS using `Authorization: Bearer <tunnelToken>` and `X-GAM-Node-ID`. HTTP/WS requires a literal loopback address or explicit `--allow-insecure-http` for testing. Pairing never follows redirects.
+Pairing posts `pairingToken`, optional `name`, `hostname`, host `os`, `arch`, `defaultShell`, configured `backends` and current `machines` to `/api/v1/machines/tunnel/pair`. Each machine reports its identity, backend, state and capabilities. The Gaoge `data` envelope supplies the node identity, tunnel token, and connection path. The client then opens WSS using `Authorization: Bearer <tunnelToken>` and `X-GAM-Node-ID`. HTTP/WS requires a literal loopback address or explicit `--allow-insecure-http` for testing. Pairing never follows redirects.
 
 The frozen v1 tunnel transports `req_start`, `req_end`, `req_cancel`, `res_start`, and `res_end` as JSON WebSocket text messages with camelCase `streamID`. Binary messages use kind 1 (request) or 2 (response), a big-endian uint16 stream-ID byte length, the UTF-8 stream ID, and at most 64 KiB of raw body payload. Up to 64 concurrent HTTP streams dispatch directly to the GAM handler with a fresh internal bearer token. Request bodies stream through independent pipes; response writes and flushes stream immediately, and `res_end` preserves declared trailers, including `Gam-Error`. Each request queue holds up to 128 chunks (at most 8 MiB); a full queue applies up to 100 ms of backpressure before cancelling that stream, allowing cancellation and other streams to continue. WebSocket writes are serialized, with Ping/Pong keepalive and capped reconnect backoff from 1 to 30 seconds. Disconnect cancels active requests; reconnect never replays them. Ctrl+C cancels the tunnel and its active handlers.
 
@@ -177,7 +196,7 @@ Tunnel v2 adds optional duplex streams on the same connection without changing a
 | GAM → Backend | `ws_ready` | `streamID`, `status: 101` |
 | Either | `ws_close` | `streamID`, WebSocket close `status`, optional public `error` |
 
-Duplex payloads use the same binary envelope: `[kind: 1 byte][streamIDLen: uint16 BE][UTF-8 streamID][payload: at most 64 KiB]`. Each chunk represents one complete WebSocket message, including empty messages; larger messages are rejected.
+Duplex payloads use `[kind: 1 byte][streamIDLen: uint16 BE][UTF-8 streamID][payload]`. Each payload is one complete WebSocket message, including empty messages, up to 2 MiB (`MaxWebSocketMessageBytes`). The 64 KiB chunk limit applies to HTTP bodies.
 
 | Kind | Direction | WebSocket payload |
 |---|---|---|
@@ -186,8 +205,15 @@ Duplex payloads use the same binary envelope: `[kind: 1 byte][streamIDLen: uint1
 | 5 | GAM → Backend | Text |
 | 6 | GAM → Backend | Binary |
 
-`/v1/machines/{routeID}/terminal` is the currently supported duplex route. GAM verifies the target and terminal capability before `ws_ready`; the backend then sends a JSON `start` message in kind 3. Terminal responses use JSON in kind 5. A normal process exit sends `exit` before `ws_close` with status 1000. Invalid or unsupported paths close only their stream with status 1008; capacity rejection uses 1013, invalid text/terminal JSON uses 1007, and unexpected handler failures use a sanitized 1011 error. Direct terminal WebSockets retain their authentication and Origin checks. The in-process tunnel route requires no HTTP hijacking or browser-origin handshake.
+GAM checks the target before `ws_ready`. Supported duplex routes under `/v1/machines/{id}` include the following.
 
-HTTP and duplex streams share a 64-stream limit and a stream-ID namespace. Duplex input has the same bounded 128-message queue and 100 ms backpressure timeout as HTTP input. Closing a stream, disconnecting the tunnel, cancellation, or server shutdown releases its PTY and waits for local process-tree termination. Reconnection starts with no active streams and never replays terminal input.
+| Route | Behavior |
+|---|---|
+| `/terminal` | Send JSON `start` in kind 3. Replies use kind 5. Normal exit sends `exit` before `ws_close` with status 1000. |
+| `/browsers/{session}/screencast` | Live browser session with JSON state, gestures, frames and control commands. |
+| `/desktops/{session}/screencast` | Live Windows host desktop only. Container desktop sessions use HTTP. |
+| `/ports/{port}` with optional path | Local Machine preview. GAM connects to the loopback WebSocket upstream before accepting the stream. |
 
-Embedding applications may set `tunnel.Config.WSHandler`; otherwise GAM detects `TunnelWSHandler` on `Config.Handler`. `TunnelWSConn.Ready` accepts the stream, and its message methods preserve text/binary message boundaries. A handler must honor its context; `Close` unblocks reads, and returning from the handler completes the `ws_close` exchange. The generic framing supports future browser screencast and port routes, which the current server rejects until explicitly implemented.
+HTTP and duplex streams share a 64-stream limit and a stream-ID namespace. Each duplex stream queues up to four incoming messages and allows 100 ms for a full queue to drain before cancelling the stream. Invalid or unsupported paths close their stream with status 1008. Capacity rejection uses 1013, invalid text or terminal JSON uses 1007, and unexpected handler failures use a sanitized 1011 error. Disconnect cancels the streams. Reconnection never replays terminal input.
+
+Embedding applications may set `tunnel.Config.WSHandler`. Otherwise GAM detects `TunnelWSHandler` on `Config.Handler`. `TunnelWSConn.Ready` accepts the stream, and its message methods preserve text/binary message boundaries. A handler must honor its context. `Close` unblocks reads, and returning from the handler completes the `ws_close` exchange.
