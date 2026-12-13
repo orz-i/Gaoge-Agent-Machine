@@ -85,7 +85,7 @@ func productPackages(output string) string {
 
 func quickTestEnvironment() []string {
 	// The quick suite always has the same capability set. Explicit acceptance
-	// scripts own Docker, browsers, desktop and external service fixtures.
+	// scripts own Docker, browsers, container desktop and external service fixtures.
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")

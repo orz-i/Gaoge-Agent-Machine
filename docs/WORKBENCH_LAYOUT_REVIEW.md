@@ -23,7 +23,7 @@ scrolling; connection fields/buttons and removal confirmation accept
 pointer interaction. Actions use injected fakes. No services are started.
 
 Evidence is retained outside Git in
-`D:/Gaoge-Agent-Machine-layout-continuation/desktop/bin/visual-review/`:
+`D:/Gaoge-Agent-Machine-layout-continuation/workbench/bin/visual-review/`:
 
 - Before/after: `min-任务-1-top.png` and `after-min-任务-1-top.png`.
 - Full scale examples: `after-min-任务-2-top.png`,
@@ -40,7 +40,7 @@ Evidence is retained outside Git in
   the overlay reads the original visual fixture from the preserved
   `D:/Gaoge-Agent-Machine-visual-review` worktree.
 
-Passed from `desktop/`: `go test ./internal/workbench -count=1`,
+Passed from `workbench/`: `go test ./internal/workbench -count=1`,
 `go vet ./...`, and
 `D:/Gaoge-Agent-Machine/.cache/quality/bin/golangci-lint.exe run --config ../.golangci.yml ./...`
 (0 issues). Formatter diff and Git whitespace checks were clean.

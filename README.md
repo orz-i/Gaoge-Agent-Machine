@@ -345,7 +345,7 @@ Windows host desktop preview and input are available with the explicit
 `--allow-host-desktop` flag on `serve`, `connect`, and daemon installation.
 This pure-Go engine shares live JPEG frames, supports manual takeover, and
 requires a fresh observation after handing control back to the agent.
-Windows desktop application automation (UIA) is evaluated separately in
+Windows Workbench application automation (UIA) is evaluated separately in
 [docs/WINDOWS_DESKTOP_EVALUATION.md](docs/WINDOWS_DESKTOP_EVALUATION.md) and
 is not implemented.
 
@@ -361,7 +361,7 @@ cross-network mTLS node test (`./scripts/verify-remote-node.sh`). Physical
 two-device acceptance has also passed from a Windows/WSL2 client to a native
 macOS server, including operation recovery after a dedicated service restart;
 see the [acceptance record](docs/REMOTE_ACCEPTANCE_RECORD.md).
-The API provides live preview; a desktop GUI viewer is separate.
+The API provides live preview; a Workbench GUI viewer is separate.
 The opt-in [physical two-device procedure](docs/REMOTE_ACCEPTANCE.md) uses
 `scripts/verify-remote-acceptance.sh` with private runtime configuration and
 an operator-controlled restart of the dedicated remote service.

@@ -11,6 +11,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/winprocess"
 )
 
 // GAM-16: local process start, process-tree cancellation and exit status on
@@ -126,17 +128,7 @@ func (platform *processPlatform) observeExit(state *os.ProcessState, result *Pro
 // are terminated when the last handle to it is closed, including when GAM
 // itself exits.
 func newKillOnCloseJob() (windows.Handle, error) {
-	job, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		return 0, fmt.Errorf("create job object: %w", err)
-	}
-	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
-		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE},
-	}
-	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		return 0, fmt.Errorf("configure job object: %w", errors.Join(err, windows.CloseHandle(job)))
-	}
-	return job, nil
+	return winprocess.NewKillOnCloseJob()
 }
 
 func assignAndResume(job windows.Handle, pid uint32) (err error) {

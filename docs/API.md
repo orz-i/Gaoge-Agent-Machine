@@ -111,13 +111,13 @@ gam daemon start
 gam daemon restart
 ```
 
-For the desktop's default automatic discovery, use the default state directory:
+For the Workbench's default automatic discovery, use the default state directory:
 run `gam connect --local-only --workspace DIR` from the portable bundle, then open
 `gam-workbench.exe`. Keep the terminal open for foreground operation, or explicitly
-add `--daemon` to install the background service. The desktop verifies the private
+add `--daemon` to install the background service. The Workbench verifies the private
 state in `os.UserConfigDir()/gam` automatically; “重新发现本机 GAM” retries discovery
 if the service starts later. A custom `--state-dir` requires a manually configured
-desktop connection. Service installation and start/stop/restart remain CLI actions.
+workbench connection. Service installation and start/stop/restart remain CLI actions.
 
 Local-only uses the same authenticated loopback API, trusted workspace,
 operation workers, private `management.json`, and `local-management-token` as
@@ -163,7 +163,7 @@ not terminate process names, PID trees, or detached operation workers.
 
 Authenticated `GET /v1/management/status` returns the public `api/v1.ConnectStatus` contract. `process_running`, `local_api.listening`, and `tunnel_state` are independent facts. Tunnel states are `connecting`, `connected` (only after the WebSocket handshake), `disconnected` (after loss before reconnect), and `stopped` (local-only mode or cancellation/shutdown). Health remains the unauthenticated readiness-only `GET /healthz`; the management status endpoint is authenticated.
 
-The Go client exposes `Client.ManagementStatus(ctx)` through its normal bearer request path; non-2xx responses return `*client.APIError`. The desktop workbench attempts discovery in `os.UserConfigDir()/gam` on startup, with an explicit “重新发现本机 GAM” action to retry. Discovery checks the private state directory and uses `connectstate.LoadRuntime` for `<state-dir>/management.json` and `connectstate.LoadToken` for `<state-dir>/local-management-token`. It requires version 1, a running process, a listening literal loopback IP with a nonzero port, and an authenticated live response matching `instance_id`, `pid`, `started_at`, and the saved listener address. Stopped, stale, malformed, missing or non-private state fails closed to the normal setup/empty state. The token stays in the session-only profile and never enters `ProfileInfo`, UI snapshots, logs or workbench persistence. Discovery never reads `<state-dir>/tunnel-credentials.json`; remote profiles are manually configured and HTTPS-only.
+The Go client exposes `Client.ManagementStatus(ctx)` through its normal bearer request path; non-2xx responses return `*client.APIError`. The Workbench attempts discovery in `os.UserConfigDir()/gam` on startup, with an explicit “重新发现本机 GAM” action to retry. Discovery checks the private state directory and uses `connectstate.LoadRuntime` for `<state-dir>/management.json` and `connectstate.LoadToken` for `<state-dir>/local-management-token`. It requires version 1, a running process, a listening literal loopback IP with a nonzero port, and an authenticated live response matching `instance_id`, `pid`, `started_at`, and the saved listener address. Stopped, stale, malformed, missing or non-private state fails closed to the normal setup/empty state. The token stays in the session-only profile and never enters `ProfileInfo`, UI snapshots, logs or workbench persistence. Discovery never reads `<state-dir>/tunnel-credentials.json`; remote profiles are manually configured and HTTPS-only.
 
 Pairing posts `pairingToken`, optional `name`, hostname, `backends: ["local"]`, and the running local machine's capabilities to `/api/v1/machines/tunnel/pair`. The Gaoge `data` envelope supplies the node identity, tunnel token, and connection path. The client then opens WSS using `Authorization: Bearer <tunnelToken>` and `X-GAM-Node-ID`. HTTP/WS requires a literal loopback address or explicit `--allow-insecure-http` for testing. Pairing never follows redirects.
 

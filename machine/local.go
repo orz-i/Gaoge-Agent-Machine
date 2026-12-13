@@ -12,9 +12,10 @@ import (
 	"sync"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/lifecycle"
 )
 
-var ErrClosed = errors.New("machine is closed")
+var ErrClosed = lifecycle.ErrClosed
 
 type State = v1.State
 
