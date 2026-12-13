@@ -12,9 +12,6 @@ import (
 )
 
 type browserElementRef struct {
-	point         v1.BrowserPoint
-	bbox          v1.BrowserRect
-	name          string
 	observationID string
 }
 
@@ -65,7 +62,7 @@ return {url:location.href,title:document.title,viewport:{width:innerWidth,height
 			b.observationNeeded = false
 			b.refs = make(map[string]browserElementRef, len(snapshot.Elements))
 			for _, el := range snapshot.Elements {
-				b.refs[el.Ref] = browserElementRef{bbox: el.BBox, point: v1.BrowserPoint{X: el.BBox.X + el.BBox.Width/2, Y: el.BBox.Y + el.BBox.Height/2}, name: el.Name, observationID: id}
+				b.refs[el.Ref] = browserElementRef{observationID: id}
 			}
 		}
 		snapshot.ObservationID = id

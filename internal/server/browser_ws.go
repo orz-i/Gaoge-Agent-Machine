@@ -124,11 +124,11 @@ func (s *Server) browserScreencast(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(64 << 10)
 	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
-		closeTerminalResource(conn, "browser screencast")
+		closeConnResource(conn, "browser screencast")
 		return
 	}
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(60 * time.Second)) })
-	defer closeTerminalResource(conn, "browser screencast")
+	defer closeConnResource(conn, "browser screencast")
 	s.serveComputerSocket(r.Context(), c, conn, s.serveBrowserScreencast)
 }
 
@@ -151,7 +151,7 @@ func (s *Server) pingBrowserSocket(ctx context.Context, cancel context.CancelFun
 
 func (s *Server) serveBrowserScreencast(ctx context.Context, c *computerSession, read func() (int, []byte, error), write func(int, []byte) error, closeConn func() error) {
 	ctx, cancel := context.WithCancel(ctx)
-	closeOnce := sync.OnceFunc(func() { closeTerminalResource(browserSocketCloser{close: closeConn}, "browser screencast") })
+	closeOnce := sync.OnceFunc(func() { closeConnResource(browserSocketCloser{close: closeConn}, "browser screencast") })
 	stopClose := context.AfterFunc(ctx, closeOnce)
 	defer func() { stopClose(); cancel(); closeOnce() }()
 	writes := make(chan browserSocketWrite)

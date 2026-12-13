@@ -91,14 +91,6 @@ func mapDesktopPointToVirtualDesktop(x, y float64, coordSpace string, frameW, fr
 	return hostNormalizePixel(physX, vx, vw), hostNormalizePixel(physY, vy, vh), physX, physY, nil
 }
 
-// Coordinates are relative to the most recently observed frame. The endpoints
-// clamp to real pixels; negative virtual desktop origins remain signed.
-func mapFramePointToVirtualDesktop(frameX, frameY, frameW, frameH int, display v1.DesktopDisplay, vx, vy, vw, vh int) (normX, normY int32, physX, physY int) {
-	physX = display.X + hostPhysicalOffsetFloat(float64(frameX), frameW, display.Width)
-	physY = display.Y + hostPhysicalOffsetFloat(float64(frameY), frameH, display.Height)
-	return hostNormalizePixel(physX, vx, vw), hostNormalizePixel(physY, vy, vh), physX, physY
-}
-
 func desktopPointNormalized(x, y float64, coordSpace string, frameW, frameH int, display v1.DesktopDisplay) (*v1.BrowserPoint, bool) {
 	if validateDesktopCoordValue(x, coordSpace) != nil || validateDesktopCoordValue(y, coordSpace) != nil {
 		return nil, false

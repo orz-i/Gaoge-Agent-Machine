@@ -176,7 +176,7 @@ func TestTunnelPreviewWebSocketProxy(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer closeTerminalResource(conn, "preview echo fixture")
+		defer closeConnResource(conn, "preview echo fixture")
 		for {
 			kind, data, err := conn.ReadMessage()
 			if err != nil {
@@ -246,7 +246,7 @@ func TestPreviewDirectWebSocketProxyRequiresBearer(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer closeTerminalResource(conn, "preview echo fixture")
+		defer closeConnResource(conn, "preview echo fixture")
 		kind, data, err := conn.ReadMessage()
 		if err == nil {
 			if err := conn.WriteMessage(kind, data); err != nil {

@@ -135,10 +135,6 @@ func guestListWith(ctx context.Context, run guestRunFunc, id, name string) ([]En
 	return entries, nil
 }
 
-func guestUploadWith(ctx context.Context, run guestRunFunc, id, name string, src io.Reader) (int64, error) {
-	return guestUploadWithLimit(ctx, run, id, name, src, MaxUploadBytes)
-}
-
 func guestUploadWithLimit(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, limit int64) (int64, error) {
 	limit, err := uploadLimit(limit)
 	if err != nil {

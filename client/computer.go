@@ -240,10 +240,6 @@ func parseClientDesktopRegion(raw string) *v1.DesktopRect {
 	return &v1.DesktopRect{X: vals[0], Y: vals[1], Width: vals[2], Height: vals[3]}
 }
 
-func (c *Client) DesktopScreenshotDisplay(ctx context.Context, mid, id, displayID string) ([]byte, error) {
-	return c.screenshot(ctx, desktopPath(mid, id)+"/screenshot?displayId="+url.QueryEscape(displayID))
-}
-
 func (c *Client) DesktopScreenshot(ctx context.Context, mid, id string) ([]byte, error) {
 	return c.screenshot(ctx, desktopPath(mid, id)+"/screenshot")
 }

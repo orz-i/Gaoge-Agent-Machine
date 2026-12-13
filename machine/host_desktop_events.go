@@ -72,16 +72,12 @@ func (d *HostDesktop) StartScreencast(ctx context.Context, quality, maxWidth, ma
 // DesktopScreencastControl dynamically updates an active viewer's stream bounds
 // without affecting AI observation state or UIA element references.
 type DesktopScreencastControl struct {
-	update func(quality, maxWidth, maxHeight int)
-}
-
-func NewDesktopScreencastControl(update func(quality, maxWidth, maxHeight int)) *DesktopScreencastControl {
-	return &DesktopScreencastControl{update: update}
+	Update func(quality, maxWidth, maxHeight int)
 }
 
 func (c *DesktopScreencastControl) SetViewport(quality, maxWidth, maxHeight int) {
-	if c != nil && c.update != nil {
-		c.update(quality, maxWidth, maxHeight)
+	if c != nil && c.Update != nil {
+		c.Update(quality, maxWidth, maxHeight)
 	}
 }
 
@@ -129,7 +125,7 @@ func (d *HostDesktop) StartDisplayScreencastWithControl(
 		}
 	}()
 	if onControl != nil {
-		onControl(&DesktopScreencastControl{update: func(q, w, h int) {
+		onControl(&DesktopScreencastControl{Update: func(q, w, h int) {
 			d.updateDesktopViewerPref(frames, q, w, h)
 		}})
 	}

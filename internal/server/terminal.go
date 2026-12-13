@@ -73,7 +73,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveTerminal(parent context.Context, m v1.Machine, conn *websocket.Conn) {
-	closeConn := sync.OnceFunc(func() { closeTerminalResource(conn, "connection") })
+	closeConn := sync.OnceFunc(func() { closeConnResource(conn, "terminal connection") })
 	defer closeConn()
 	conn.SetReadLimit(128 << 10)
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -188,9 +188,9 @@ func (s *Server) startTerminal(ctx context.Context, m v1.Machine, command machin
 	return s.docker.StartTerminal(ctx, m.ID, command, size)
 }
 
-func closeTerminalResource(resource io.Closer, name string) {
+func closeConnResource(resource io.Closer, name string) {
 	if err := resource.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		log.Printf("GAM: close terminal %s: %v", name, err)
+		log.Printf("GAM: close %s: %v", name, err)
 	}
 }
 
@@ -200,7 +200,7 @@ func terminalError(writeMsg func(v1.TerminalMessage) error, code, message string
 }
 
 func bridgeTerminal(ctx context.Context, cancel context.CancelFunc, readMsg func(*v1.TerminalMessage) error, writeMsg func(v1.TerminalMessage) error, term terminalProcess, closeRead func()) error {
-	closeTerm := sync.OnceFunc(func() { closeTerminalResource(term, "process") })
+	closeTerm := sync.OnceFunc(func() { closeConnResource(term, "terminal process") })
 	defer closeTerm()
 	stopTerm := context.AfterFunc(ctx, closeTerm)
 	defer stopTerm()

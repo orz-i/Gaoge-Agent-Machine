@@ -144,7 +144,7 @@ func (s *Server) desktopScreencast(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer closeTerminalResource(conn, "desktop screencast")
+	defer closeConnResource(conn, "desktop screencast")
 	conn.SetReadLimit(64 << 10)
 	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
 		return
@@ -155,7 +155,7 @@ func (s *Server) desktopScreencast(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveDesktopScreencast(ctx context.Context, c *computerSession, read func() (int, []byte, error), write func(int, []byte) error, closeConn func() error) {
 	ctx, cancel := context.WithCancel(ctx)
-	closeOnce := sync.OnceFunc(func() { closeTerminalResource(browserSocketCloser{close: closeConn}, "desktop screencast") })
+	closeOnce := sync.OnceFunc(func() { closeConnResource(browserSocketCloser{close: closeConn}, "desktop screencast") })
 	stop := context.AfterFunc(ctx, closeOnce)
 	defer func() { stop(); cancel(); closeOnce() }()
 	writes, writerDone := make(chan browserSocketWrite), make(chan struct{})

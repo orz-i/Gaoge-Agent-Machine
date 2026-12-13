@@ -134,7 +134,7 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		}
 		return runLocalUpload(m, flags.Arg(0), stdin, machine.UploadOptions{MaxBytes: maxUploadBytes, IfMatchSHA256: ifMatchSHA256}, resultJSON, stdout, stderr)
 	}
-	return runLocalFile(m, args[0], flags.Arg(0), stdin, stdout)
+	return runLocalFile(m, args[0], flags.Arg(0), stdout)
 }
 
 func runLocalUpload(m *machine.Local, name string, src io.Reader, opts machine.UploadOptions, resultJSON bool, stdout, stderr io.Writer) error {
@@ -168,7 +168,7 @@ func validateLocalArguments(action string, count int, negativeTimeout bool) erro
 	return nil
 }
 
-func runLocalFile(m *machine.Local, action, name string, stdin io.Reader, stdout io.Writer) error {
+func runLocalFile(m *machine.Local, action, name string, stdout io.Writer) error {
 	switch action {
 	case "info":
 		return json.NewEncoder(stdout).Encode(m.Info())
@@ -180,9 +180,6 @@ func runLocalFile(m *machine.Local, action, name string, stdin io.Reader, stdout
 		return json.NewEncoder(stdout).Encode(entries)
 	case "read":
 		_, err := m.Download(name, stdout)
-		return err
-	case "write":
-		_, err := m.Upload(name, stdin)
 		return err
 	case "mkdir":
 		return m.MkdirAll(name)

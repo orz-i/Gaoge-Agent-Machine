@@ -92,7 +92,7 @@ func probePreviewPort(ctx context.Context, port int, result chan<- previewPort) 
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(probeCtx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err == nil {
-		closeTerminalResource(conn, "preview probe")
+		closeConnResource(conn, "preview probe")
 		result <- previewPort{Port: port, Protocol: "http"}
 		return
 	}
@@ -297,12 +297,12 @@ func (s *Server) proxyPreviewWebSocket(w http.ResponseWriter, r *http.Request, p
 		http.Error(w, "preview upstream unavailable", http.StatusBadGateway)
 		return
 	}
-	defer closeTerminalResource(upstream, "preview upstream")
+	defer closeConnResource(upstream, "preview upstream")
 	downstream, err := browserUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer closeTerminalResource(downstream, "preview client")
+	defer closeConnResource(downstream, "preview client")
 	relayWebSockets(r.Context(), downstream, upstream)
 }
 
@@ -324,8 +324,8 @@ type websocketRelayConn interface {
 
 func relayWebSockets(ctx context.Context, first, second websocketRelayConn) {
 	closeBoth := func() {
-		closeTerminalResource(first, "preview WebSocket relay")
-		closeTerminalResource(second, "preview WebSocket relay")
+		closeConnResource(first, "preview WebSocket relay")
+		closeConnResource(second, "preview WebSocket relay")
 	}
 	stopClose := context.AfterFunc(ctx, closeBoth)
 	defer func() { stopClose(); closeBoth() }()

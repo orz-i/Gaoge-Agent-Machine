@@ -92,10 +92,6 @@ func startContainerTerminalWithTransport(ctx context.Context, transport containe
 	return t, nil
 }
 
-func newContainerTerminal(ctx context.Context, attach client.ExecAttachResult) *ContainerTerminal {
-	return newContainerTerminalWithTransport(ctx, &dockerTerminalTransport{attach: attach})
-}
-
 func newContainerTerminalWithTransport(ctx context.Context, transport containerTerminalTransport) *ContainerTerminal {
 	child, cancel := context.WithCancel(ctx)
 	frameReader, frameWriter := io.Pipe()

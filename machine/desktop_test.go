@@ -203,8 +203,8 @@ func TestDockerDesktopFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if supported, err := d.DesktopSupported(ctx, machine.ID); err != nil || !supported {
-		t.Fatalf("desktop capability: supported=%t err=%v", supported, err)
+	if !machine.Desktop {
+		t.Fatal("desktop guest did not advertise desktop capability")
 	}
 	if err := d.Start(ctx, machine.ID); err != nil {
 		t.Fatal(err)

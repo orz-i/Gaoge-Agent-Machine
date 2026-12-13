@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -102,7 +103,7 @@ func TestTaskReceiptBindsLocalWorkspaceIdentity(t *testing.T) {
 		t.Fatal("unknown response prevented a later identity binding")
 	}
 	first := v1.OperationReceipt{ID: "task", MachineID: workspace, Generation: workspace, State: v1.OperationRunning}
-	if !applyReceipt(&task, first) || task.Receipt != first || task.Unconfirmed || task.Key() != "local/task" {
+	if !applyReceipt(&task, first) || !reflect.DeepEqual(task.Receipt, first) || task.Unconfirmed || task.Key() != "local/task" {
 		t.Fatalf("did not bind the workspace while retaining the API route: %+v", task)
 	}
 	for _, tc := range []struct {
@@ -120,7 +121,7 @@ func TestTaskReceiptBindsLocalWorkspaceIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := task
 			stale := v1.OperationReceipt{ID: tc.id, MachineID: tc.mid, Generation: tc.gen, State: v1.OperationSucceeded}
-			if applyReceipt(&task, stale) || task != before {
+			if applyReceipt(&task, stale) || !reflect.DeepEqual(task, before) {
 				t.Fatalf("mismatched receipt changed the bound task: %+v", task)
 			}
 		})
@@ -146,7 +147,7 @@ func TestTaskReceiptFirstIdentityRejectsOtherTargets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			task := Task{ID: "task", MachineID: tc.route}
 			before := task
-			if applyReceipt(&task, v1.OperationReceipt{ID: "task", MachineID: tc.mid, Generation: tc.gen, State: v1.OperationRunning}) || task != before {
+			if applyReceipt(&task, v1.OperationReceipt{ID: "task", MachineID: tc.mid, Generation: tc.gen, State: v1.OperationRunning}) || !reflect.DeepEqual(task, before) {
 				t.Fatalf("first receipt adopted another target: %+v", task)
 			}
 		})

@@ -162,10 +162,6 @@ func scopeTestActions() map[string]func(context.Context, *Docker, string) error 
 			_, err := d.StartTerminal(ctx, id, Command{Args: []string{"/bin/true"}}, TerminalSize{Rows: 24, Cols: 80})
 			return err
 		},
-		"desktop support": func(ctx context.Context, d *Docker, id string) error {
-			_, err := d.DesktopSupported(ctx, id)
-			return err
-		},
 		"desktop": func(ctx context.Context, d *Docker, id string) error {
 			_, err := d.StartDesktop(ctx, id, DesktopOptions{})
 			return err

@@ -89,16 +89,6 @@ func normalizeDesktopOptions(opts DesktopOptions) (DesktopOptions, error) {
 	return opts, nil
 }
 
-// DesktopSupported reports whether the managed machine uses the dedicated GAM
-// desktop guest image. It does not start a display.
-func (d *Docker) DesktopSupported(ctx context.Context, id string) (bool, error) {
-	c, err := d.inspectOwned(ctx, id)
-	if err != nil {
-		return false, err
-	}
-	return d.desktopImageSupported(ctx, c)
-}
-
 func (d *Docker) desktopImageSupported(ctx context.Context, c container.InspectResponse) (bool, error) {
 	if c.Config == nil || c.Image == "" {
 		return false, errors.New("missing Docker image configuration")

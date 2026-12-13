@@ -11,10 +11,24 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
+// Keep the shared errors.Is classification while returning desktop-specific text.
+type desktopControlError struct {
+	kind    error
+	message string
+}
+
+func (e *desktopControlError) Error() string        { return e.message }
+func (e *desktopControlError) Is(target error) bool { return target == e.kind }
+
+var (
+	ErrDesktopManualControl       = &desktopControlError{ErrManualControl, "desktop is under manual control"}
+	ErrDesktopObservationRequired = &desktopControlError{ErrObservationRequired, "desktop view changed; capture a fresh snapshot or screenshot first"}
+)
+
 func (d *HostDesktop) checkDesktopOwner(owner string, observe bool) error {
 	if d.owner != owner {
 		if owner == "agent" {
-			return ErrManualControl
+			return ErrDesktopManualControl
 		}
 		return errors.New("desktop is not under manual control")
 	}
@@ -22,7 +36,7 @@ func (d *HostDesktop) checkDesktopOwner(owner string, observe bool) error {
 		return ErrDesktopLocked
 	}
 	if observe && d.observationNeeded {
-		return ErrObservationRequired
+		return ErrDesktopObservationRequired
 	}
 	return nil
 }
@@ -127,7 +141,7 @@ func (d *HostDesktop) desktopDispatch(ctx context.Context, owner string, epoch, 
 			return err
 		}
 		if d.controlEpoch != epoch || d.displayRevision != revision {
-			return ErrObservationRequired
+			return ErrDesktopObservationRequired
 		}
 		if elementAction && d.elementsGeneration != generation {
 			return ErrDesktopElementStale

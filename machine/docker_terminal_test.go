@@ -38,7 +38,8 @@ func TestDockerTerminalCloseDrainsExitAfterClosingOutput(t *testing.T) {
 	if err := guest.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	term := newContainerTerminal(ctx, client.ExecAttachResult{HijackedResponse: client.NewHijackedResponse(local, "")})
+	attach := client.ExecAttachResult{HijackedResponse: client.NewHijackedResponse(local, "")}
+	term := newContainerTerminalWithTransport(ctx, &dockerTerminalTransport{attach: attach})
 	defer closeDockerTest(t, term)
 	finished := make(chan error, 1)
 	go func() {

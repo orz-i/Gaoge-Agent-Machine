@@ -117,7 +117,7 @@ func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string
 	}
 	if epoch != d.controlEpoch || d.displayRevision != expectedRevision {
 		d.ownerMu.Unlock()
-		return ErrObservationRequired
+		return ErrDesktopObservationRequired
 	}
 	if err := ctx.Err(); err != nil {
 		d.ownerMu.Unlock()

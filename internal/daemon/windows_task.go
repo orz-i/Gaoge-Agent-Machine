@@ -43,20 +43,6 @@ func encodePowerShell(script string) string {
 	return base64.StdEncoding.EncodeToString(data)
 }
 
-// RenderWindowsWrapper is retained for clients that inspect legacy launchers.
-// New task definitions run GAM directly and never install this wrapper.
-func RenderWindowsWrapper(c Config) ([]byte, error) {
-	if err := c.validate(); err != nil {
-		return nil, err
-	}
-	args := c.connectArgs()
-	for i, arg := range args {
-		args[i] = quoteWindowsArgument(arg)
-	}
-	script := fmt.Sprintf("$ErrorActionPreference = 'Stop'\n$start = New-Object System.Diagnostics.ProcessStartInfo\n$start.FileName = %s\n$start.Arguments = %s\n$start.WorkingDirectory = %s\n$start.UseShellExecute = $false\n$start.CreateNoWindow = $true\n$process = [System.Diagnostics.Process]::Start($start)\ntry {\n    $process.WaitForExit()\n    exit $process.ExitCode\n} finally {\n    $process.Dispose()\n}\n", powershellQuote(c.Executable), powershellQuote(strings.Join(args, " ")), powershellQuote(c.Workspace))
-	return []byte(script), nil
-}
-
 func (m *Manager) installWindows(ctx context.Context, c Config) error {
 	script := renderWindowsRegistration(c, m.configPath())
 	if _, err := m.options.Runner.Run(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(script)); err != nil {

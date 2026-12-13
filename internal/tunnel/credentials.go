@@ -102,17 +102,9 @@ type Capabilities struct {
 	DefaultShell string `json:"defaultShell,omitempty"`
 }
 
-// Pair performs the one-time token exchange. It never follows redirects or
-// includes a server response body (which may contain secrets) in diagnostics.
-func Pair(ctx context.Context, endpoint, token, name string, allowInsecure bool) (Credentials, error) {
-	return PairWithCapabilities(ctx, endpoint, token, name, allowInsecure, Capabilities{
-		Backends: []string{"local"},
-		Machines: []PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}},
-	})
-}
-
 // PairWithCapabilities exchanges a token while reporting explicitly enabled
-// capabilities. Pair retains its local-only behavior for existing callers.
+// capabilities. It never follows redirects or includes the server response
+// body (which may contain secrets) in diagnostics.
 func PairWithCapabilities(ctx context.Context, endpoint, token, name string, allowInsecure bool, capabilities Capabilities) (Credentials, error) {
 	u, err := serverURL(endpoint, allowInsecure)
 	if err != nil {

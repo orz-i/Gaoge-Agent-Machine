@@ -26,9 +26,11 @@ func hostTestDisplays() []v1.DesktopDisplay {
 
 func TestHostDesktopCoordinateMapping(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		display, x, y, px, py int
-		nx, ny                int32
+		name    string
+		display int
+		x, y    float64
+		px, py  int
+		nx, ny  int32
 	}{
 		{"primary origin", 0, 0, 0, 0, 0, 32774, 22},
 		{"negative origin", 1, 0, 0, -2560, 0, 6, 22},
@@ -40,7 +42,10 @@ func TestHostDesktopCoordinateMapping(t *testing.T) {
 		{"clamp oversized", 0, 9999, 9999, 2559, 1439, 65529, 65513},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			nx, ny, px, py := mapFramePointToVirtualDesktop(tc.x, tc.y, 1280, 720, hostTestDisplays()[tc.display], -2560, 0, 5120, 1440)
+			nx, ny, px, py, err := mapDesktopPointToVirtualDesktop(tc.x, tc.y, "frame", 1280, 720, hostTestDisplays()[tc.display], -2560, 0, 5120, 1440)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if nx != tc.nx || ny != tc.ny || px != tc.px || py != tc.py {
 				t.Fatalf("got (%d,%d) pixel (%d,%d), want (%d,%d) pixel (%d,%d)", nx, ny, px, py, tc.nx, tc.ny, tc.px, tc.py)
 			}
@@ -327,18 +332,21 @@ func TestHostDesktopOwnershipObservationAndSafeGestures(t *testing.T) {
 	if d.CachedState().ControlEpoch != 1 || d.CachedState().ControlOwner != "agent" {
 		t.Fatal("initial ownership")
 	}
-	for _, owner := range []string{"manual", "agent"} {
-		if err := d.SetControlOwner(owner); err != nil {
+	for _, tc := range []struct {
+		owner   string
+		kind    error
+		message string
+	}{
+		{"manual", ErrManualControl, "desktop is under manual control"},
+		{"agent", ErrObservationRequired, "desktop view changed; capture a fresh snapshot or screenshot first"},
+	} {
+		if err := d.SetControlOwner(tc.owner); err != nil {
 			t.Fatal(err)
 		}
-		if owner == "manual" {
-			if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click"}); !errors.Is(err, ErrManualControl) {
-				t.Fatalf("manual: %v", err)
-			}
+		_, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click"})
+		if !errors.Is(err, tc.kind) || err.Error() != tc.message {
+			t.Fatalf("owner %s: got %v, want %q", tc.owner, err, tc.message)
 		}
-	}
-	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click"}); !errors.Is(err, ErrObservationRequired) {
-		t.Fatalf("handback: %v", err)
 	}
 	state, err := d.Snapshot(ctx)
 	if err != nil || state.ObservationNeeded || state.ControlEpoch != 3 || state.ObservationID == "" {

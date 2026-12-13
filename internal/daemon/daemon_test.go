@@ -91,23 +91,9 @@ func TestRenderLaunchdPlistIsValidAndEscaped(t *testing.T) {
 	}
 }
 
-func TestRenderWindowsWrapperQuotesArgumentsWithoutShell(t *testing.T) {
-	c := testConfig(`C:\Users\operator & team`)
-	data, err := RenderWindowsWrapper(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(data)
-	for _, value := range []string{"ProcessStartInfo", "C:\\Users\\operator & team", "browser''s.exe", "https://example.com", "WaitForExit", "exit $process.ExitCode"} {
-		if !strings.Contains(text, value) {
-			t.Errorf("wrapper missing %q:\n%s", value, text)
-		}
-	}
-	if strings.Contains(text, "Invoke-Expression") || strings.Contains(text, "iex ") {
-		t.Fatal("wrapper interpolates a shell command")
-	}
-	if !strings.Contains(quoteWindowsArgument(`a\\`), `a\\\\`) {
-		t.Fatal("Windows argument quoting did not escape trailing backslashes")
+func TestQuoteWindowsArgumentEscapesTrailingBackslashes(t *testing.T) {
+	if got, want := quoteWindowsArgument(`C:\Users\operator & team\\`), `"C:\Users\operator & team\\\\"`; got != want {
+		t.Fatalf("quoted argument = %q, want %q", got, want)
 	}
 }
 

@@ -87,9 +87,9 @@ func TestContainerSharedGuestHelpers(t *testing.T) {
 		t.Fatalf("expected ErrInvalidPath, got %v", err)
 	}
 
-	n, err := guestUploadWith(ctx, run, "cid", "a.txt", strings.NewReader("hello"))
+	n, err := guestUploadWithLimit(ctx, run, "cid", "a.txt", strings.NewReader("hello"), MaxUploadBytes)
 	if err != nil || n != 5 {
-		t.Fatalf("guestUploadWith = %d, %v", n, err)
+		t.Fatalf("guestUploadWithLimit = %d, %v", n, err)
 	}
 	var dl bytes.Buffer
 	n, err = guestDownloadWith(ctx, run, "cid", "a.txt", &dl)

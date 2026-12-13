@@ -106,10 +106,10 @@ func (f *mockDesktopController) ExecuteAction(_ context.Context, action v1.Deskt
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.state.ControlOwner == "manual" {
-		return v1.DesktopActionResult{}, machine.ErrManualControl
+		return v1.DesktopActionResult{}, machine.ErrDesktopManualControl
 	}
 	if f.state.ObservationNeeded {
-		return v1.DesktopActionResult{}, machine.ErrObservationRequired
+		return v1.DesktopActionResult{}, machine.ErrDesktopObservationRequired
 	}
 	if f.failure != nil {
 		return v1.DesktopActionResult{}, f.failure
@@ -227,7 +227,11 @@ func TestDesktopHTTPContractsAndErrors(t *testing.T) {
 		if owner == "agent" {
 			code = "observation_required"
 		}
-		if response.Code != 409 || !strings.Contains(response.Body.String(), code) {
+		var detail v1.Error
+		if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusConflict || detail.Code != code || !strings.Contains(detail.Message, "desktop") || strings.Contains(detail.Message, "browser") {
 			t.Fatalf("ownership: %d %s", response.Code, response.Body)
 		}
 	}
@@ -556,9 +560,9 @@ func (f *viewportTestDesktop) StartDisplayScreencastWithControl(
 	callback func([]byte, int, int, string) error,
 ) error {
 	if onControl != nil {
-		onControl(machine.NewDesktopScreencastControl(func(q, w, h int) {
+		onControl(&machine.DesktopScreencastControl{Update: func(q, w, h int) {
 			f.viewportCh <- [3]int{q, w, h}
-		}))
+		}})
 	}
 	return f.StartScreencast(ctx, quality, maxWidth, maxHeight, func(data []byte, w, h int) error {
 		return callback(data, w, h, f.CachedState().DisplayID)

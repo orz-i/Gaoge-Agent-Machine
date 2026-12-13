@@ -22,11 +22,11 @@ var _ tunnel.TunnelWSHandler = (*Server)(nil)
 // or browser-origin policy. Only explicitly supported duplex routes are allowed.
 func (s *Server) HandleTunnelWS(ctx context.Context, path string, headers http.Header, conn tunnel.TunnelWSConn) error {
 	if !s.beginTerminal() {
-		closeTerminalResource(conn, "tunnel stream")
+		closeConnResource(conn, "tunnel stream")
 		return &tunnel.WSCloseError{Status: websocket.CloseGoingAway, Message: "service is shutting down"}
 	}
 	defer s.terminals.Done()
-	closeConn := sync.OnceFunc(func() { closeTerminalResource(conn, "tunnel stream") })
+	closeConn := sync.OnceFunc(func() { closeConnResource(conn, "tunnel stream") })
 	defer closeConn()
 	stop := context.AfterFunc(s.ctx, closeConn)
 	defer stop()
@@ -156,11 +156,11 @@ func (s *Server) handleTunnelPreviewWS(ctx context.Context, target url.URL, head
 	}
 	if err != nil {
 		if upstream != nil {
-			closeTerminalResource(upstream, "failed preview tunnel upstream")
+			closeConnResource(upstream, "failed preview tunnel upstream")
 		}
 		return &tunnel.WSCloseError{Status: websocket.CloseTryAgainLater, Message: "preview WebSocket upstream is unavailable"}
 	}
-	defer closeTerminalResource(upstream, "preview tunnel upstream")
+	defer closeConnResource(upstream, "preview tunnel upstream")
 	if err := conn.Ready(); err != nil {
 		return err
 	}

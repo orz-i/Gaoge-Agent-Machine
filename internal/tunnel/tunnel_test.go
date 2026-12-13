@@ -355,7 +355,10 @@ func TestReverseTunnelEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	hub := newMockHub(t)
-	credentials, err := tunnel.Pair(ctx, hub.http.URL, "pair-secret", "home NAS", false)
+	credentials, err := tunnel.PairWithCapabilities(ctx, hub.http.URL, "pair-secret", "home NAS", false, tunnel.Capabilities{
+		Backends: []string{"local"},
+		Machines: []tunnel.PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
