@@ -17,7 +17,6 @@ import (
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
-	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 // Receipts can include 16 commands with two 16 KiB streams each. JSON escaping
@@ -242,8 +241,8 @@ func (c *Client) RemoveWorkspace(ctx context.Context, id string) error {
 	return c.json(ctx, "DELETE", "/workspaces/"+segment(id), nil, nil)
 }
 
-func (c *Client) List(ctx context.Context, id, path string) ([]machine.Entry, error) {
-	var r []machine.Entry
+func (c *Client) List(ctx context.Context, id, path string) ([]v1.Entry, error) {
+	var r []v1.Entry
 	err := c.json(ctx, "GET", qp(mp(id)+"/files", url.Values{"path": {path}}), nil, &r)
 	return r, err
 }
@@ -303,8 +302,8 @@ func (c *Client) Download(ctx context.Context, id, path string, dst io.Writer) (
 	return n, err
 }
 
-func (c *Client) receipt(ctx context.Context, method, path string, req any) (machine.OperationReceipt, error) {
-	var r machine.OperationReceipt
+func (c *Client) receipt(ctx context.Context, method, path string, req any) (v1.OperationReceipt, error) {
+	var r v1.OperationReceipt
 	err := c.json(ctx, method, path, req, &r)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.Detail.Receipt != nil {
@@ -313,23 +312,23 @@ func (c *Client) receipt(ctx context.Context, method, path string, req any) (mac
 	return r, err
 }
 
-func (c *Client) SubmitOperation(ctx context.Context, mid, id string, req machine.OperationRequest) (machine.OperationReceipt, error) {
-	if _, err := machine.OperationCommands(req); err != nil {
-		return machine.OperationReceipt{}, err
+func (c *Client) SubmitOperation(ctx context.Context, mid, id string, req v1.OperationRequest) (v1.OperationReceipt, error) {
+	if _, err := v1.OperationCommands(req); err != nil {
+		return v1.OperationReceipt{}, err
 	}
 	return c.receipt(ctx, "PUT", op(mid, id), req)
 }
 
-func (c *Client) QueryOperation(ctx context.Context, mid, id string) (machine.OperationReceipt, error) {
+func (c *Client) QueryOperation(ctx context.Context, mid, id string) (v1.OperationReceipt, error) {
 	return c.receipt(ctx, "GET", op(mid, id), nil)
 }
 
-func (c *Client) CancelOperation(ctx context.Context, mid, id string) (machine.OperationReceipt, error) {
+func (c *Client) CancelOperation(ctx context.Context, mid, id string) (v1.OperationReceipt, error) {
 	return c.receipt(ctx, "POST", op(mid, id)+"/cancel", nil)
 }
 
-func (c *Client) ReadOutput(ctx context.Context, mid, id, stream string, offset int64, limit int) (machine.OutputChunk, error) {
-	var r machine.OutputChunk
+func (c *Client) ReadOutput(ctx context.Context, mid, id, stream string, offset int64, limit int) (v1.OutputChunk, error) {
+	var r v1.OutputChunk
 	err := c.json(ctx, "GET", qp(op(mid, id)+"/output", url.Values{"stream": {stream}, "offset": {strconv.FormatInt(offset, 10)}, "limit": {strconv.Itoa(limit)}}), nil, &r)
 	return r, err
 }

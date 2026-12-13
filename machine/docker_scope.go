@@ -90,7 +90,7 @@ func (d *Docker) ListMachines(ctx context.Context) ([]ContainerInfo, error) {
 	}
 	r, err := d.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
 	if err != nil {
-		return nil, err
+		return nil, dockerError(err)
 	}
 	items := make([]ContainerInfo, 0, len(r.Items))
 	for _, c := range r.Items {
@@ -117,7 +117,7 @@ func (d *Docker) ListWorkspaces(ctx context.Context) ([]string, error) {
 	}
 	r, err := d.client.VolumeList(ctx, client.VolumeListOptions{Filters: filters})
 	if err != nil {
-		return nil, err
+		return nil, dockerError(err)
 	}
 	items := make([]string, 0, len(r.Items))
 	for _, v := range r.Items {

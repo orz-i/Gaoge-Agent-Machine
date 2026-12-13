@@ -75,6 +75,9 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 	if doc.Schema != "https://json-schema.org/draft/2020-12/schema" {
 		t.Fatalf("unexpected $schema: %q", doc.Schema)
 	}
+	if got := doc.Limits["max_screenshot_bytes"]; got != v1.MaxScreenshotBytes {
+		t.Fatalf("max_screenshot_bytes = %d, want %d", got, v1.MaxScreenshotBytes)
+	}
 
 	// Verify enum definitions match Go constants.
 	wantStates := []string{string(v1.Running), string(v1.Stopped)}
@@ -97,7 +100,8 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		t.Fatalf("TunnelState enum = %v, want %v", doc.Defs["TunnelState"].Enum, wantTunnelStates)
 	}
 
-	// Verify every exported wire struct matches its schema.json property set exactly.
+	// Compare each JSON wire struct with its schema properties. The HTTP tests
+	// cover desktop query parameters, PNG bodies and response headers.
 	structs := []interface{}{
 		v1.Entry{},
 		v1.SearchFilesRequest{},

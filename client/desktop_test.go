@@ -20,19 +20,20 @@ func TestDesktopSDKWireContracts(t *testing.T) {
 	result := v1.DesktopActionResult{OK: true, ControlOwner: "agent", ControlEpoch: 3, DisplayID: "display-1", Width: 1280, Height: 720}
 	for _, tc := range []struct {
 		name, method, path string
+		body               map[string]any
 		response           any
 		call               func(*Client) (any, error)
 		want               any
 	}{
-		{"list", "GET", "/v1/machines/local/desktops", map[string]any{"desktops": []v1.DesktopSession{session}}, func(c *Client) (any, error) { return c.ListDesktops(ctx, "local") }, []v1.DesktopSession{session}},
-		{"open", "POST", "/v1/machines/local/desktops", session, func(c *Client) (any, error) { return c.OpenDesktop(ctx, "local", v1.DesktopCreate{}) }, session},
-		{"snapshot", "GET", "/v1/machines/local/desktops/session/snapshot", snapshot, func(c *Client) (any, error) { return c.DesktopSnapshot(ctx, "local", "session") }, snapshot},
-		{"control", "POST", "/v1/machines/local/desktops/session/control", control, func(c *Client) (any, error) { return c.DesktopControl(ctx, "local", "session", "manual") }, control},
-		{"legacy transfer", "POST", "/v1/machines/local/desktops/session/control", control, func(c *Client) (any, error) { return c.TransferDesktopControl(ctx, "local", "session", "manual") }, v1.DesktopControl{Mode: "manual", Token: "lease"}},
-		{"action", "POST", "/v1/machines/local/desktops/session/actions", result, func(c *Client) (any, error) {
+		{"list", "GET", "/v1/machines/local/desktops", nil, map[string]any{"desktops": []v1.DesktopSession{session}}, func(c *Client) (any, error) { return c.ListDesktops(ctx, "local") }, []v1.DesktopSession{session}},
+		{"open", "POST", "/v1/machines/local/desktops", map[string]any{}, session, func(c *Client) (any, error) { return c.OpenDesktop(ctx, "local", v1.DesktopCreate{}) }, session},
+		{"snapshot", "GET", "/v1/machines/local/desktops/session/snapshot", nil, snapshot, func(c *Client) (any, error) { return c.DesktopSnapshot(ctx, "local", "session") }, snapshot},
+		{"control", "POST", "/v1/machines/local/desktops/session/control", map[string]any{"owner": "manual"}, control, func(c *Client) (any, error) { return c.DesktopControl(ctx, "local", "session", "manual") }, control},
+		{"legacy transfer", "POST", "/v1/machines/local/desktops/session/control", map[string]any{"mode": "manual"}, control, func(c *Client) (any, error) { return c.TransferDesktopControl(ctx, "local", "session", "manual") }, v1.DesktopControl{Mode: "manual", Token: "lease"}},
+		{"action", "POST", "/v1/machines/local/desktops/session/actions", map[string]any{"kind": "click"}, result, func(c *Client) (any, error) {
 			return c.DesktopActionResult(ctx, "local", "session", v1.DesktopAction{Kind: "click"})
 		}, result},
-		{"legacy action accepts host result", "POST", "/v1/machines/local/desktops/session/actions", result, func(c *Client) (any, error) {
+		{"legacy action accepts host result", "POST", "/v1/machines/local/desktops/session/actions", map[string]any{"kind": "click"}, result, func(c *Client) (any, error) {
 			return nil, c.DesktopAction(ctx, "local", "session", v1.DesktopAction{Kind: "click"})
 		}, nil},
 	} {
@@ -41,19 +42,14 @@ func TestDesktopSDKWireContracts(t *testing.T) {
 				if req.Method != tc.method || req.URL.Path != tc.path {
 					t.Fatalf("request: %s %s", req.Method, req.URL.Path)
 				}
+				var body map[string]any
 				if req.Body != nil {
-					var body map[string]any
 					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 						t.Fatal(err)
 					}
-					if strings.HasSuffix(tc.path, "/control") && body["mode"] != "manual" {
-						t.Fatalf("mode: %v", body)
-					}
-					if strings.HasSuffix(tc.path, "/actions") {
-						if _, exists := body["control_token"]; exists {
-							t.Fatalf("unnecessary legacy token: %v", body)
-						}
-					}
+				}
+				if !reflect.DeepEqual(body, tc.body) {
+					t.Fatalf("request body = %v, want %v", body, tc.body)
 				}
 				data, err := json.Marshal(tc.response)
 				if err != nil {

@@ -22,8 +22,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/containerd/errdefs"
-
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
@@ -293,7 +291,7 @@ func respondError(w http.ResponseWriter, err error, receipt *machine.OperationRe
 		return
 	}
 	switch {
-	case errors.Is(err, errNotFound), errors.Is(err, machine.ErrUnmanagedResource), errors.Is(err, os.ErrNotExist), errdefs.IsNotFound(err):
+	case errors.Is(err, errNotFound), errors.Is(err, machine.ErrUnmanagedResource), errors.Is(err, os.ErrNotExist):
 		fail(w, 404, "not_found", errNotFound, nil)
 	case errors.Is(err, errDenied), errors.Is(err, machine.ErrNavigationDenied):
 		fail(w, 403, "denied", err, nil)
@@ -729,11 +727,11 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req machine.OperationRequest
+	var req v1.OperationRequest
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if _, err := machine.OperationCommands(req); err != nil {
+	if _, err := v1.OperationCommands(req); err != nil {
 		fail(w, 400, "invalid_request", err, nil)
 		return
 	}

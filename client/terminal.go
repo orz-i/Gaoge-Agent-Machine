@@ -11,7 +11,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
-	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 // Terminal is a connection-scoped PTY. One goroutine may read frames while
@@ -24,7 +23,7 @@ type Terminal struct {
 	err     error
 }
 
-func (c *Client) OpenTerminal(ctx context.Context, id string, command machine.Command, size machine.TerminalSize) (*Terminal, error) {
+func (c *Client) OpenTerminal(ctx context.Context, id string, command v1.Command, size v1.TerminalSize) (*Terminal, error) {
 	base := strings.Replace(c.base, "http", "ws", 1)
 	dial := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	if c.tlsConfig != nil {

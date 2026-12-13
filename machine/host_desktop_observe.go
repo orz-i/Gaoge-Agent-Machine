@@ -12,39 +12,9 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-type DesktopScreenshotOptions struct {
-	DisplayID string
-	MaxWidth  int             // optional 0 or 320..3840; 0 uses session maxWidth (1280)
-	MaxHeight int             // optional 0 or 240..2160; 0 uses session maxHeight (800)
-	Region    *v1.DesktopRect // optional normalized 0..1000 crop on target display
-}
+type DesktopScreenshotOptions = v1.DesktopScreenshotOptions
 
-type DesktopScreenshotResult struct {
-	PNG           []byte
-	Width         int
-	Height        int
-	DisplayID     string
-	DisplayWidth  int
-	DisplayHeight int
-	ScaleFactor   float64
-	Region        *v1.DesktopRect
-}
-
-func (o DesktopScreenshotOptions) Validate() error {
-	if o.MaxWidth != 0 && (o.MaxWidth < 320 || o.MaxWidth > 3840) {
-		return errors.New("desktop screenshot maxWidth must be 0 or 320..3840")
-	}
-	if o.MaxHeight != 0 && (o.MaxHeight < 240 || o.MaxHeight > 2160) {
-		return errors.New("desktop screenshot maxHeight must be 0 or 240..2160")
-	}
-	if o.Region != nil {
-		r := o.Region
-		if r.X < 0 || r.Y < 0 || r.Width <= 0 || r.Height <= 0 || r.X+r.Width > 1000 || r.Y+r.Height > 1000 {
-			return errors.New("desktop screenshot region must be inside 0..1000 with positive size")
-		}
-	}
-	return nil
-}
+type DesktopScreenshotResult = v1.DesktopScreenshotResult
 
 func sameDesktopDisplays(left, right []v1.DesktopDisplay) bool {
 	if len(left) != len(right) {
@@ -187,7 +157,7 @@ func (d *HostDesktop) SnapshotWithQuery(ctx context.Context, query DesktopElemen
 		if findErr != nil {
 			return v1.DesktopSnapshot{}, findErr
 		}
-		elements, err = d.a11y.queryElements(ctx, query.withDefaults(), active, windows, display, before.Width, before.Height)
+		elements, err = d.a11y.queryElements(ctx, query.WithDefaults(), active, windows, display, before.Width, before.Height)
 		if err != nil {
 			if errors.Is(err, ErrDesktopLocked) {
 				d.setDesktopLocked(true)

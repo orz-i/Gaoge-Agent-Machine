@@ -74,11 +74,11 @@ func (d *Docker) StartTerminal(ctx context.Context, id string, req Command, size
 		AttachStdin: true, AttachStdout: true, AttachStderr: true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, dockerError(err)
 	}
 	attach, err := d.client.ExecAttach(ctx, created.ID, client.ExecAttachOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("%w: guest terminal attach: %w", ErrOutcomeUnknown, err)
+		return nil, fmt.Errorf("%w: guest terminal attach: %w", ErrOutcomeUnknown, dockerError(err))
 	}
 	return startContainerTerminalWithTransport(ctx, &dockerTerminalTransport{attach: attach}, req, size)
 }

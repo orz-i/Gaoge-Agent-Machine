@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"unicode/utf8"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
@@ -52,49 +51,7 @@ const (
 	DesktopRoleCustom      = "custom"
 )
 
-// DesktopElementQuery bounds a semantic observation of one desktop window.
-// Zero limits use depth 6 and 120 elements; the hard limits are 12 and 300.
-type DesktopElementQuery struct {
-	IncludeTree                                     bool
-	WindowID, WindowTitle, Role, Name, AutomationID string
-	MaxDepth, MaxElements                           int
-}
-
-func (q DesktopElementQuery) WantsElements() bool {
-	return q.IncludeTree || q.WindowID != "" || q.WindowTitle != "" || q.hasFilters() || q.MaxDepth > 0 || q.MaxElements > 0
-}
-
-func (q DesktopElementQuery) hasFilters() bool {
-	return q.Role != "" || q.Name != "" || q.AutomationID != ""
-}
-
-// Validate rejects invalid input before any platform calls or defaulting.
-func (q DesktopElementQuery) Validate() error {
-	for _, field := range []struct {
-		value string
-		limit int
-	}{
-		{q.WindowID, 128}, {q.WindowTitle, 1024}, {q.Role, 64}, {q.Name, 1024}, {q.AutomationID, 1024},
-	} {
-		if !utf8.ValidString(field.value) || len(field.value) > field.limit || strings.ContainsRune(field.value, 0) {
-			return errors.New("desktop element filter exceeds bounds or contains invalid text")
-		}
-	}
-	if q.MaxDepth < 0 || q.MaxDepth > 12 || q.MaxElements < 0 || q.MaxElements > 300 {
-		return errors.New("desktop element limits must be depth 0..12 and elements 0..300")
-	}
-	return nil
-}
-
-func (q DesktopElementQuery) withDefaults() DesktopElementQuery {
-	if q.MaxDepth == 0 {
-		q.MaxDepth = 6
-	}
-	if q.MaxElements == 0 {
-		q.MaxElements = 120
-	}
-	return q
-}
+type DesktopElementQuery = v1.DesktopElementQuery
 
 // DesktopResolvedElement contains only copied data, never a live OS object.
 type DesktopResolvedElement struct {

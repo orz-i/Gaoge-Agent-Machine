@@ -8,13 +8,12 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
-	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 // TerminalOutcome separates a server-observed process exit from a transport
 // failure or a local close. Neither EOF nor Close invents a ProcessResult.
 type TerminalOutcome struct {
-	Result *machine.ProcessResult
+	Result *v1.ProcessResult
 	Err    error
 	Closed bool
 }
@@ -50,11 +49,11 @@ var (
 	_ interface{ Resize(cols, rows int) error } = (*TerminalConn)(nil)
 )
 
-func terminalSize(cols, rows int) (machine.TerminalSize, error) {
+func terminalSize(cols, rows int) (v1.TerminalSize, error) {
 	if cols < 1 || cols > 65535 || rows < 1 || rows > 65535 {
-		return machine.TerminalSize{}, errors.New("终端行列须为 1–65535")
+		return v1.TerminalSize{}, errors.New("终端行列须为 1–65535")
 	}
-	return machine.TerminalSize{Rows: uint16(rows), Cols: uint16(cols)}, nil
+	return v1.TerminalSize{Rows: uint16(rows), Cols: uint16(cols)}, nil
 }
 
 func OpenTerminal(ctx context.Context, c *client.Client, id string, cols, rows int) (*TerminalConn, error) {
@@ -64,7 +63,7 @@ func OpenTerminal(ctx context.Context, c *client.Client, id string, cols, rows i
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	// An empty command deliberately lets GAM choose this machine's shell.
-	stream, err := c.OpenTerminal(ctx, id, machine.Command{}, size)
+	stream, err := c.OpenTerminal(ctx, id, v1.Command{}, size)
 	if err != nil {
 		cancel()
 		return nil, err

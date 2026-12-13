@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -21,6 +23,14 @@ const (
 )
 
 var ErrUnmanagedResource = errors.New("resource is not managed by GAM")
+
+// dockerError gives missing Docker resources the same identity as local ones.
+func dockerError(err error) error {
+	if errdefs.IsNotFound(err) {
+		return fmt.Errorf("%w: %w", os.ErrNotExist, err)
+	}
+	return err
+}
 
 // Docker is a backend connected to a trusted Linux Docker Engine. Containers
 // share its kernel: this is neither a VM nor a public multi-tenant boundary.
@@ -70,7 +80,7 @@ func (d *Docker) CreateWorkspace(ctx context.Context) (string, error) {
 		Name: name, Driver: "local", Labels: d.resourceLabels(dockerWorkspaceLabel),
 	})
 	if err != nil {
-		return name, fmt.Errorf("create workspace %s: %w", name, err)
+		return name, fmt.Errorf("create workspace %s: %w", name, dockerError(err))
 	}
 	return name, nil
 }
@@ -81,7 +91,7 @@ func (d *Docker) workspace(ctx context.Context, name string) error {
 	}
 	r, err := d.client.VolumeInspect(ctx, name, client.VolumeInspectOptions{})
 	if err != nil {
-		return err
+		return dockerError(err)
 	}
 	if r.Volume.Name != name || r.Volume.Driver != "local" || !d.ownsResource(r.Volume.Labels, dockerWorkspaceLabel) || len(r.Volume.Options) > 0 {
 		return ErrUnmanagedResource
@@ -94,7 +104,7 @@ func (d *Docker) RemoveWorkspace(ctx context.Context, name string) error {
 		return err
 	}
 	_, err := d.client.VolumeRemove(ctx, name, client.VolumeRemoveOptions{})
-	return err
+	return dockerError(err)
 }
 
 // Create creates a stopped Machine using a preloaded Linux image providing
@@ -112,14 +122,14 @@ func (d *Docker) Create(ctx context.Context, cfg ContainerConfig) (ContainerInfo
 	}
 	engine, err := d.client.Info(ctx, client.InfoOptions{})
 	if err != nil {
-		return ContainerInfo{}, fmt.Errorf("inspect Docker Engine: %w", err)
+		return ContainerInfo{}, fmt.Errorf("inspect Docker Engine: %w", dockerError(err))
 	}
 	if err := validateDockerResources(engine.Info, cfg); err != nil {
 		return ContainerInfo{}, err
 	}
 	image, err := d.client.ImageInspect(ctx, cfg.Image)
 	if err != nil {
-		return ContainerInfo{}, fmt.Errorf("inspect image: %w", err)
+		return ContainerInfo{}, fmt.Errorf("inspect image: %w", dockerError(err))
 	}
 	if image.ID == "" || image.Config == nil || image.Os != "linux" {
 		return ContainerInfo{}, errors.New("image must have a Linux image ID and configuration")
@@ -140,7 +150,7 @@ func (d *Docker) Create(ctx context.Context, cfg ContainerConfig) (ContainerInfo
 		HostConfig: containerHostConfig(cfg),
 	})
 	if err != nil {
-		return ContainerInfo{}, fmt.Errorf("create machine %s: %w", name, err)
+		return ContainerInfo{}, fmt.Errorf("create machine %s: %w", name, dockerError(err))
 	}
 	// Return the known physical ID even if the subsequent inspection fails.
 	info, err := d.Inspect(ctx, r.ID)
@@ -159,7 +169,7 @@ func (d *Docker) inspectOwned(ctx context.Context, id string) (container.Inspect
 	}
 	r, err := d.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
-		return container.InspectResponse{}, err
+		return container.InspectResponse{}, dockerError(err)
 	}
 	c := r.Container
 	if c.Config == nil || !d.ownsResource(c.Config.Labels, dockerMachineLabel) {
@@ -207,7 +217,7 @@ func (d *Docker) Start(ctx context.Context, id string) error {
 		return err
 	}
 	_, err = d.client.ContainerStart(ctx, c.ID, client.ContainerStartOptions{})
-	return err
+	return dockerError(err)
 }
 
 func (d *Docker) Stop(ctx context.Context, id string) error {
@@ -217,7 +227,7 @@ func (d *Docker) Stop(ctx context.Context, id string) error {
 	}
 	seconds := 2
 	_, err = d.client.ContainerStop(ctx, c.ID, client.ContainerStopOptions{Timeout: &seconds})
-	return err
+	return dockerError(err)
 }
 
 // Remove removes a stopped container and retains its independently managed
@@ -228,5 +238,5 @@ func (d *Docker) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	_, err = d.client.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{})
-	return err
+	return dockerError(err)
 }

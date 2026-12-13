@@ -68,8 +68,8 @@ type browserManualInput interface {
 
 type browserController interface {
 	browserScreencaster
-	Page(context.Context) (machine.BrowserPage, error)
-	PageInfo(context.Context) (machine.BrowserPage, error)
+	Page(context.Context) (v1.BrowserPage, error)
+	PageInfo(context.Context) (v1.BrowserPage, error)
 	ControlOwner() string
 	SetControlOwner(string) error
 	Navigate(context.Context, string) error
@@ -439,7 +439,7 @@ func (s *Server) browserPage(w http.ResponseWriter, r *http.Request) {
 		if len(page.Text) > 1<<20 {
 			return errors.New("page text exceeds limit")
 		}
-		jsonResponse(w, 200, v1.BrowserPage{URL: page.URL, Title: page.Title, Text: page.Text})
+		jsonResponse(w, 200, page)
 		return nil
 	})
 }
@@ -527,7 +527,7 @@ func (s *Server) browserSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func sendScreenshot(w http.ResponseWriter, data []byte) error {
-	if len(data) == 0 || len(data) > 16<<20 {
+	if len(data) == 0 || len(data) > v1.MaxScreenshotBytes {
 		return errors.New("screenshot exceeds size limit or is empty")
 	}
 	if err := setWriteDeadline(w, 10*time.Second); err != nil {

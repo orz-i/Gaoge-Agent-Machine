@@ -6,7 +6,7 @@ The service binds one explicitly configured local workspace under the ID `local`
 
 ## Protocol package and JSON Schema (`api/v1`)
 
-Canonical wire types reside in the Go package `api/v1` (stdlib-only: `embed`, `time`), compiling cleanly across native targets as well as `GOOS=wasip1 GOARCH=wasm` and `GOOS=js GOARCH=wasm`. `machine/` preserves Go type aliases to `api/v1` for backward compatibility.
+The `github.com/orz-i/Gaoge-Agent-Machine/api/v1` package contains the wire types and shared validation. Its standard-library-only module starts at [`api/go.mod`](../api/go.mod) because Go reserves module path version suffixes for `/v2` and higher. Run `go -C api/v1 test ./...` to check the protocol independently. The package supports native targets, `GOOS=wasip1 GOARCH=wasm`, and `GOOS=js GOARCH=wasm`. `machine/` preserves Go type aliases for backward compatibility.
 
 The canonical machine-readable schema is checked in at [`api/v1/schema.json`](../api/v1/schema.json) and exposed programmatically via `v1.SchemaJSON()`. Shared protocol limits (`x-gam-limits`):
 
@@ -15,6 +15,7 @@ The canonical machine-readable schema is checked in at [`api/v1/schema.json`](..
 - Operation retained output limit: 8 MiB per stream (`stdout` / `stderr`)
 - Per-command receipt output limit: 16 KiB (`16384` bytes) per stream per command (`max_command_result_output_bytes`)
 - Single output chunk limit: 1 MiB (`1048576` bytes)
+- Browser and desktop HTTP screenshot limit: 16 MiB (`16777216` bytes)
 
 ## JSON and file API
 

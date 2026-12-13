@@ -48,7 +48,7 @@ func (w *hostWindowsAccessibility) queryElements(ctx context.Context, query Desk
 			return ErrDesktopAccessibilityUnavailable
 		}
 		defer uiaFree(walker)
-		walk := hostUIAWalk{ctx: ctx, walker: walker, query: query.withDefaults(), hwnd: hwnd, display: display, fw: fw, fh: fh, result: &result}
+		walk := hostUIAWalk{ctx: ctx, walker: walker, query: query, hwnd: hwnd, display: display, fw: fw, fh: fh, result: &result}
 		return walk.visit(root, nil, "")
 	})
 	return result, err

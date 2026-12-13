@@ -28,11 +28,7 @@ var (
 )
 
 // BrowserPage describes the current document in an owned browser.
-type BrowserPage struct {
-	URL   string
-	Title string
-	Text  string
-}
+type BrowserPage = v1.BrowserPage
 
 // Browser owns a fresh Chromium profile and one target. The gate serializes
 // operations without preventing a caller or Close from cancelling a wait.

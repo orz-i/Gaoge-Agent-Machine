@@ -54,7 +54,7 @@ type desktopSnapshotter interface {
 }
 
 type desktopQuerySnapshotter interface {
-	SnapshotWithQuery(context.Context, machine.DesktopElementQuery) (v1.DesktopSnapshot, error)
+	SnapshotWithQuery(context.Context, v1.DesktopElementQuery) (v1.DesktopSnapshot, error)
 }
 
 type desktopManualInput interface {
@@ -71,7 +71,7 @@ type desktopDisplayScreenshotter interface {
 }
 
 type desktopOptionsScreenshotter interface {
-	ScreenshotWithOptions(context.Context, machine.DesktopScreenshotOptions) (machine.DesktopScreenshotResult, error)
+	ScreenshotWithOptions(context.Context, v1.DesktopScreenshotOptions) (v1.DesktopScreenshotResult, error)
 }
 
 var (
@@ -191,7 +191,7 @@ func (s *Server) desktopSnapshot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func queryDesktopSnapshot(ctx context.Context, desktop desktopController, query machine.DesktopElementQuery) (v1.DesktopSnapshot, error) {
+func queryDesktopSnapshot(ctx context.Context, desktop desktopController, query v1.DesktopElementQuery) (v1.DesktopSnapshot, error) {
 	if reader, ok := desktop.(desktopQuerySnapshotter); ok {
 		return reader.SnapshotWithQuery(ctx, query)
 	}
@@ -204,8 +204,8 @@ func queryDesktopSnapshot(ctx context.Context, desktop desktopController, query 
 	return v1.DesktopSnapshot{}, errDisabled
 }
 
-func parseDesktopElementQuery(values url.Values) (machine.DesktopElementQuery, error) {
-	q := machine.DesktopElementQuery{WindowID: values.Get("windowId"), WindowTitle: values.Get("windowTitle"), Role: values.Get("role"), Name: values.Get("name"), AutomationID: values.Get("automationId")}
+func parseDesktopElementQuery(values url.Values) (v1.DesktopElementQuery, error) {
+	q := v1.DesktopElementQuery{WindowID: values.Get("windowId"), WindowTitle: values.Get("windowTitle"), Role: values.Get("role"), Name: values.Get("name"), AutomationID: values.Get("automationId")}
 	for _, key := range []string{"windowId", "windowTitle", "role", "name", "automationId"} {
 		if len(values[key]) > 1 {
 			return q, fmt.Errorf("%s must occur once", key)
@@ -244,7 +244,7 @@ func setDesktopScreenshotHeaders(w http.ResponseWriter, width, height int, id st
 	w.Header().Set("X-Desktop-Display-Id", id)
 }
 
-func setDesktopScreenshotResultHeaders(w http.ResponseWriter, result machine.DesktopScreenshotResult) {
+func setDesktopScreenshotResultHeaders(w http.ResponseWriter, result v1.DesktopScreenshotResult) {
 	setDesktopScreenshotHeaders(w, result.Width, result.Height, result.DisplayID)
 	if result.DisplayWidth > 0 {
 		w.Header().Set("X-Desktop-Display-Width", strconv.Itoa(result.DisplayWidth))
@@ -260,8 +260,8 @@ func setDesktopScreenshotResultHeaders(w http.ResponseWriter, result machine.Des
 	}
 }
 
-func parseDesktopScreenshotOptions(values url.Values) (machine.DesktopScreenshotOptions, error) {
-	opts := machine.DesktopScreenshotOptions{DisplayID: values.Get("displayId")}
+func parseDesktopScreenshotOptions(values url.Values) (v1.DesktopScreenshotOptions, error) {
+	opts := v1.DesktopScreenshotOptions{DisplayID: values.Get("displayId")}
 	if len(values["displayId"]) > 1 {
 		return opts, errors.New("displayId must occur once")
 	}

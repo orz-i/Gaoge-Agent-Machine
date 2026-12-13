@@ -14,7 +14,12 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-const maxScreenshot = 16 << 20
+// Preserve the SDK's original names for callers using desktop query options.
+type DesktopSnapshotQuery = v1.DesktopElementQuery
+
+type DesktopScreenshotOptions = v1.DesktopScreenshotOptions
+
+type DesktopScreenshotResult = v1.DesktopScreenshotResult
 
 func browserPath(mid, id string) string { return mp(mid) + "/browsers/" + segment(id) }
 func desktopPath(mid, id string) string { return mp(mid) + "/desktops/" + segment(id) }
@@ -101,13 +106,7 @@ func (c *Client) DesktopSnapshot(ctx context.Context, mid, id string) (v1.Deskto
 	return result, err
 }
 
-type DesktopSnapshotQuery struct {
-	IncludeTree                                     bool
-	WindowID, WindowTitle, Role, Name, AutomationID string
-	MaxDepth, MaxElements                           int
-}
-
-func (c *Client) DesktopSnapshotWithQuery(ctx context.Context, mid, id string, query DesktopSnapshotQuery) (v1.DesktopSnapshot, error) {
+func (c *Client) DesktopSnapshotWithQuery(ctx context.Context, mid, id string, query v1.DesktopElementQuery) (v1.DesktopSnapshot, error) {
 	values := url.Values{}
 	if query.IncludeTree {
 		values.Set("includeTree", "true")
@@ -132,11 +131,11 @@ func (c *Client) DesktopSnapshotWithQuery(ctx context.Context, mid, id string, q
 	return result, err
 }
 
-// DesktopControl uses the mode spelling supported by host and legacy servers.
+// DesktopControl sets the control owner of a host desktop.
 func (c *Client) DesktopControl(ctx context.Context, mid, id, owner string) (v1.DesktopControlResult, error) {
 	var result v1.DesktopControlResult
 	err := c.json(ctx, "POST", desktopPath(mid, id)+"/control", struct {
-		Mode string `json:"mode"`
+		Owner string `json:"owner"`
 	}{owner}, &result)
 	return result, err
 }
@@ -147,25 +146,7 @@ func (c *Client) DesktopActionResult(ctx context.Context, mid, id string, action
 	return result, err
 }
 
-type DesktopScreenshotOptions struct {
-	DisplayID string
-	MaxWidth  int
-	MaxHeight int
-	Region    *v1.DesktopRect
-}
-
-type DesktopScreenshotResult struct {
-	PNG           []byte
-	Width         int
-	Height        int
-	DisplayID     string
-	DisplayWidth  int
-	DisplayHeight int
-	ScaleFactor   float64
-	Region        *v1.DesktopRect
-}
-
-func (c *Client) DesktopScreenshotWithOptions(ctx context.Context, mid, id string, opts DesktopScreenshotOptions) (DesktopScreenshotResult, error) {
+func (c *Client) DesktopScreenshotWithOptions(ctx context.Context, mid, id string, opts v1.DesktopScreenshotOptions) (v1.DesktopScreenshotResult, error) {
 	values := url.Values{}
 	if opts.DisplayID != "" {
 		values.Set("displayId", opts.DisplayID)
@@ -185,9 +166,9 @@ func (c *Client) DesktopScreenshotWithOptions(ctx context.Context, mid, id strin
 	}
 	data, header, err := c.screenshotWithHeader(ctx, path)
 	if err != nil {
-		return DesktopScreenshotResult{}, err
+		return v1.DesktopScreenshotResult{}, err
 	}
-	result := DesktopScreenshotResult{
+	result := v1.DesktopScreenshotResult{
 		PNG:           data,
 		Width:         parseOptionalIntHeader(header, "X-Desktop-Width"),
 		Height:        parseOptionalIntHeader(header, "X-Desktop-Height"),
@@ -244,6 +225,7 @@ func (c *Client) DesktopScreenshot(ctx context.Context, mid, id string) ([]byte,
 	return c.screenshot(ctx, desktopPath(mid, id)+"/screenshot")
 }
 
+// TransferDesktopControl exchanges the control lease of a container desktop.
 func (c *Client) TransferDesktopControl(ctx context.Context, mid, id, mode string) (v1.DesktopControl, error) {
 	var r v1.DesktopControl
 	err := c.json(ctx, "POST", desktopPath(mid, id)+"/control", struct {
@@ -271,8 +253,8 @@ func (c *Client) screenshotWithHeader(ctx context.Context, path string) (data []
 	if err != nil || typ != "image/png" {
 		return nil, nil, errors.New("expected PNG screenshot")
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, maxScreenshot+1))
-	if err == nil && len(data) > maxScreenshot {
+	data, err = io.ReadAll(io.LimitReader(resp.Body, v1.MaxScreenshotBytes+1))
+	if err == nil && len(data) > v1.MaxScreenshotBytes {
 		err = errors.New("screenshot exceeds limit")
 	}
 	return data, resp.Header, err

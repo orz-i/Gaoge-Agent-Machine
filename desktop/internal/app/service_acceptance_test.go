@@ -19,7 +19,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
-	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 // Opt in with a freshly compiled root CLI, never a test-server substitute:
@@ -340,29 +339,22 @@ func (s *acceptanceService) cancelFailedOperation(t *testing.T, id string) {
 	if !t.Failed() {
 		return
 	}
-	// Cleanup remains possible even if HTTP failed: use only this private
-	// store's known reservation, never process names or receipt PIDs.
-	ops, err := machine.OpenOperations(machine.OperationConfig{Workspace: s.workspace, StateDir: s.stateDir})
-	if err != nil {
-		t.Errorf("open dedicated operation store for failure cleanup: %v", err)
-		return
-	}
-	receipt, err := ops.Query(id)
-	if errors.Is(err, os.ErrNotExist) {
-		return // The sole submission failed before publication.
-	}
-	if err != nil {
-		t.Errorf("query dedicated operation for failure cleanup: %v", err)
-		return
-	}
-	if receipt.Terminal() {
-		return
-	}
+	// The matching CLI can cancel this reservation even if HTTP failed.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	receipt, err = ops.Cancel(ctx, id)
-	if err != nil || !receipt.Terminal() {
-		t.Errorf("cancel dedicated operation after failure: state=%s err=%v", receipt.State, err)
+	cmd := exec.CommandContext(ctx, s.cmd.Path, "operation", "cancel", "--workspace", s.workspace, "--state-dir", s.stateDir, "--id", id)
+	data, err := cmd.Output()
+	if err != nil {
+		// Desktop-generated IDs are lowercase and name their store directory directly.
+		if _, statErr := os.Stat(filepath.Join(s.stateDir, id)); errors.Is(statErr, os.ErrNotExist) {
+			return // The sole submission failed before publication.
+		}
+		t.Errorf("cancel dedicated operation after failure: %v", err)
+		return
+	}
+	var receipt v1.OperationReceipt
+	if err := json.Unmarshal(data, &receipt); err != nil || receipt.ID != id || !receipt.Terminal() {
+		t.Errorf("unexpected cancellation receipt: id=%q state=%s err=%v", receipt.ID, receipt.State, err)
 	}
 }
 

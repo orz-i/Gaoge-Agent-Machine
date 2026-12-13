@@ -95,7 +95,7 @@ func (d *Docker) desktopImageSupported(ctx context.Context, c container.InspectR
 	}
 	image, err := d.client.ImageInspect(ctx, c.Image)
 	if err != nil {
-		return false, fmt.Errorf("inspect desktop guest image: %w", err)
+		return false, fmt.Errorf("inspect desktop guest image: %w", dockerError(err))
 	}
 	if image.Config == nil {
 		return false, errors.New("missing Docker image configuration")

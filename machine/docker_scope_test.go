@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -270,6 +271,38 @@ func TestDockerScopeRequiresExactID(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDockerMissingResources(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		status     int
+	}{
+		{"missing machine", "/containers/" + scopeTestID + "/json", http.StatusNotFound},
+		{"missing mounted volume", "/volumes/" + scopeTestWS, http.StatusNotFound},
+		{"removed after inspection", "/containers/" + scopeTestID + "/start", http.StatusNotFound},
+		{"engine failure", "/containers/" + scopeTestID + "/start", http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := scopeTestDocker(t, "owned", func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case tc.path:
+					w.WriteHeader(tc.status)
+					writeDockerTestString(t, w, `{"message":"daemon error"}`)
+				case "/containers/" + scopeTestID + "/json":
+					writeDockerTestJSON(t, w, scopeTestMachine("owned"))
+				case "/volumes/" + scopeTestWS:
+					writeDockerTestJSON(t, w, scopeTestVolume("owned"))
+				default:
+					t.Fatalf("unexpected request: %s", r.URL)
+				}
+			})
+			err := d.Start(t.Context(), scopeTestID)
+			if err == nil || errors.Is(err, os.ErrNotExist) != (tc.status == http.StatusNotFound) {
+				t.Fatalf("Docker HTTP %d returned %v", tc.status, err)
+			}
+		})
 	}
 }
 

@@ -65,7 +65,7 @@ func (d *Docker) runContainerCommand(ctx context.Context, id string, req Command
 		AttachStdin: streams.Stdin != nil, AttachStdout: true, AttachStderr: true,
 	})
 	if err != nil {
-		return ContainerResult{}, fmt.Errorf("create container exec: %w", err)
+		return ContainerResult{}, fmt.Errorf("create container exec: %w", dockerError(err))
 	}
 	return d.runContainerExec(ctx, c.ID, r.ID, streams)
 }
@@ -110,7 +110,7 @@ func (d *Docker) runContainerExec(ctx context.Context, machineID, execID string,
 	}
 	attach, err := d.client.ExecAttach(ctx, execID, client.ExecAttachOptions{})
 	if err != nil {
-		return unknown(err)
+		return unknown(dockerError(err))
 	}
 	defer attach.Close()
 	stop := context.AfterFunc(ctx, func() { attach.Close() })
@@ -172,7 +172,7 @@ func (d *Docker) waitContainerExec(ctx context.Context, machineID, execID string
 	for {
 		obs, err := d.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
 		if err != nil {
-			return 0, err
+			return 0, dockerError(err)
 		}
 		if obs.ContainerID != machineID {
 			return 0, errors.New("exec belongs to another machine")

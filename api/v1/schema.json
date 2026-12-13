@@ -9,6 +9,7 @@
     "max_operation_output_bytes": 8388608,
     "max_command_result_output_bytes": 16384,
     "max_output_chunk_bytes": 1048576,
+    "max_screenshot_bytes": 16777216,
     "max_search_file_bytes": 1048576,
     "max_patch_file_bytes": 4194304,
     "max_search_line_bytes": 512

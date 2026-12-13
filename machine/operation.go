@@ -288,28 +288,9 @@ func readJSON(file string, value any) error {
 	return json.Unmarshal(data, value)
 }
 
-// OperationCommands validates the command selection and the timeout, returning
-// commands in execution order without modifying the caller's request.
+// OperationCommands forwards to the shared v1 request validator.
 func OperationCommands(req OperationRequest) ([]Command, error) {
-	if len(req.Command.Args) > 0 && len(req.Commands) > 0 {
-		return nil, errors.New("command and commands are mutually exclusive")
-	}
-	if req.TimeoutMS != 0 && (req.TimeoutMS < 100 || req.TimeoutMS > 600000) {
-		return nil, errors.New("timeout_ms must be 0 or between 100 and 600000")
-	}
-	cmds := req.Commands
-	if len(cmds) == 0 {
-		cmds = []Command{req.Command}
-	}
-	if len(cmds) > 16 {
-		return nil, errors.New("commands must contain 1..16 commands")
-	}
-	for _, cmd := range cmds {
-		if len(cmd.Args) == 0 || cmd.Args[0] == "" {
-			return nil, errors.New("command argv required")
-		}
-	}
-	return cmds, nil
+	return v1.OperationCommands(req)
 }
 
 func normalizeOperation(req OperationRequest) (OperationRequest, error) {

@@ -7,8 +7,8 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/desktop/internal/app"
-	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 type terminalTestActions struct {
@@ -95,4 +95,4 @@ func TestTerminalControlsUseInjectedActionsWithoutLoadingNativeLibrary(t *testin
 	// actions without loading Ghostty or opening a GAM WebSocket.
 }
 
-var machineResult = machine.ProcessResult{ExitCode: 7, Signal: "TERM", Cancelled: true}
+var machineResult = v1.ProcessResult{ExitCode: 7, Signal: "TERM", Cancelled: true}

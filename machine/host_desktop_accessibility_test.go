@@ -288,7 +288,7 @@ func TestHostDesktopElementQueryValidation(t *testing.T) {
 	if (DesktopElementQuery{}).WantsElements() {
 		t.Fatal("empty query requests elements")
 	}
-	q := (DesktopElementQuery{}).withDefaults()
+	q := (DesktopElementQuery{}).WithDefaults()
 	if q.MaxDepth != 6 || q.MaxElements != 120 {
 		t.Fatal(q)
 	}
