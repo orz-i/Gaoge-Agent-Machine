@@ -12,78 +12,15 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-type browserEventSubscription struct {
-	gestures chan v1.BrowserGesture
-	state    chan struct{}
-}
-
 // SubscribeEvents gives each viewer independent bounded queues. Slow viewers
 // cannot stall input, state transitions, other viewers, or CDP acknowledgements.
 func (b *Browser) SubscribeEvents(ctx context.Context) (<-chan v1.BrowserGesture, <-chan struct{}) {
-	sub := &browserEventSubscription{gestures: make(chan v1.BrowserGesture, 64), state: make(chan struct{}, 1)}
-	b.eventMu.Lock()
-	if b.eventSubscribers == nil {
-		b.eventSubscribers = make(map[*browserEventSubscription]struct{})
-	}
-	b.eventSubscribers[sub] = struct{}{}
-	b.eventMu.Unlock()
-	go func() {
-		if b.ctx == nil {
-			<-ctx.Done()
-		} else {
-			select {
-			case <-ctx.Done():
-			case <-b.ctx.Done():
-			}
-		}
-		b.eventMu.Lock()
-		delete(b.eventSubscribers, sub)
-		close(sub.gestures)
-		close(sub.state)
-		b.eventMu.Unlock()
-	}()
-	return sub.gestures, sub.state
-}
-
-func (b *Browser) notifyState() {
-	b.eventMu.Lock()
-	defer b.eventMu.Unlock()
-	for sub := range b.eventSubscribers {
-		select {
-		case sub.state <- struct{}{}:
-		default:
-		}
-	}
+	return b.subscribe(ctx, b.ctx)
 }
 
 func (b *Browser) emitGesture(gesture v1.BrowserGesture) {
 	gesture.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
-	b.eventMu.Lock()
-	defer b.eventMu.Unlock()
-	for sub := range b.eventSubscribers {
-		offerBrowserValue(sub.gestures, gesture)
-	}
-}
-
-func offerBrowserValue[T any](queue chan T, value T) {
-	select {
-	case queue <- value:
-	default:
-		select {
-		case <-queue:
-		default:
-		}
-		select {
-		case queue <- value:
-		default:
-		}
-	}
-}
-
-type browserCastFrame struct {
-	data          []byte
-	width, height int
-	err           error
+	b.publish(gesture)
 }
 
 // StartScreencast subscribes to the single CDP stream. Each callback runs on its
@@ -99,36 +36,18 @@ func (b *Browser) StartScreencast(ctx context.Context, quality, maxWidth, maxHei
 	if b.ctx == nil || b.ctx.Err() != nil {
 		return ErrClosed
 	}
-	frames := make(chan browserCastFrame, 1)
-	b.addScreencastSubscriber(frames, quality, maxWidth, maxHeight)
+	frames := b.addScreencastSubscriber(quality, maxWidth, maxHeight)
 	defer b.removeScreencastSubscriber(frames)
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-b.ctx.Done():
-			return ErrClosed
-		case frame := <-frames:
-			if frame.err != nil {
-				return frame.err
-			}
-			if err := onFrame(frame.data, frame.width, frame.height); err != nil {
-				return err
-			}
-		}
-	}
+	return consumeFrames(ctx, b.ctx, frames, func(data []byte, width, height int, _ string) error {
+		return onFrame(data, width, height)
+	})
 }
 
-func (b *Browser) addScreencastSubscriber(frames chan browserCastFrame, quality, maxWidth, maxHeight int) {
+func (b *Browser) addScreencastSubscriber(quality, maxWidth, maxHeight int) chan screencastFrame {
 	b.castLifecycle.Lock()
-	b.castMu.Lock()
-	if b.castSubscribers == nil {
-		b.castSubscribers = make(map[chan browserCastFrame]struct{})
-	}
-	b.castSubscribers[frames] = struct{}{}
-	first := len(b.castSubscribers) == 1
+	defer b.castLifecycle.Unlock()
+	frames, first := b.addViewer(nil)
 	if first {
-		b.castLast = nil
 		streamCtx, cancel := context.WithCancel(b.ctx)
 		b.castCancel, b.castDone = cancel, make(chan struct{})
 		done := b.castDone
@@ -136,26 +55,19 @@ func (b *Browser) addScreencastSubscriber(frames chan browserCastFrame, quality,
 		go func() {
 			defer close(done)
 			if err := b.streamScreencast(streamCtx, quality, maxWidth, maxHeight); err != nil && streamCtx.Err() == nil {
-				b.broadcastBrowserFrame(browserCastFrame{err: err})
+				b.broadcastFrame(screencastFrame{err: err})
 			}
 		}()
-	} else if b.castLast != nil {
-		offerBrowserValue(frames, *b.castLast)
 	}
-	b.castMu.Unlock()
-	b.castLifecycle.Unlock()
+	return frames
 }
 
-func (b *Browser) removeScreencastSubscriber(frames chan browserCastFrame) {
+func (b *Browser) removeScreencastSubscriber(frames chan screencastFrame) {
 	b.castLifecycle.Lock()
 	defer b.castLifecycle.Unlock()
-	b.castMu.Lock()
-	delete(b.castSubscribers, frames)
-	last, cancel, done := len(b.castSubscribers) == 0, b.castCancel, b.castDone
-	b.castMu.Unlock()
-	if last && cancel != nil {
-		cancel()
-		<-done
+	if last, _ := b.removeViewer(frames); last {
+		b.castCancel()
+		<-b.castDone
 	}
 }
 
@@ -168,15 +80,6 @@ func normalizeScreencastBounds(quality, maxWidth, maxHeight int) (int, int, int)
 		maxHeight = 800
 	}
 	return quality, maxWidth, maxHeight
-}
-
-func (b *Browser) broadcastBrowserFrame(frame browserCastFrame) {
-	b.castMu.Lock()
-	defer b.castMu.Unlock()
-	b.castLast = &frame
-	for subscriber := range b.castSubscribers {
-		offerBrowserValue(subscriber, frame)
-	}
 }
 
 func (b *Browser) streamScreencast(ctx context.Context, quality, width, height int) error {
@@ -215,11 +118,11 @@ func (b *Browser) streamScreencast(ctx context.Context, quality, width, height i
 			if err != nil {
 				return err
 			}
-			out := browserCastFrame{data: data}
+			out := screencastFrame{data: data}
 			if frame.Metadata != nil {
 				out.width, out.height = int(frame.Metadata.DeviceWidth), int(frame.Metadata.DeviceHeight)
 			}
-			b.broadcastBrowserFrame(out)
+			b.broadcastFrame(out)
 		}
 	}
 }

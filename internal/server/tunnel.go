@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -21,38 +20,41 @@ var _ tunnel.TunnelWSHandler = (*Server)(nil)
 // HandleTunnelWS routes an authenticated tunnel stream without HTTP hijacking
 // or browser-origin policy. Only explicitly supported duplex routes are allowed.
 func (s *Server) HandleTunnelWS(ctx context.Context, path string, headers http.Header, conn tunnel.TunnelWSConn) error {
-	if !s.beginTerminal() {
-		closeConnResource(conn, "tunnel stream")
-		return &tunnel.WSCloseError{Status: websocket.CloseGoingAway, Message: "service is shutting down"}
-	}
-	defer s.terminals.Done()
 	closeConn := sync.OnceFunc(func() { closeConnResource(conn, "tunnel stream") })
 	defer closeConn()
-	stop := context.AfterFunc(s.ctx, closeConn)
-	defer stop()
-	if handled, err := s.handleTunnelPreviewRoute(ctx, path, headers, conn); handled {
-		return err
-	}
-	if handled, err := s.handleTunnelBrowserRoute(ctx, path, conn); handled {
-		return err
-	}
-	if handled, err := s.handleTunnelDesktopRoute(ctx, path, conn); handled {
-		return err
-	}
-	routeID := tunnelTerminalRoute(path)
-	if routeID == "" {
-		return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "unsupported tunnel WebSocket path"}
-	}
-	ready := false
-	readMsg := func(msg *v1.TerminalMessage) error {
-		// ServeTerminalDuplex calls its first read only after admission, target
-		// policy and terminal capability have all been checked.
-		if !ready {
-			if err := conn.Ready(); err != nil {
-				return err
-			}
-			ready = true
+	err := s.withDuplex(ctx, func(ctx context.Context) error {
+		stop := context.AfterFunc(ctx, closeConn)
+		defer stop()
+		if handled, err := s.handleTunnelPreviewRoute(ctx, path, headers, conn); handled {
+			return err
 		}
+		mid, id, kind, ok := tunnelMachineRoute(path)
+		if !ok {
+			return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "unsupported tunnel WebSocket path"}
+		}
+		if kind == "terminal" {
+			return s.handleTunnelTerminal(ctx, mid, conn, closeConn)
+		}
+		return s.handleTunnelComputer(ctx, mid, id, kind, conn, closeConn)
+	})
+	if errors.Is(err, errDuplexShutdown) {
+		return &tunnel.WSCloseError{Status: websocket.CloseGoingAway, Message: err.Error()}
+	}
+	return err
+}
+
+func (s *Server) handleTunnelTerminal(ctx context.Context, mid string, conn tunnel.TunnelWSConn, closeConn func()) error {
+	m, err := s.terminalTarget(ctx, mid)
+	if errors.Is(err, errNotFound) || errors.Is(err, errDisabled) {
+		return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "terminal target is unavailable or not enabled"}
+	}
+	if err != nil {
+		return err
+	}
+	if err := conn.Ready(); err != nil {
+		return err
+	}
+	readMsg := func(msg *v1.TerminalMessage) error {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
 			return err
@@ -69,15 +71,7 @@ func (s *Server) HandleTunnelWS(ctx context.Context, path string, headers http.H
 		}
 		return conn.WriteMessage(websocket.TextMessage, data)
 	}
-	err := s.ServeTerminalDuplex(ctx, routeID, readMsg, writeMsg)
-	switch {
-	case errors.Is(err, errNotFound), errors.Is(err, errDisabled):
-		return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "terminal target is unavailable or not enabled"}
-	case errors.Is(err, errTerminalShutdown):
-		return &tunnel.WSCloseError{Status: websocket.CloseGoingAway, Message: "service is shutting down"}
-	default:
-		return err
-	}
+	return s.serveTerminalMessages(ctx, m, readMsg, writeMsg, closeConn)
 }
 
 func (s *Server) handleTunnelPreviewRoute(ctx context.Context, path string, headers http.Header, conn tunnel.TunnelWSConn) (bool, error) {
@@ -94,23 +88,20 @@ func (s *Server) handleTunnelPreviewRoute(ctx context.Context, path string, head
 	return true, s.handleTunnelPreviewWS(ctx, target, headers, conn)
 }
 
-func (s *Server) handleTunnelBrowserRoute(ctx context.Context, path string, conn tunnel.TunnelWSConn) (bool, error) {
-	machineID, sessionID, ok := tunnelBrowserRoute(path)
-	if !ok {
-		return false, nil
-	}
-	c, err := s.lookupBrowser(ctx, machineID, sessionID)
+func (s *Server) handleTunnelComputer(ctx context.Context, mid, id, kind string, conn tunnel.TunnelWSConn, closeConn func()) error {
+	serve, err := s.computerSocket(ctx, mid, id, kind)
 	if err != nil {
-		return true, &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "browser session is unavailable"}
+		message := kind + " session is unavailable"
+		if kind == "desktop" && errors.Is(err, errDisabled) {
+			message = "desktop screencast is unavailable"
+		}
+		return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: message}
 	}
 	if err := conn.Ready(); err != nil {
-		return true, err
+		return err
 	}
-	browserCtx, cancel := context.WithCancel(ctx)
-	stopBrowser := context.AfterFunc(c.ctx, cancel)
-	defer func() { stopBrowser(); cancel() }()
-	s.serveBrowserScreencast(browserCtx, c, conn.ReadMessage, conn.WriteMessage, conn.Close)
-	return true, nil
+	serve(ctx, conn, closeConn)
+	return nil
 }
 
 func (s *Server) localPreviewTarget(ctx context.Context, machineID string) error {
@@ -124,62 +115,50 @@ func (s *Server) localPreviewTarget(ctx context.Context, machineID string) error
 	return nil
 }
 
-func (s *Server) handleTunnelDesktopRoute(ctx context.Context, path string, conn tunnel.TunnelWSConn) (bool, error) {
-	mid, id, ok := tunnelDesktopRoute(path)
-	if !ok {
-		return false, nil
-	}
-	c, err := s.lookupDesktop(ctx, mid, id)
-	if err != nil {
-		return true, &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "desktop session is unavailable"}
-	}
-	if _, ok := c.desktop.(desktopScreencaster); !ok {
-		return true, &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: "desktop screencast is unavailable"}
-	}
-	if err := conn.Ready(); err != nil {
-		return true, err
-	}
-	desktopCtx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(c.ctx, cancel)
-	defer func() { stop(); cancel() }()
-	s.serveDesktopScreencast(desktopCtx, c, conn.ReadMessage, conn.WriteMessage, conn.Close)
-	return true, nil
-}
-
 func (s *Server) handleTunnelPreviewWS(ctx context.Context, target url.URL, headers http.Header, conn tunnel.TunnelWSConn) error {
-	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, NetDialContext: strictLoopbackDial}
-	upstream, response, err := dialer.DialContext(ctx, target.String(), previewWebSocketHeaders(headers))
-	if response != nil && response.Body != nil {
-		if closeErr := response.Body.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}
+	upstream, err := dialPreviewWebSocket(ctx, target, headers)
 	if err != nil {
-		if upstream != nil {
-			closeConnResource(upstream, "failed preview tunnel upstream")
-		}
 		return &tunnel.WSCloseError{Status: websocket.CloseTryAgainLater, Message: "preview WebSocket upstream is unavailable"}
 	}
-	defer closeConnResource(upstream, "preview tunnel upstream")
 	if err := conn.Ready(); err != nil {
+		closeConnResource(upstream, "preview tunnel upstream")
 		return err
 	}
 	relayWebSockets(ctx, conn, upstream)
 	return nil
 }
 
-func tunnelTerminalRoute(path string) string {
+func tunnelMachinePath(path string) (string, string, bool) {
 	u, err := url.ParseRequestURI(path)
 	if err != nil || u.RawQuery != "" || u.RawPath != "" || u.IsAbs() || u.Host != "" {
-		return ""
+		return "", "", false
 	}
-	id, ok := strings.CutPrefix(u.Path, "/v1/machines/")
+	rest, ok := strings.CutPrefix(u.Path, "/v1/machines/")
 	if !ok {
-		return ""
+		return "", "", false
 	}
-	id, ok = strings.CutSuffix(id, "/terminal")
-	if !ok || (id != "local" && !resourceID.MatchString(id)) {
-		return ""
+	id, route, ok := strings.Cut(rest, "/")
+	return id, route, ok && (id == "local" || resourceID.MatchString(id))
+}
+
+func tunnelMachineRoute(path string) (string, string, string, bool) {
+	mid, route, ok := tunnelMachinePath(path)
+	if !ok {
+		return "", "", "", false
 	}
-	return id
+	if route == "terminal" {
+		return mid, "", "terminal", true
+	}
+	parts := strings.Split(route, "/")
+	if len(parts) != 3 || parts[1] == "" || parts[2] != "screencast" {
+		return "", "", "", false
+	}
+	switch parts[0] {
+	case "browsers":
+		return mid, parts[1], "browser", true
+	case "desktops":
+		return mid, parts[1], "desktop", true
+	default:
+		return "", "", "", false
+	}
 }

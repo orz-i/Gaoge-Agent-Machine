@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -91,7 +89,7 @@ func loadDaemonRuntimeOptions(action string, args []string, stderr io.Writer, ma
 			return opts, false, err
 		}
 	}
-	opts, err = loadSavedDaemonOptions(*manager, action, args, opts)
+	opts, err = loadSavedDaemonOptions(*manager, action, opts)
 	if err != nil {
 		return opts, false, err
 	}
@@ -99,8 +97,8 @@ func loadDaemonRuntimeOptions(action string, args []string, stderr io.Writer, ma
 	return opts, jsonOutput, err
 }
 
-func loadSavedDaemonOptions(manager *daemon.Manager, action string, args []string, requested connectOptions) (connectOptions, error) {
-	if action == "install" && hasDaemonInstallPaths(args) {
+func loadSavedDaemonOptions(manager *daemon.Manager, action string, requested connectOptions) (connectOptions, error) {
+	if action == "install" && (requested.explicit["workspace"] || requested.explicit["credentials-file"] || requested.explicit["state-dir"]) {
 		return requested, nil
 	}
 	saved, err := manager.Config()
@@ -112,38 +110,20 @@ func loadSavedDaemonOptions(manager *daemon.Manager, action string, args []strin
 	}
 	opts, err := optionsFromDaemonConfig(saved)
 	if action == "install" {
-		opts = mergeDaemonInstallOverrides(opts, requested, args)
+		opts = mergeDaemonInstallOverrides(opts, requested)
 	}
 	return opts, err
 }
 
-func hasDaemonInstallPaths(args []string) bool {
-	for _, name := range []string{"--credentials-file", "--workspace", "--state-dir"} {
-		if hasDaemonOption(args, name) {
-			return true
-		}
+func mergeDaemonInstallOverrides(saved, requested connectOptions) connectOptions {
+	if requested.explicit["local-listen"] {
+		saved.LocalListen = requested.LocalListen
 	}
-	return false
-}
-
-func hasDaemonOption(args []string, name string) bool {
-	for _, arg := range args {
-		if arg == name || strings.HasPrefix(arg, name+"=") {
-			return true
-		}
-	}
-	return false
-}
-
-func mergeDaemonInstallOverrides(saved, requested connectOptions, args []string) connectOptions {
-	if hasDaemonOption(args, "--local-listen") {
-		saved.localListen = requested.localListen
-	}
-	if hasDaemonOption(args, "--local-only") {
+	if requested.explicit["local-only"] {
 		saved.localOnly = requested.localOnly
 	}
-	if hasDaemonOption(args, "--allow-host-desktop") {
-		saved.allowHostDesktop = requested.allowHostDesktop
+	if requested.explicit["allow-host-desktop"] {
+		saved.AllowHostDesktop = requested.AllowHostDesktop
 	}
 	return saved
 }
@@ -159,12 +139,10 @@ func validDaemonActionArgs(action string, args []string) bool {
 }
 
 func runDaemonInstall(ctx context.Context, stdout io.Writer, opts connectOptions, manager *daemon.Manager) error {
-	paths, err := absoluteDaemonPathsFromExecutable(opts)
+	worker, err := connectWorkerPath()
 	if err != nil {
 		return err
 	}
-	opts.credentialsFile, opts.workspace, opts.stateDir = paths.credentials, paths.workspace, paths.state
-	worker := paths.executable
 	var credentials tunnel.Credentials
 	if !opts.localOnly {
 		credentials, err = tunnel.LoadCredentials(opts.credentialsFile)
@@ -190,12 +168,7 @@ func runDaemonInstall(ctx context.Context, stdout io.Writer, opts connectOptions
 	if err := connectstate.PersistToken(opts.stateDir, localToken); err != nil {
 		return fmt.Errorf("save local management credential: %w", err)
 	}
-	configArgs := connectDaemonArgs(opts, config)
-	serviceConfig := daemon.Config{Executable: worker, CredentialsFile: opts.credentialsFile, Workspace: opts.workspace, StateDir: opts.stateDir, LocalOnly: opts.localOnly, ExtraArgs: configArgs}
-	if err := manager.Install(ctx, serviceConfig); err != nil {
-		return err
-	}
-	return writeDaemonInstalled(stdout, serviceConfig, credentials)
+	return installConnectDaemon(ctx, stdout, worker, opts, credentials, config, manager)
 }
 
 func writeDaemonInstalled(stdout io.Writer, config daemon.Config, credentials tunnel.Credentials) error {
@@ -247,16 +220,14 @@ func runDaemonService(ctx context.Context, args []string, stdout, stderr io.Writ
 	if err := platform.CheckPrivateFile(log); err != nil {
 		return errors.Join(err, log.Close())
 	}
-	err = runConnect(ctx, config.ConnectArgs()[1:], log, log)
-	return errors.Join(err, log.Close())
-}
-
-func absoluteDaemonPathsFromExecutable(opts connectOptions) (absoluteDaemonConfig, error) {
-	rawWorker, err := os.Executable()
-	if err != nil {
-		return absoluteDaemonConfig{}, err
+	opts, err := optionsFromDaemonConfig(config)
+	if err == nil {
+		opts, err = resolveConnectPathOptions(opts)
 	}
-	return absoluteDaemonPaths(rawWorker, opts)
+	if err == nil {
+		err = runConnectOptions(ctx, opts, log, log, nil)
+	}
+	return errors.Join(err, log.Close())
 }
 
 func runDaemonStatus(ctx context.Context, stdout io.Writer, opts connectOptions, manager *daemon.Manager) error {
@@ -345,65 +316,6 @@ func runDaemonJSONStatus(ctx context.Context, stdout io.Writer, opts connectOpti
 	return json.NewEncoder(stdout).Encode(result)
 }
 
-func connectServerConfig(opts connectOptions, worker, token string) (server.Config, error) {
-	if token == "" {
-		value := make([]byte, 32)
-		if _, err := rand.Read(value); err != nil {
-			return server.Config{}, err
-		}
-		token = hex.EncodeToString(value)
-	}
-	config := server.Config{Token: token, Workspace: opts.workspace, StateDir: opts.stateDir, WorkerPath: worker, DockerScope: opts.dockerScope, DockerHost: opts.dockerHost, ContainerRuntime: opts.containerRuntime, AllowedImages: opts.images, BrowserExecutable: opts.browserExecutable, BrowserOrigins: opts.browserOrigins}
-	config.AllowHostDesktop = opts.allowHostDesktop
-	if opts.dockerScope == "" {
-		config.ContainerRuntime = ""
-	}
-	config.WSLCOptions.Session = opts.wslcSession
-	config.WSLCOptions.WorkspaceVHDBytes = opts.wslcWorkspaceVHDBytes
-	config.WSLCOptions.AllowUnboundedPids = opts.wslcAllowUnboundedPids
-	if err := configureBrowser(&config, opts.disableBrowser); err != nil {
-		return server.Config{}, err
-	}
-	return config, nil
-}
-
-func connectDaemonArgs(opts connectOptions, config server.Config) []string {
-	args := []string{"--local-listen", opts.localListen}
-	if config.AllowHostDesktop {
-		args = append(args, "--allow-host-desktop")
-	}
-	if opts.allowInsecure {
-		args = append(args, "--allow-insecure-http")
-	}
-	if config.DockerScope != "" {
-		args = append(args, "--docker-scope", config.DockerScope, "--container-runtime", config.ContainerRuntime)
-		if config.DockerHost != "" {
-			args = append(args, "--docker-host", config.DockerHost)
-		}
-		for _, image := range config.AllowedImages {
-			args = append(args, "--image", image)
-		}
-	}
-	if opts.disableBrowser {
-		args = append(args, "--disable-browser")
-	} else if config.BrowserExecutable != "" {
-		args = append(args, "--browser-executable", config.BrowserExecutable)
-		for _, origin := range config.BrowserOrigins {
-			args = append(args, "--browser-origin", origin)
-		}
-	}
-	if config.WSLCOptions.Session != "" {
-		args = append(args, "--wslc-session", config.WSLCOptions.Session)
-	}
-	if config.WSLCOptions.WorkspaceVHDBytes != 0 {
-		args = append(args, "--wslc-workspace-vhd-bytes", fmt.Sprint(config.WSLCOptions.WorkspaceVHDBytes))
-	}
-	if config.WSLCOptions.AllowUnboundedPids {
-		args = append(args, "--wslc-allow-unbounded-pids")
-	}
-	return args
-}
-
 func writeConnectRuntimeStatus(ctx context.Context, stdout io.Writer, stateDir string) error {
 	saved, err := connectstate.LoadRuntime(stateDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -430,6 +342,28 @@ func absolutePath(path string) (string, error) {
 	return filepath.Abs(path)
 }
 
-func optionsFromDaemonConfig(config daemon.Config) (connectOptions, error) {
-	return parseConnectOptions(config.ConnectArgs()[1:], io.Discard)
+func (opts connectOptions) daemonConfig(worker, browserExecutable string) daemon.Config {
+	runtime := opts.RuntimeOptions
+	runtime.BrowserExecutable = browserExecutable // Pin the browser selected during discovery.
+	return daemon.Config{
+		Executable: worker, CredentialsFile: opts.credentialsFile, Workspace: opts.workspace,
+		StateDir: opts.stateDir, LocalOnly: opts.localOnly, Runtime: &runtime,
+	}
+}
+
+func optionsFromDaemonConfig(saved daemon.Config) (connectOptions, error) {
+	var opts connectOptions
+	if saved.Runtime != nil {
+		opts.RuntimeOptions = *saved.Runtime
+	} else if err := opts.loadLegacyRuntime(saved.ExtraArgs); err != nil {
+		return opts, err
+	}
+	opts.workspace, opts.stateDir = saved.Workspace, saved.StateDir
+	opts.explicit = map[string]bool{"workspace": true, "state-dir": true}
+	opts.localOnly = saved.LocalOnly
+	if !opts.localOnly {
+		opts.credentialsFile = saved.CredentialsFile
+	}
+	err := validateConnectOptions(&opts)
+	return opts, err
 }

@@ -94,12 +94,20 @@ func (f *mockDesktopController) Screenshot(ctx context.Context) ([]byte, error) 
 	return []byte("png"), err
 }
 
-func (f *mockDesktopController) ScreenshotDisplay(ctx context.Context, id string) ([]byte, int, int, string, error) {
+func (f *mockDesktopController) SnapshotWithQuery(ctx context.Context, query v1.DesktopElementQuery) (v1.DesktopSnapshot, error) {
+	if query.WantsElements() {
+		return v1.DesktopSnapshot{}, machine.ErrDesktopAccessibilityUnavailable
+	}
+	return f.Snapshot(ctx)
+}
+
+func (f *mockDesktopController) ScreenshotWithOptions(ctx context.Context, opts v1.DesktopScreenshotOptions) (v1.DesktopScreenshotResult, error) {
 	data, err := f.Screenshot(ctx)
+	id := opts.DisplayID
 	if id == "" {
 		id = f.CachedState().DisplayID
 	}
-	return data, 1280, 720, id, err
+	return v1.DesktopScreenshotResult{PNG: data, Width: 1280, Height: 720, DisplayID: id}, err
 }
 
 func (f *mockDesktopController) ExecuteAction(_ context.Context, action v1.DesktopAction) (v1.DesktopActionResult, error) {
@@ -167,8 +175,8 @@ func (f *mockDesktopController) SubscribeEvents(ctx context.Context) (<-chan v1.
 	return sub.gestures, sub.states
 }
 
-func (f *mockDesktopController) StartScreencast(ctx context.Context, _ int, _, _ int, callback func([]byte, int, int) error) error {
-	if err := callback([]byte("jpeg"), 1280, 720); err != nil {
+func (f *mockDesktopController) StartDisplayScreencastWithControl(ctx context.Context, _, _, _ int, _ func(*machine.DesktopScreencastControl), callback func([]byte, int, int, string) error) error {
+	if err := callback([]byte("jpeg"), 1280, 720, f.CachedState().DisplayID); err != nil {
 		return err
 	}
 	for {
@@ -176,14 +184,14 @@ func (f *mockDesktopController) StartScreencast(ctx context.Context, _ int, _, _
 		case <-ctx.Done():
 			return ctx.Err()
 		case frame := <-f.frames:
-			if err := callback(frame, 1280, 720); err != nil {
+			if err := callback(frame, 1280, 720, f.CachedState().DisplayID); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func testDesktopSession(t *testing.T, s *Server, f desktopController) *computerSession {
+func testDesktopSession(t *testing.T, s *Server, f desktopSurface) *computerSession {
 	t.Helper()
 	ctx, cancel := context.WithCancel(s.ctx)
 	c := &computerSession{info: v1.ComputerSession{ID: "desktop-test", MachineID: "local", Kind: "desktop", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, ctx: ctx, cancel: cancel, desktop: f, control: v1.DesktopControl{Mode: "agent", Token: "legacy-token"}}
@@ -460,7 +468,7 @@ func TestDirectDesktopWebSocketAndTunnelPaths(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/v1/machines/local/desktops/x/screencast?token=x", "/v1/machines/local/desktops//screencast", "/v1/machines/invalid/desktops/x/screencast", "/v1/machines/local/desktops/x/screenshot"} {
-		if _, _, ok := tunnelDesktopRoute(path); ok {
+		if _, _, _, ok := tunnelMachineRoute(path); ok {
 			t.Fatalf("accepted invalid route %s", path)
 		}
 	}
@@ -523,7 +531,7 @@ func TestDesktopHostOptInAndStartup(t *testing.T) {
 	if s.localInfo().Desktop != machine.HostDesktopAvailable() {
 		t.Fatal("desktop availability not reflected")
 	}
-	s.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (desktopController, error) {
+	s.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error) {
 		return newMockDesktop(), nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -564,9 +572,7 @@ func (f *viewportTestDesktop) StartDisplayScreencastWithControl(
 			f.viewportCh <- [3]int{q, w, h}
 		}})
 	}
-	return f.StartScreencast(ctx, quality, maxWidth, maxHeight, func(data []byte, w, h int) error {
-		return callback(data, w, h, f.CachedState().DisplayID)
-	})
+	return f.mockDesktopController.StartDisplayScreencastWithControl(ctx, quality, maxWidth, maxHeight, nil, callback)
 }
 
 func TestDesktopSocketViewportAndNormalizedMouse(t *testing.T) {

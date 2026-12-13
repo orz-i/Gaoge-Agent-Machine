@@ -58,8 +58,7 @@ return {url:location.href,title:document.title,viewport:{width:innerWidth,height
 			return errors.New("browser changed during snapshot; capture another observation")
 		}
 		b.cachedURL, b.cachedTitle = snapshot.URL, snapshot.Title
-		if b.ownerLocked() == "agent" {
-			b.observationNeeded = false
+		if b.acknowledgeLocked(epoch) {
 			b.refs = make(map[string]browserElementRef, len(snapshot.Elements))
 			for _, el := range snapshot.Elements {
 				b.refs[el.Ref] = browserElementRef{observationID: id}

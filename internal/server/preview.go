@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -286,24 +287,30 @@ func (s *Server) proxyPreviewWebSocket(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	target := url.URL{Scheme: "ws", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), Path: requestPath, RawPath: rawPath, RawQuery: r.URL.RawQuery}
-	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, NetDialContext: strictLoopbackDial}
-	upstream, response, err := dialer.DialContext(r.Context(), target.String(), previewWebSocketHeaders(r.Header))
-	if response != nil && response.Body != nil {
-		if closeErr := response.Body.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}
+	upstream, err := dialPreviewWebSocket(r.Context(), target, r.Header)
 	if err != nil {
 		http.Error(w, "preview upstream unavailable", http.StatusBadGateway)
 		return
 	}
-	defer closeConnResource(upstream, "preview upstream")
-	downstream, err := browserUpgrader.Upgrade(w, r, nil)
+	downstream, err := sameOriginUpgrader.Upgrade(w, r, nil)
 	if err != nil {
+		closeConnResource(upstream, "preview upstream")
 		return
 	}
-	defer closeConnResource(downstream, "preview client")
 	relayWebSockets(r.Context(), downstream, upstream)
+}
+
+func dialPreviewWebSocket(ctx context.Context, target url.URL, headers http.Header) (*websocket.Conn, error) {
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, NetDialContext: strictLoopbackDial}
+	upstream, response, err := dialer.DialContext(ctx, target.String(), previewWebSocketHeaders(headers))
+	if response != nil && response.Body != nil {
+		err = errors.Join(err, response.Body.Close())
+	}
+	if err != nil && upstream != nil {
+		closeConnResource(upstream, "failed preview upstream")
+		return nil, err
+	}
+	return upstream, err
 }
 
 func previewWebSocketHeaders(source http.Header) http.Header {
@@ -316,19 +323,13 @@ func previewWebSocketHeaders(source http.Header) http.Header {
 	return filtered
 }
 
-type websocketRelayConn interface {
-	ReadMessage() (int, []byte, error)
-	WriteMessage(int, []byte) error
-	Close() error
-}
-
 func relayWebSockets(ctx context.Context, first, second websocketRelayConn) {
-	closeBoth := func() {
+	closeBoth := sync.OnceFunc(func() {
 		closeConnResource(first, "preview WebSocket relay")
 		closeConnResource(second, "preview WebSocket relay")
-	}
+	})
 	stopClose := context.AfterFunc(ctx, closeBoth)
-	defer func() { stopClose(); closeBoth() }()
+	defer stopClose()
 	results := make(chan error, 2)
 	go relayWebSocketDirection(first, second, results)
 	go relayWebSocketDirection(second, first, results)

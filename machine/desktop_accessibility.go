@@ -140,7 +140,7 @@ func (d *HostDesktop) invalidateDesktopElements() {
 func (d *HostDesktop) storeDesktopElements(result DesktopAccessibilityResult) []v1.DesktopUIElement {
 	d.invalidateDesktopElements()
 	d.elements = make(map[string]DesktopResolvedElement, len(result.Elements))
-	d.elementsEpoch, d.elementsRevision = d.controlEpoch, d.displayRevision
+	d.elementsEpoch, d.elementsRevision = d.epochLocked(), d.displayRevision
 	display, hasDisplay := findHostDisplay(d.state.Displays, d.state.DisplayID)
 	elements := make([]v1.DesktopUIElement, 0, len(result.Elements))
 	for _, target := range result.Elements {
@@ -160,7 +160,7 @@ func (d *HostDesktop) storeDesktopElements(result DesktopAccessibilityResult) []
 func (d *HostDesktop) resolveDesktopElement(ref string) (*DesktopResolvedElement, error) {
 	d.ownerMu.RLock()
 	defer d.ownerMu.RUnlock()
-	if d.elementsEpoch != d.controlEpoch || d.elementsRevision != d.displayRevision {
+	if d.elementsEpoch != d.epochLocked() || d.elementsRevision != d.displayRevision {
 		return nil, ErrDesktopElementStale
 	}
 	target, ok := d.elements[ref]

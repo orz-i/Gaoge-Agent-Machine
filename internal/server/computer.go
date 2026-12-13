@@ -32,55 +32,37 @@ type computerSession struct {
 	mu        sync.Mutex
 	closeOnce sync.Once
 	closeErr  error
-	browser   browserController
-	desktop   desktopController
+	browser   browserSurface
+	desktop   desktopSurface
 	control   v1.DesktopControl
 }
 
-type browserScreencaster interface {
-	StartScreencast(context.Context, int, int, int, func([]byte, int, int) error) error
+// Live surfaces publish owner changes to every viewer, including the sender.
+type liveControl[G any] interface {
+	ControlOwner() string
+	SetControlOwner(string) error
+	SubscribeEvents(context.Context) (<-chan G, <-chan struct{})
 }
 
-// Optional capabilities preserve compatibility with existing browser adapters.
-type browserEventSubscriber interface {
+type browserSurface interface {
+	liveControl[v1.BrowserGesture]
 	CachedState() (string, string, string, uint64, bool, v1.BrowserViewport)
-	SubscribeEvents(context.Context) (<-chan v1.BrowserGesture, <-chan struct{})
-}
-
-type browserActionExecutor interface {
-	ExecuteAction(context.Context, v1.BrowserAction) (v1.BrowserActionResult, error)
-}
-
-type browserSnapshotter interface {
+	Page(context.Context) (v1.BrowserPage, error)
 	Snapshot(context.Context) (v1.BrowserSnapshot, error)
-}
-
-type browserViewportResizer interface {
+	Screenshot(context.Context) ([]byte, error)
+	StartScreencast(context.Context, int, int, int, func([]byte, int, int) error) error
+	Navigate(context.Context, string) error
+	ExecuteAction(context.Context, v1.BrowserAction) (v1.BrowserActionResult, error)
 	ResizeViewport(context.Context, int, int) error
-}
-
-type browserManualInput interface {
+	ManualNavigate(context.Context, string) error
 	ManualMouseWithOptions(context.Context, string, float64, float64, string, float64, float64, int, []string) error
 	ManualKeyWithOptions(context.Context, string, string, string, string, []string) error
 	ManualPaste(context.Context, string) error
 	ManualHistory(context.Context, string) error
-}
-
-type browserController interface {
-	browserScreencaster
-	Page(context.Context) (v1.BrowserPage, error)
-	PageInfo(context.Context) (v1.BrowserPage, error)
-	ControlOwner() string
-	SetControlOwner(string) error
-	Navigate(context.Context, string) error
-	Click(context.Context, string) error
-	Fill(context.Context, string, string) error
-	ManualNavigate(context.Context, string) error
-	ManualMouse(context.Context, string, float64, float64, string, float64, float64) error
-	ManualKey(context.Context, string, string, string) error
-	Screenshot(context.Context) ([]byte, error)
 	Close() error
 }
+
+var _ browserSurface = (*machine.Browser)(nil)
 
 func randomComputerID() string {
 	var data [16]byte
@@ -115,15 +97,28 @@ func (s *Server) computerRoutes() {
 	h("GET /v1/machines/{machine}/browsers/{session}/screenshot", s.browserScreenshot)
 	h("POST /v1/machines/{machine}/browsers/{session}/actions", s.browserAction)
 	h("POST /v1/machines/{machine}/browsers/{session}/control", s.browserControl)
-	h("GET /v1/machines/{machine}/browsers/{session}/screencast", s.browserScreencast)
+	h("GET /v1/machines/{machine}/browsers/{session}/screencast", s.computerScreencast("browser"))
 	h("POST /v1/machines/{machine}/desktops", s.openDesktop)
 	h("GET /v1/machines/{machine}/desktops", s.listDesktops)
 	h("DELETE /v1/machines/{machine}/desktops/{session}", s.closeDesktop)
 	h("GET /v1/machines/{machine}/desktops/{session}/screenshot", s.desktopScreenshot)
 	h("GET /v1/machines/{machine}/desktops/{session}/snapshot", s.desktopSnapshot)
-	h("GET /v1/machines/{machine}/desktops/{session}/screencast", s.desktopScreencast)
+	h("GET /v1/machines/{machine}/desktops/{session}/screencast", s.computerScreencast("desktop"))
 	h("POST /v1/machines/{machine}/desktops/{session}/control", s.transferDesktop)
 	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopAction)
+}
+
+func (s *Server) computerSessions(machineID, kind string) []*computerSession {
+	s.computerMu.Lock()
+	defer s.computerMu.Unlock()
+	var candidates []*computerSession
+	for _, c := range s.computers {
+		if c.info.MachineID == machineID && c.info.Kind == kind && c.ctx.Err() == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].info.ID < candidates[j].info.ID })
+	return candidates
 }
 
 func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
@@ -131,28 +126,34 @@ func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	candidates := make([]*computerSession, 0)
-	s.computerMu.Lock()
-	for _, c := range s.computers {
-		if c.info.MachineID == m.ID && c.info.Kind == "browser" && c.browser != nil && c.ctx.Err() == nil {
-			candidates = append(candidates, c)
-		}
-	}
-	s.computerMu.Unlock()
+	candidates := s.computerSessions(m.ID, "browser")
 	items := make([]v1.BrowserSession, 0, len(candidates))
 	for _, c := range candidates {
-		if c.ctx.Err() != nil {
-			continue
+		if c.browser != nil && c.ctx.Err() == nil {
+			items = append(items, browserSessionInfo(c))
 		}
-		item, err := browserSessionInfo(r.Context(), c)
-		if err != nil {
-			respondError(w, err, nil)
-			return
-		}
-		items = append(items, item)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	jsonResponse(w, http.StatusOK, map[string]any{"browsers": items})
+}
+
+func (s *Server) lookupComputer(ctx context.Context, machineID, sessionID, kind string) (*computerSession, error) {
+	m, err := s.target(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "browser" && m.Backend != "local" {
+		return nil, errDisabled
+	}
+	s.computerMu.Lock()
+	defer s.computerMu.Unlock()
+	c := s.computers[sessionID]
+	if c == nil || c.info.MachineID != machineID || c.info.Kind != kind || c.ctx.Err() != nil {
+		return nil, errNotFound
+	}
+	if (kind == "desktop" && c.desktop == nil) || (kind == "browser" && c.browser == nil) {
+		return nil, errNotFound
+	}
+	return c, nil
 }
 
 func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
@@ -166,7 +167,7 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 		respondError(w, errors.New("browser owner must be agent or manual"), nil)
 		return
 	}
-	c, err := s.lookupBrowser(r.Context(), r.PathValue("machine"), r.PathValue("session"))
+	c, err := s.lookupComputer(r.Context(), r.PathValue("machine"), r.PathValue("session"), "browser")
 	if err != nil {
 		respondError(w, err, nil)
 		return
@@ -175,23 +176,14 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err, nil)
 		return
 	}
-	info, err := browserSessionInfo(r.Context(), c)
-	if err != nil {
-		respondError(w, err, nil)
-		return
-	}
+	info := browserSessionInfo(c)
 	jsonResponse(w, http.StatusOK, v1.BrowserControlResult{ID: info.ID, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded})
 }
 
-func browserSessionInfo(ctx context.Context, c *computerSession) (v1.BrowserSession, error) {
-	info := v1.BrowserSession{ComputerSession: c.info, ControlOwner: c.browser.ControlOwner(), ControlEpoch: 1, Viewport: v1.BrowserViewport{Width: 1280, Height: 800}}
-	if events, ok := c.browser.(browserEventSubscriber); ok {
-		info.URL, info.Title, info.ControlOwner, info.ControlEpoch, info.ObservationNeeded, info.Viewport = events.CachedState()
-		return info, nil
-	}
-	page, err := c.browser.PageInfo(ctx)
-	info.URL, info.Title = page.URL, page.Title
-	return info, err
+func browserSessionInfo(c *computerSession) v1.BrowserSession {
+	info := v1.BrowserSession{ComputerSession: c.info}
+	info.URL, info.Title, info.ControlOwner, info.ControlEpoch, info.ObservationNeeded, info.Viewport = c.browser.CachedState()
+	return info
 }
 
 // openComputer serializes resource admission with service shutdown and
@@ -240,17 +232,20 @@ func (s *Server) openComputer(r *http.Request, m v1.Machine, kind string, opts v
 }
 
 func (s *Server) startComputer(c *computerSession, m v1.Machine, opts v1.DesktopCreate) error {
-	var err error
 	switch c.info.Kind {
 	case "browser":
 		if m.Backend != "local" || s.browserExecutable == "" {
 			return errDisabled
 		}
-		c.browser, err = s.newBrowser(c.ctx, s.browserExecutable)
+		browser, err := s.newBrowser(c.ctx, s.browserExecutable)
+		if err != nil {
+			return err
+		}
+		c.browser = browser
 	case "desktop":
-		err = s.startDesktop(c, m, opts)
+		return s.startDesktop(c, m, opts)
 	}
-	return err
+	return nil
 }
 
 func (s *Server) closeComputersLocked(mid string) error {
@@ -317,13 +312,8 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err, nil)
 		return
 	}
-	info, err := browserSessionInfo(ctx, c)
-	if err != nil {
-		respondError(w, err, nil)
-		return
-	}
 	initialized = true
-	jsonResponse(w, http.StatusCreated, info)
+	jsonResponse(w, http.StatusCreated, browserSessionInfo(c))
 }
 
 func browserOpenBounds(req v1.BrowserOpenRequest) (int, int, error) {
@@ -340,13 +330,9 @@ func browserOpenBounds(req v1.BrowserOpenRequest) (int, int, error) {
 	return w, h, nil
 }
 
-func initializeBrowser(ctx context.Context, browser browserController, req v1.BrowserOpenRequest, width, height int) error {
-	if resizer, ok := browser.(browserViewportResizer); ok {
-		if err := resizer.ResizeViewport(ctx, width, height); err != nil {
-			return err
-		}
-	} else if req.Width != 0 || req.Height != 0 {
-		return errDisabled
+func initializeBrowser(ctx context.Context, browser browserSurface, req v1.BrowserOpenRequest, width, height int) error {
+	if err := browser.ResizeViewport(ctx, width, height); err != nil {
+		return err
 	}
 	if req.URL != "" {
 		return browser.Navigate(ctx, req.URL)
@@ -465,38 +451,11 @@ func (s *Server) browserAction(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if engine, ok := c.browser.(browserActionExecutor); ok {
-			result, err := engine.ExecuteAction(ctx, req)
-			if err != nil {
-				return err
-			}
-			jsonResponse(w, http.StatusOK, result)
-			return nil
-		}
-		var err error
-		switch req.Kind {
-		case "navigate":
-			err = c.browser.Navigate(ctx, req.URL)
-		case "click", "fill":
-			if req.Selector == "" || len(req.Selector) > 1024 || len(req.Value) > 64<<10 {
-				return errors.New("invalid browser action")
-			}
-			if req.Kind == "click" {
-				err = c.browser.Click(ctx, req.Selector)
-			} else {
-				err = c.browser.Fill(ctx, req.Selector, req.Value)
-			}
-		default:
-			return errors.New("unsupported browser action")
-		}
+		result, err := c.browser.ExecuteAction(ctx, req)
 		if err != nil {
 			return err
 		}
-		info, err := browserSessionInfo(ctx, c)
-		if err != nil {
-			return err
-		}
-		jsonResponse(w, http.StatusOK, v1.BrowserActionResult{OK: true, URL: info.URL, Title: info.Title, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded, Viewport: info.Viewport})
+		jsonResponse(w, http.StatusOK, result)
 		return nil
 	})
 }
@@ -513,11 +472,7 @@ func (s *Server) validateBrowserNavigation(ctx context.Context, raw string) erro
 
 func (s *Server) browserSnapshot(w http.ResponseWriter, r *http.Request) {
 	s.withComputer(w, r, "browser", func(ctx context.Context, c *computerSession) error {
-		browser, ok := c.browser.(browserSnapshotter)
-		if !ok {
-			return errDisabled
-		}
-		snapshot, err := browser.Snapshot(ctx)
+		snapshot, err := c.browser.Snapshot(ctx)
 		if err != nil {
 			return err
 		}
@@ -563,7 +518,7 @@ func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		if host, ok := c.desktop.(desktopOptionsScreenshotter); ok {
+		if host, ok := c.desktop.(hostDesktopSurface); ok {
 			result, err := host.ScreenshotWithOptions(ctx, opts)
 			if err != nil {
 				return err
@@ -573,14 +528,6 @@ func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
 		}
 		if opts.MaxWidth != 0 || opts.MaxHeight != 0 || opts.Region != nil {
 			return errDisabled
-		}
-		if host, ok := c.desktop.(desktopDisplayScreenshotter); ok {
-			data, width, height, id, err := host.ScreenshotDisplay(ctx, opts.DisplayID)
-			if err != nil {
-				return err
-			}
-			setDesktopScreenshotHeaders(w, width, height, id)
-			return sendScreenshot(w, data)
 		}
 		data, err := c.desktop.Screenshot(ctx)
 		if err != nil {
@@ -610,7 +557,7 @@ func (s *Server) transferDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		if host, ok := c.desktop.(desktopOwnerController); ok {
+		if host, ok := c.desktop.(hostDesktopSurface); ok {
 			if err := host.SetControlOwner(req.Mode); err != nil {
 				return err
 			}
@@ -632,7 +579,7 @@ func (s *Server) desktopAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		if host, ok := c.desktop.(desktopActionExecutor); ok {
+		if host, ok := c.desktop.(hostDesktopSurface); ok {
 			result, err := host.ExecuteAction(ctx, req)
 			if err != nil {
 				return err

@@ -1,14 +1,7 @@
 package server
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
 	"sync"
-	"time"
-
-	"github.com/gorilla/websocket"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
@@ -125,129 +118,22 @@ func desktopSocketInfo(c *computerSession, kind string) desktopSocketState {
 	return desktopSocketState{Type: kind, DisplayID: info.DisplayID, Displays: info.Displays, ActiveWindow: info.ActiveWindow, DesktopLocked: info.DesktopLocked, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded, Width: info.Width, Height: info.Height}
 }
 
-func (s *Server) desktopScreencast(w http.ResponseWriter, r *http.Request) {
-	c, err := s.lookupDesktop(r.Context(), r.PathValue("machine"), r.PathValue("session"))
-	if err != nil {
-		respondError(w, err, nil)
-		return
-	}
-	if _, ok := c.desktop.(desktopScreencaster); !ok {
-		respondError(w, errDisabled, nil)
-		return
-	}
-	if !s.beginTerminal() {
-		fail(w, http.StatusServiceUnavailable, "shutdown", errors.New("service is shutting down"), nil)
-		return
-	}
-	defer s.terminals.Done()
-	conn, err := browserUpgrader.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer closeConnResource(conn, "desktop screencast")
-	conn.SetReadLimit(64 << 10)
-	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
-		return
-	}
-	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(60 * time.Second)) })
-	s.serveComputerSocket(r.Context(), c, conn, s.serveDesktopScreencast)
-}
-
-func (s *Server) serveDesktopScreencast(ctx context.Context, c *computerSession, read func() (int, []byte, error), write func(int, []byte) error, closeConn func() error) {
-	ctx, cancel := context.WithCancel(ctx)
-	closeOnce := sync.OnceFunc(func() { closeConnResource(browserSocketCloser{close: closeConn}, "desktop screencast") })
-	stop := context.AfterFunc(ctx, closeOnce)
-	defer func() { stop(); cancel(); closeOnce() }()
-	writes, writerDone := make(chan browserSocketWrite), make(chan struct{})
-	go s.writeBrowserFrames(ctx, cancel, write, writes, writerDone)
-	defer func() { cancel(); <-writerDone }()
-	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
+func serveDesktopScreencast(ws *computerWS, c *computerSession, host hostDesktopSurface) {
+	ws.state = func() any { return desktopSocketInfo(c, "state") }
 	flow := &desktopSocketFlow{}
-	if events, ok := c.desktop.(desktopEventSubscriber); ok {
-		gestures, states := events.SubscribeEvents(ctx)
-		workers.Go(func() { s.forwardDesktopEvents(ctx, cancel, c, gestures, states, writes) })
-	}
-	if err := s.sendBrowserValue(ctx, writes, desktopSocketInfo(c, "state")); err != nil {
-		return
-	}
-	workers.Go(func() { s.streamDesktopSocket(ctx, cancel, c, flow, writes) })
 	manual := false
 	defer func() {
-		if input, ok := c.desktop.(desktopManualInput); ok && manual {
-			if err := input.ReleaseTrackedInputs(); err != nil {
+		if manual {
+			if err := host.ReleaseTrackedInputs(); err != nil {
 				logDesktopRelease(err)
 			}
 		}
 	}()
-	s.readDesktopCommands(ctx, c, read, writes, flow, &manual)
-}
-
-func (s *Server) forwardDesktopEvents(ctx context.Context, cancel context.CancelFunc, c *computerSession, gestures <-chan v1.DesktopGesture, states <-chan struct{}, writes chan<- browserSocketWrite) {
-	for {
-		var value any
-		select {
-		case <-ctx.Done():
-			return
-		case gesture, open := <-gestures:
-			if !open {
-				return
-			}
-			value = struct {
-				Type    string            `json:"type"`
-				Gesture v1.DesktopGesture `json:"gesture"`
-			}{"gesture", gesture}
-		case _, open := <-states:
-			if !open {
-				return
-			}
-			value = desktopSocketInfo(c, "state")
+	stream := func() error { return streamDesktopSocket(ws, c, host, flow) }
+	runComputerWS(ws, host, stream, func(command desktopSocketCommand) error {
+		if desktopManualCommand(command.Type) && host.ControlOwner() == "manual" {
+			manual = true
 		}
-		if err := s.sendBrowserValue(ctx, writes, value); err != nil {
-			cancel()
-			return
-		}
-	}
-}
-
-func (s *Server) readDesktopCommands(ctx context.Context, c *computerSession, read func() (int, []byte, error), writes chan<- browserSocketWrite, flow *desktopSocketFlow, manual *bool) {
-	for {
-		kind, data, err := read()
-		if err != nil {
-			return
-		}
-		var command desktopSocketCommand
-		if kind != websocket.TextMessage || len(data) > 64<<10 || json.Unmarshal(data, &command) != nil {
-			_ = s.sendDesktopError(ctx, writes, "invalid_json", "desktop control requires bounded JSON text messages") //nolint:errcheck // The transport is about to close even if writing the error fails.
-			return
-		}
-		if desktopManualCommand(command.Type) && desktopManualOwner(c) {
-			*manual = true
-		}
-		if err := s.dispatchDesktopCommand(ctx, c, command, writes, flow); err != nil {
-			_, code := desktopError(err)
-			if code == "" {
-				code = "input_rejected"
-			}
-			if s.sendDesktopError(ctx, writes, code, "desktop control request was rejected") != nil {
-				return
-			}
-		}
-	}
-}
-
-func (s *Server) sendDesktopError(ctx context.Context, writes chan<- browserSocketWrite, code, message string) error {
-	frame := browserSocketError{Type: "error"}
-	frame.Error.Code, frame.Error.Message = code, message
-	switch code {
-	case "input_rejected", "desktop_locked", "uipi_blocked", "hotkey_blocked":
-		frame.Error.Fatal = false
-	default:
-		frame.Error.Fatal = true
-	}
-	return s.sendBrowserValue(ctx, writes, frame)
-}
-
-func tunnelDesktopRoute(path string) (string, string, bool) {
-	return tunnelComputerRoute(path, "desktops")
+		return dispatchDesktopCommand(ws, host, command, flow)
+	})
 }

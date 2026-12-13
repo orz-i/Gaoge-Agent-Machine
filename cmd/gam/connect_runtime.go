@@ -21,7 +21,7 @@ import (
 // Both transports use the same authenticated server and backend handles. The
 // daemon installer never enters this loop; only the service process listens.
 func runConnectListeners(ctx context.Context, opts connectOptions, service *server.Server, localRuntime *connectstate.Runtime, credentials tunnel.Credentials, token string, stdout, stderr io.Writer) (err error) {
-	ln, err := listenLoopback(opts.localListen)
+	ln, err := listenLoopback(opts.LocalListen)
 	if err != nil {
 		return fmt.Errorf("listen for local management: %w", err)
 	}
@@ -38,10 +38,7 @@ func runConnectListeners(ctx context.Context, opts connectOptions, service *serv
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	httpServer := &http.Server{
-		Handler: localConnectHandler(service, localRuntime, token, cancel), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second,
-		IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10,
-	}
+	httpServer := serviceHTTPServer(localConnectHandler(service, localRuntime, token, cancel))
 	httpDone := make(chan error, 1)
 	var tunnelDone chan error
 	stateErrors := make(chan error, 1)
@@ -51,7 +48,7 @@ func runConnectListeners(ctx context.Context, opts connectOptions, service *serv
 		tunnelDone = make(chan error, 1)
 		go func() {
 			tunnelDone <- tunnel.Run(ctx, tunnel.Config{
-				Credentials: credentials, Handler: service, LocalServerToken: token, AllowInsecureHTTP: opts.allowInsecure,
+				Credentials: credentials, Handler: service, LocalServerToken: token, AllowInsecureHTTP: opts.AllowInsecureHTTP,
 				OnStateChange: func(state v1.TunnelState) {
 					if err := localRuntime.SetTunnelState(state); err != nil {
 						firstStateError.Do(func() { stateErrors <- fmt.Errorf("persist tunnel state: %w", err) })

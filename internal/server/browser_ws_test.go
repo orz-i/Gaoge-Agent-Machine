@@ -18,50 +18,36 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
-type fakeBrowserScreencaster struct {
+type liveFakeBrowser struct {
 	mu          sync.Mutex
 	owner       string
 	mouseEvents int
 	keyEvents   int
 	navigations []string
+	epoch       uint64
+	needed      bool
+	viewport    v1.BrowserViewport
+	url         string
+	subs        map[*liveBrowserSubscription]struct{}
+	pasted      []string
+	history     []string
+	lastKey     browserSocketCommand
+	lastMouse   browserSocketCommand
 }
 
-func (*fakeBrowserScreencaster) Close() error { return nil }
+func (*liveFakeBrowser) Close() error { return nil }
 
-func (b *fakeBrowserScreencaster) ControlOwner() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.owner == "" {
-		return "agent"
-	}
-	return b.owner
+func (b *liveFakeBrowser) ControlOwner() string {
+	_, _, owner, _, _, _ := b.CachedState()
+	return owner
 }
 
-func (b *fakeBrowserScreencaster) SetControlOwner(owner string) error {
-	if owner != "agent" && owner != "manual" {
-		return errors.New("invalid owner")
-	}
-	b.mu.Lock()
-	b.owner = owner
-	b.mu.Unlock()
-	return nil
+func (b *liveFakeBrowser) Page(context.Context) (machine.BrowserPage, error) {
+	u, title, _, _, _, _ := b.CachedState()
+	return machine.BrowserPage{URL: u, Title: title}, nil
 }
 
-func (*fakeBrowserScreencaster) Page(context.Context) (machine.BrowserPage, error) {
-	return machine.BrowserPage{URL: "https://allowed.example/page", Title: "Fixture"}, nil
-}
-
-func (b *fakeBrowserScreencaster) PageInfo(ctx context.Context) (machine.BrowserPage, error) {
-	return b.Page(ctx)
-}
-
-func (*fakeBrowserScreencaster) Navigate(context.Context, string) error { return nil }
-func (*fakeBrowserScreencaster) Click(context.Context, string) error    { return nil }
-func (*fakeBrowserScreencaster) Fill(context.Context, string, string) error {
-	return nil
-}
-
-func (b *fakeBrowserScreencaster) ManualNavigate(_ context.Context, rawURL string) error {
+func (b *liveFakeBrowser) ManualNavigate(_ context.Context, rawURL string) error {
 	if b.ControlOwner() != "manual" {
 		return machine.ErrManualControl
 	}
@@ -71,31 +57,11 @@ func (b *fakeBrowserScreencaster) ManualNavigate(_ context.Context, rawURL strin
 	return nil
 }
 
-func (b *fakeBrowserScreencaster) ManualMouse(_ context.Context, _ string, _, _ float64, _ string, _, _ float64) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.owner != "manual" {
-		return errors.New("manual control is not active")
-	}
-	b.mouseEvents++
-	return nil
-}
-
-func (b *fakeBrowserScreencaster) ManualKey(_ context.Context, _, _, _ string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.owner != "manual" {
-		return errors.New("manual control is not active")
-	}
-	b.keyEvents++
-	return nil
-}
-
-func (*fakeBrowserScreencaster) Screenshot(context.Context) ([]byte, error) {
+func (*liveFakeBrowser) Screenshot(context.Context) ([]byte, error) {
 	return []byte("png"), nil
 }
 
-func (*fakeBrowserScreencaster) StartScreencast(ctx context.Context, _ int, _, _ int, onFrame func([]byte, int, int) error) error {
+func (*liveFakeBrowser) StartScreencast(ctx context.Context, _ int, _, _ int, onFrame func([]byte, int, int) error) error {
 	if err := onFrame([]byte("fake-jpeg"), 1280, 800); err != nil {
 		return err
 	}
@@ -103,7 +69,7 @@ func (*fakeBrowserScreencaster) StartScreencast(ctx context.Context, _ int, _, _
 	return ctx.Err()
 }
 
-func testBrowserSession(s *Server, browserID string, browser browserController) *computerSession {
+func testBrowserSession(s *Server, browserID string, browser browserSurface) *computerSession {
 	ctx, cancel := context.WithCancel(s.ctx)
 	c := &computerSession{info: v1.ComputerSession{ID: browserID, MachineID: "local", Kind: "browser"}, ctx: ctx, cancel: cancel, browser: browser}
 	s.computerMu.Lock()
@@ -115,18 +81,6 @@ func testBrowserSession(s *Server, browserID string, browser browserController) 
 type liveBrowserSubscription struct {
 	gestures chan v1.BrowserGesture
 	states   chan struct{}
-}
-type liveFakeBrowser struct {
-	fakeBrowserScreencaster
-	epoch     uint64
-	needed    bool
-	viewport  v1.BrowserViewport
-	url       string
-	subs      map[*liveBrowserSubscription]struct{}
-	pasted    []string
-	history   []string
-	lastKey   browserSocketCommand
-	lastMouse browserSocketCommand
 }
 
 func (b *liveFakeBrowser) stateLocked() (string, string, string, uint64, bool, v1.BrowserViewport) {
@@ -199,10 +153,6 @@ func (b *liveFakeBrowser) SubscribeEvents(ctx context.Context) (<-chan v1.Browse
 	return sub.gestures, sub.states
 }
 
-func (b *liveFakeBrowser) PageInfo(context.Context) (machine.BrowserPage, error) {
-	return machine.BrowserPage{}, errors.New("PageInfo must not run when CachedState exists")
-}
-
 func (b *liveFakeBrowser) Navigate(_ context.Context, u string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -269,18 +219,26 @@ func (b *liveFakeBrowser) ManualHistory(_ context.Context, action string) error 
 	return nil
 }
 
-func (b *liveFakeBrowser) ManualMouseWithOptions(ctx context.Context, action string, x, y float64, button string, dx, dy float64, count int, modifiers []string) error {
+func (b *liveFakeBrowser) ManualMouseWithOptions(_ context.Context, action string, x, y float64, button string, dx, dy float64, count int, modifiers []string) error {
 	b.mu.Lock()
-	b.lastMouse = browserSocketCommand{Action: action, X: x, Y: y, Button: button, ClickCount: count, Modifiers: modifiers}
-	b.mu.Unlock()
-	return b.ManualMouse(ctx, action, x, y, button, dx, dy)
+	defer b.mu.Unlock()
+	if b.owner != "manual" {
+		return errors.New("manual control is not active")
+	}
+	b.mouseEvents++
+	b.lastMouse = browserSocketCommand{Action: action, X: x, Y: y, Button: button, DeltaX: dx, DeltaY: dy, ClickCount: count, Modifiers: modifiers}
+	return nil
 }
 
-func (b *liveFakeBrowser) ManualKeyWithOptions(ctx context.Context, action, key, code, text string, modifiers []string) error {
+func (b *liveFakeBrowser) ManualKeyWithOptions(_ context.Context, action, key, code, text string, modifiers []string) error {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.owner != "manual" {
+		return errors.New("manual control is not active")
+	}
+	b.keyEvents++
 	b.lastKey = browserSocketCommand{Action: action, Key: key, Code: code, Text: text, Modifiers: modifiers}
-	b.mu.Unlock()
-	return b.ManualKey(ctx, action, key, text)
+	return nil
 }
 
 func readBrowserMessageType(t *testing.T, conn *memoryPreviewConn, kind string) map[string]any {
@@ -395,7 +353,7 @@ func TestBrowserHTTPWireContractsAndObservationRequired(t *testing.T) {
 			s := newLocalTestServer(t)
 			fake := &liveFakeBrowser{}
 			s.browserExecutable = "fixture.exe"
-			s.newBrowser = func(context.Context, string) (browserController, error) { return fake, nil }
+			s.newBrowser = func(context.Context, string) (browserSurface, error) { return fake, nil }
 			response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/browsers", strings.NewReader(body))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("open=%d %s", response.Code, response.Body)
@@ -467,7 +425,7 @@ func TestBrowserHTTPNavigationPolicyAndInvalidOpen(t *testing.T) {
 	fake := &liveFakeBrowser{}
 	s.browserExecutable = "fixture.exe"
 	starts := 0
-	s.newBrowser = func(context.Context, string) (browserController, error) { starts++; return fake, nil }
+	s.newBrowser = func(context.Context, string) (browserSurface, error) { starts++; return fake, nil }
 	for _, body := range []string{`{"url":"http://169.254.169.254/latest"}`, `{"url":"http://10.0.0.1"}`, `{"url":"file:///private"}`, `{"width":1}`, `{"height":2000}`, `{"unknown":true}`, `{} {}`} {
 		response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/browsers", strings.NewReader(body))
 		if response.Code < 400 || starts != 0 {
@@ -490,7 +448,7 @@ func TestBrowserHTTPNavigationPolicyAndInvalidOpen(t *testing.T) {
 
 func TestTunnelBrowserScreencastAndManualTakeover(t *testing.T) {
 	s := newLocalTestServer(t)
-	fake := &fakeBrowserScreencaster{}
+	fake := &liveFakeBrowser{}
 	c := testBrowserSession(s, "browser-test", fake)
 	t.Cleanup(func() { c.cancel() })
 	s.browserOrigins["https://allowed.example"] = true
@@ -580,7 +538,7 @@ func (c *memoryPreviewConn) sendJSON(t *testing.T, value any) {
 
 func TestBrowserListAndControlHTTP(t *testing.T) {
 	s := newLocalTestServer(t)
-	fake := &fakeBrowserScreencaster{}
+	fake := &liveFakeBrowser{url: "https://allowed.example/page"}
 	c := testBrowserSession(s, "browser-http", fake)
 	t.Cleanup(func() { c.cancel() })
 	list := authenticatedPreviewRequest(s, http.MethodGet, "/v1/machines/local/browsers", nil)
@@ -619,7 +577,7 @@ func TestBrowserListAndControlHTTP(t *testing.T) {
 
 func TestDirectBrowserScreencastWebSocket(t *testing.T) {
 	s := newLocalTestServer(t)
-	fake := &fakeBrowserScreencaster{}
+	fake := &liveFakeBrowser{}
 	c := testBrowserSession(s, "browser-direct", fake)
 	t.Cleanup(func() { c.cancel() })
 	httpServer := httptest.NewServer(s)

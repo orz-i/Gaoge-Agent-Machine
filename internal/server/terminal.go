@@ -33,77 +33,48 @@ type terminalProcess interface {
 	Wait(context.Context) (machine.ProcessResult, error)
 }
 
-var errTerminalShutdown = errors.New("service is shutting down")
-
-// withTerminal shares admission, target policy and shutdown tracking between
-// direct WebSockets and in-process duplex transports.
 func (s *Server) withTerminal(parent context.Context, routeID string, serve func(context.Context, v1.Machine) error) error {
-	if !s.beginTerminal() {
-		return errTerminalShutdown
-	}
-	defer s.terminals.Done()
-	ctx, cancel := context.WithCancel(parent)
-	stop := context.AfterFunc(s.ctx, cancel)
-	defer func() { stop(); cancel() }()
-	// target is also the policy lookup used by getTarget for HTTP requests.
+	return s.withDuplex(parent, func(ctx context.Context) error {
+		m, err := s.terminalTarget(ctx, routeID)
+		if err != nil {
+			return err
+		}
+		return serve(ctx, m)
+	})
+}
+
+func (s *Server) terminalTarget(ctx context.Context, routeID string) (v1.Machine, error) {
 	m, err := s.target(ctx, routeID)
-	if err != nil {
-		return err
+	if err == nil && !m.Terminal {
+		return m, errDisabled
 	}
-	if !m.Terminal {
-		return errDisabled
-	}
-	return serve(ctx, m)
+	return m, err
 }
 
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	err := s.withTerminal(r.Context(), r.PathValue("machine"), func(ctx context.Context, m v1.Machine) error {
-		conn, err := terminalUpgrader.Upgrade(w, r, nil)
-		if err == nil {
-			s.serveTerminal(ctx, m, conn)
-		}
-		// Upgrade owns its HTTP error response; an upgraded session owns its frames.
+		upgradeSocket(w, r, &terminalUpgrader, func(conn *websocket.Conn) { s.serveTerminal(ctx, m, conn) })
 		return nil
 	})
-	if errors.Is(err, errTerminalShutdown) {
-		fail(w, http.StatusServiceUnavailable, "shutdown", err, nil)
-	} else if err != nil {
-		respondError(w, err, nil)
-	}
+	respondUpgradeError(w, err)
 }
 
 func (s *Server) serveTerminal(parent context.Context, m v1.Machine, conn *websocket.Conn) {
-	closeConn := sync.OnceFunc(func() { closeConnResource(conn, "terminal connection") })
-	defer closeConn()
-	conn.SetReadLimit(128 << 10)
-	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	// Shutdown must also close a connection still waiting for its start frame.
-	stopConn := context.AfterFunc(ctx, closeConn)
-	defer stopConn()
 	readMsg := func(msg *v1.TerminalMessage) error {
 		if err := conn.ReadJSON(msg); err != nil {
 			return err
 		}
-		return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		return conn.SetReadDeadline(time.Now().Add(socketReadTimeout))
 	}
 	writeMsg := func(msg v1.TerminalMessage) error {
-		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		if err := conn.SetWriteDeadline(time.Now().Add(socketWriteTimeout)); err != nil {
 			return err
 		}
 		return conn.WriteJSON(msg)
 	}
-	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(60 * time.Second)) })
-	pingDone := make(chan struct{})
-	go func() {
-		defer close(pingDone)
-		pingTerminal(ctx, cancel, conn)
-	}()
-	defer func() { cancel(); closeConn(); <-pingDone }()
-	s.serveTerminalMessages(ctx, m, readMsg, writeMsg, closeConn) //nolint:errcheck // Session failures are sent as terminal error frames; the socket is closed on return.
+	withDirectSocket(parent, conn, "terminal connection", 128<<10, 5*time.Second, func(ctx context.Context, closeConn func()) {
+		s.serveTerminalMessages(ctx, m, readMsg, writeMsg, closeConn) //nolint:errcheck // Session failures are sent as terminal error frames; the socket is closed on return.
+	})
 }
 
 // ServeTerminalDuplex runs a connection-scoped terminal without an HTTP upgrade.
@@ -254,22 +225,6 @@ func readTerminalInput(ctx context.Context, readMsg func(*v1.TerminalMessage) er
 		default:
 			// Both "close" and unsupported frames end this connection's PTY.
 			return nil
-		}
-	}
-}
-
-func pingTerminal(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn) {
-	tick := time.NewTicker(20 * time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
-				cancel()
-				return
-			}
 		}
 	}
 }

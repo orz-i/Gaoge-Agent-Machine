@@ -70,14 +70,14 @@ type Server struct {
 	mux               *http.ServeMux
 	closeOnce         sync.Once
 	closeErr          error
-	terminalMu        sync.Mutex
-	terminals         sync.WaitGroup
+	duplexMu          sync.Mutex
+	duplex            sync.WaitGroup
 	computerMu        sync.Mutex
 	computers         map[string]*computerSession
 	browserExecutable string
 	browserOrigins    map[string]bool
-	newBrowser        func(context.Context, string) (browserController, error)
-	newHostDesktop    func(context.Context, machine.HostDesktopOptions) (desktopController, error)
+	newBrowser        func(context.Context, string) (browserSurface, error)
+	newHostDesktop    func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error)
 	connectStatus     func() v1.ConnectStatus
 }
 
@@ -90,7 +90,7 @@ func New(cfg Config) (*Server, error) {
 	s.maxUploadBytes = cfg.MaxUploadBytes
 	s.connectStatus = cfg.ConnectStatus
 	s.allowHostDesktop = cfg.AllowHostDesktop
-	s.newHostDesktop = func(ctx context.Context, opts machine.HostDesktopOptions) (desktopController, error) {
+	s.newHostDesktop = func(ctx context.Context, opts machine.HostDesktopOptions) (hostDesktopSurface, error) {
 		return machine.StartHostDesktop(ctx, opts)
 	}
 	if s.maxUploadBytes == 0 {
@@ -98,7 +98,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.computers = make(map[string]*computerSession)
 	s.browserExecutable = cfg.BrowserExecutable
-	s.newBrowser = func(ctx context.Context, executable string) (browserController, error) {
+	s.newBrowser = func(ctx context.Context, executable string) (browserSurface, error) {
 		return machine.OpenBrowser(ctx, executable)
 	}
 	s.browserOrigins = make(map[string]bool)
@@ -213,19 +213,27 @@ func (s *Server) openBackends(cfg Config) error {
 
 // BeginShutdown cancels active requests, including upgraded connections.
 func (s *Server) BeginShutdown() {
-	s.terminalMu.Lock()
+	s.duplexMu.Lock()
 	s.cancel()
-	s.terminalMu.Unlock()
+	s.duplexMu.Unlock()
 }
 
-func (s *Server) beginTerminal() bool {
-	s.terminalMu.Lock()
-	defer s.terminalMu.Unlock()
+var errDuplexShutdown = errors.New("service is shutting down")
+
+// Admit each interactive connection once, before upgrade or tunnel Ready.
+func (s *Server) withDuplex(parent context.Context, serve func(context.Context) error) error {
+	s.duplexMu.Lock()
 	if s.ctx.Err() != nil {
-		return false
+		s.duplexMu.Unlock()
+		return errDuplexShutdown
 	}
-	s.terminals.Add(1)
-	return true
+	s.duplex.Add(1)
+	s.duplexMu.Unlock()
+	defer s.duplex.Done()
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	return serve(ctx)
 }
 
 // Close cancels active interactive connections and releases handles. Detached
@@ -233,7 +241,7 @@ func (s *Server) beginTerminal() bool {
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
 		s.BeginShutdown()
-		s.terminals.Wait()
+		s.duplex.Wait()
 		s.closeErr = s.closeComputers()
 		if s.local != nil {
 			s.closeErr = errors.Join(s.closeErr, s.local.Close())

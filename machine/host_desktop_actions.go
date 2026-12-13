@@ -23,51 +23,27 @@ func (e *desktopControlError) Is(target error) bool { return target == e.kind }
 var (
 	ErrDesktopManualControl       = &desktopControlError{ErrManualControl, "desktop is under manual control"}
 	ErrDesktopObservationRequired = &desktopControlError{ErrObservationRequired, "desktop view changed; capture a fresh snapshot or screenshot first"}
+	desktopControlErrors          = controlErrors{ErrDesktopManualControl, ErrDesktopObservationRequired, "desktop is not under manual control"}
 )
 
 func (d *HostDesktop) checkDesktopOwner(owner string, observe bool) error {
-	if d.owner != owner {
-		if owner == "agent" {
-			return ErrDesktopManualControl
-		}
-		return errors.New("desktop is not under manual control")
-	}
+	var unavailable error
 	if d.state.DesktopLocked {
-		return ErrDesktopLocked
+		unavailable = ErrDesktopLocked
 	}
-	if observe && d.observationNeeded {
-		return ErrDesktopObservationRequired
-	}
-	return nil
+	return d.checkLocked(owner, observe, unavailable, desktopControlErrors)
 }
 
 func (d *HostDesktop) desktopOperation(ctx context.Context) (context.Context, func(), error) {
 	if ctx == nil {
 		return nil, nil, errors.New("desktop operation context is required")
 	}
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	case <-d.ctx.Done():
-		return nil, nil, ErrClosed
-	case <-d.gate:
-	}
-	if err := ctx.Err(); err != nil {
-		d.gate <- struct{}{}
-		return nil, nil, err
-	}
-	if d.ctx.Err() != nil {
-		d.gate <- struct{}{}
-		return nil, nil, ErrClosed
-	}
-	op, cancel := context.WithCancel(d.ctx)
-	stop := context.AfterFunc(ctx, cancel)
-	return op, func() { stop(); cancel(); d.gate <- struct{}{} }, nil
+	return computerOperation(ctx, d.ctx, d.gate)
 }
 
 func (d *HostDesktop) runDesktopAction(ctx context.Context, owner string, action v1.DesktopAction) (string, error) {
 	d.ownerMu.RLock()
-	epoch, revision := d.controlEpoch, d.displayRevision
+	epoch, revision := d.epochLocked(), d.displayRevision
 	generation := d.elementsGeneration
 	err := d.checkDesktopOwner(owner, owner == "agent")
 	d.ownerMu.RUnlock()
@@ -140,7 +116,7 @@ func (d *HostDesktop) desktopDispatch(ctx context.Context, owner string, epoch, 
 		if err := d.checkDesktopOwner(owner, owner == "agent"); err != nil {
 			return err
 		}
-		if d.controlEpoch != epoch || d.displayRevision != revision {
+		if d.epochLocked() != epoch || d.displayRevision != revision {
 			return ErrDesktopObservationRequired
 		}
 		if elementAction && d.elementsGeneration != generation {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,16 +21,17 @@ import (
 )
 
 type connectOptions struct {
-	serverURL, pair, credentialsFile, workspace, stateDir, name  string
-	localListen                                                  string
-	dockerScope, dockerHost, containerRuntime, browserExecutable string
-	images, browserOrigins                                       imageFlags
-	wslcSession                                                  string
-	wslcWorkspaceVHDBytes                                        int64
-	docker, wslc, daemon, allowInsecure, wslcAllowUnboundedPids  bool
-	localOnly, workspaceExplicit                                 bool
-	disableBrowser                                               bool
-	allowHostDesktop                                             bool
+	serviceConfig
+	serverURL, pair, credentialsFile, name string
+	docker, wslc, daemon, localOnly        bool
+}
+
+const defaultLocalListen = "127.0.0.1:0"
+
+func (opts *connectOptions) bindRuntimeFlags(flags *flag.FlagSet) {
+	opts.bindFlags(flags)
+	flags.StringVar(&opts.LocalListen, "local-listen", defaultLocalListen, "authenticated local management listener (literal loopback IP:port; 0 selects an ephemeral port)")
+	flags.BoolVar(&opts.AllowInsecureHTTP, "allow-insecure-http", false, "allow an HTTP server for local testing")
 }
 
 func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error) {
@@ -46,56 +49,44 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	flags.StringVar(&opts.serverURL, "server", "", "Gaoge server HTTPS origin (defaults to saved credentials)")
 	flags.StringVar(&opts.pair, "pair", "", "one-time pairing token")
 	flags.StringVar(&opts.credentialsFile, "credentials-file", "", "private credentials file (default: <state-dir>/tunnel-credentials.json)")
-	flags.StringVar(&opts.workspace, "workspace", ".", "trusted local workspace")
-	flags.StringVar(&opts.stateDir, "state-dir", "", "private state outside workspace (default: user config directory/gam)")
-	flags.StringVar(&opts.localListen, "local-listen", "127.0.0.1:0", "authenticated local management listener (literal loopback IP:port; 0 selects an ephemeral port)")
+	opts.bindRuntimeFlags(flags)
 	flags.StringVar(&opts.name, "name", "", "optional pairing display name")
-	flags.BoolVar(&opts.allowInsecure, "allow-insecure-http", false, "allow an HTTP server for local testing")
 	flags.BoolVar(&opts.daemon, "daemon", false, "install and start a user background service")
 	flags.BoolVar(&opts.docker, "docker", false, "enable the Docker container backend")
 	flags.BoolVar(&opts.wslc, "wslc", false, "enable the Windows WSL Containers backend")
-	flags.StringVar(&opts.dockerScope, "docker-scope", "", "enable a persistent container backend with this scope")
-	flags.StringVar(&opts.dockerHost, "docker-host", "", "operator-selected Docker Engine address")
-	flags.StringVar(&opts.containerRuntime, "container-runtime", "docker", "container backend: docker or wslc")
-	flags.Var(&opts.images, "image", "allowed preloaded container image (repeatable or comma-separated)")
-	flags.StringVar(&opts.wslcSession, "wslc-session", "", "optional WSLC session name")
-	flags.Int64Var(&opts.wslcWorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, "optional WSLC workspace VHD quota")
-	flags.BoolVar(&opts.wslcAllowUnboundedPids, "wslc-allow-unbounded-pids", false, "accept WSLC root workloads without an enforced PID limit")
-	flags.StringVar(&opts.browserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
-	flags.BoolVar(&opts.disableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
-	flags.BoolVar(&opts.allowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive Windows host desktop")
-	flags.Var(&opts.browserOrigins, "browser-origin", "allowed HTTP(S) navigation origin (repeatable or comma-separated)")
-	if err := flags.Parse(args); err != nil {
+	if err := opts.parse(flags, args); err != nil {
 		return opts, err
-	}
-	if flags.NArg() != 0 {
-		return opts, errors.New("unexpected positional arguments")
-	}
-	var explicitBrowserFlag bool
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "workspace" {
-			opts.workspaceExplicit = true
-		}
-		if f.Name == "browser-executable" || f.Name == "browser-origin" {
-			explicitBrowserFlag = true
-		}
-	})
-	if opts.disableBrowser && explicitBrowserFlag {
-		return opts, errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
 	}
 	if err := validateConnectOptions(&opts); err != nil {
 		return opts, err
 	}
-	opts.images = splitCommaValues(opts.images)
-	opts.browserOrigins = splitCommaValues(opts.browserOrigins)
+	opts.splitLists()
 	return opts, nil
+}
+
+// Older daemon.json files stored optional settings as ExtraArgs. Only those
+// files need decoding. Current installations already have typed lists.
+func (opts *connectOptions) loadLegacyRuntime(extra []string) error {
+	flags := flag.NewFlagSet("connect", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	opts.bindRuntimeFlags(flags)
+	if err := opts.parse(flags, extra); err != nil {
+		return err
+	}
+	opts.splitLists()
+	return nil
+}
+
+func (opts *connectOptions) splitLists() {
+	opts.AllowedImages = splitCommaValues(opts.AllowedImages)
+	opts.BrowserOrigins = splitCommaValues(opts.BrowserOrigins)
 }
 
 func validateConnectOptions(opts *connectOptions) error {
 	if opts.localOnly && (opts.pair != "" || opts.serverURL != "") {
 		return errors.New("--local-only cannot be combined with --pair or --server")
 	}
-	if err := connectstate.ValidateLocalAddress(opts.localListen); err != nil {
+	if err := connectstate.ValidateLocalAddress(opts.LocalListen); err != nil {
 		return fmt.Errorf("--local-listen %w", err)
 	}
 	if opts.pair != "" && opts.serverURL == "" {
@@ -107,8 +98,8 @@ func validateConnectOptions(opts *connectOptions) error {
 	if err := validateContainerConnectOptions(opts); err != nil {
 		return err
 	}
-	if opts.disableBrowser && (opts.browserExecutable != "" || len(opts.browserOrigins) > 0) {
-		return errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
+	if opts.DisableBrowser && (opts.BrowserExecutable != "" || len(opts.BrowserOrigins) > 0) {
+		return errBrowserFlags
 	}
 	return nil
 }
@@ -128,38 +119,38 @@ func fillConnectDefaults(opts *connectOptions) error {
 }
 
 func validateContainerConnectOptions(opts *connectOptions) error {
-	if opts.containerRuntime != "docker" && opts.containerRuntime != "wslc" {
+	if opts.ContainerRuntime != "docker" && opts.ContainerRuntime != "wslc" {
 		return errors.New("--container-runtime must be docker or wslc")
 	}
 	if opts.wslc {
 		if opts.docker {
 			return errors.New("--docker and --wslc cannot be used together")
 		}
-		opts.containerRuntime = "wslc"
+		opts.ContainerRuntime = "wslc"
 	}
-	if opts.wslc && !opts.wslcAllowUnboundedPids {
+	if opts.wslc && !opts.WSLCAllowUnboundedPids {
 		return errors.New("--wslc-allow-unbounded-pids is required with --wslc")
 	}
-	if opts.docker && opts.dockerScope == "" {
+	if opts.docker && opts.DockerScope == "" {
 		return errors.New("--docker requires --docker-scope and at least one --image")
 	}
 	if err := validateWSLCConnectOptions(opts); err != nil {
 		return err
 	}
-	if opts.dockerScope == "" && (opts.dockerHost != "" || len(opts.images) > 0 || opts.containerRuntime == "wslc") {
+	if opts.DockerScope == "" && (opts.DockerHost != "" || len(opts.AllowedImages) > 0 || opts.ContainerRuntime == "wslc") {
 		return errors.New("container flags require --docker-scope")
 	}
 	return nil
 }
 
 func validateWSLCConnectOptions(opts *connectOptions) error {
-	if opts.wslcSession == "" && opts.wslcWorkspaceVHDBytes == 0 && !opts.wslcAllowUnboundedPids {
+	if !opts.hasWSLCOptions() {
 		return nil
 	}
-	if opts.containerRuntime != "wslc" {
+	if opts.ContainerRuntime != "wslc" {
 		return errors.New("WSLC flags require --container-runtime=wslc")
 	}
-	if !opts.wslcAllowUnboundedPids {
+	if !opts.WSLCAllowUnboundedPids {
 		return errors.New("--wslc-allow-unbounded-pids is required with --container-runtime=wslc")
 	}
 	return nil
@@ -236,6 +227,25 @@ func connectWorkerPath() (string, error) {
 	return absolutePath(worker)
 }
 
+func connectServerConfig(opts connectOptions, worker, token string) (server.Config, error) {
+	if token == "" {
+		value := make([]byte, 32)
+		if _, err := rand.Read(value); err != nil {
+			return server.Config{}, err
+		}
+		token = hex.EncodeToString(value)
+	}
+	if opts.DockerScope == "" {
+		opts.ContainerRuntime = ""
+	}
+	config, err := opts.serverConfig()
+	if err != nil {
+		return server.Config{}, err
+	}
+	config.Token, config.WorkerPath = token, worker
+	return config, nil
+}
+
 func resolveConnectCredentials(ctx context.Context, opts connectOptions, service *server.Server) (tunnel.Credentials, error) {
 	if opts.localOnly {
 		return tunnel.Credentials{}, nil
@@ -245,7 +255,7 @@ func resolveConnectCredentials(ctx context.Context, opts connectOptions, service
 		if capabilityErr != nil {
 			return tunnel.Credentials{}, capabilityErr
 		}
-		credentials, err := tunnel.PairWithCapabilities(ctx, opts.serverURL, opts.pair, opts.name, opts.allowInsecure, tunnelCapabilities(backends, machines))
+		credentials, err := tunnel.PairWithCapabilities(ctx, opts.serverURL, opts.pair, opts.name, opts.AllowInsecureHTTP, tunnelCapabilities(backends, machines))
 		if err != nil {
 			return tunnel.Credentials{}, err
 		}
@@ -280,45 +290,18 @@ func tunnelCapabilities(backends []string, machines []v1.Machine) tunnel.Capabil
 }
 
 func installConnectDaemon(ctx context.Context, stdout io.Writer, worker string, opts connectOptions, credentials tunnel.Credentials, config server.Config, manager *daemon.Manager) error {
-	paths, err := absoluteDaemonPaths(worker, opts)
-	if err != nil {
-		return err
-	}
 	if manager == nil {
+		var err error
 		manager, err = daemon.NewManager(daemon.ManagerOptions{})
 		if err != nil {
 			return err
 		}
 	}
-	statusConfig := daemon.Config{Executable: paths.executable, CredentialsFile: paths.credentials, Workspace: paths.workspace, StateDir: paths.state, LocalOnly: opts.localOnly, ExtraArgs: connectDaemonArgs(opts, config)}
+	statusConfig := opts.daemonConfig(worker, config.BrowserExecutable)
 	if err := manager.Install(ctx, statusConfig); err != nil {
 		return err
 	}
 	return writeDaemonInstalled(stdout, statusConfig, credentials)
-}
-
-type absoluteDaemonConfig struct {
-	executable, credentials, workspace, state string
-}
-
-func absoluteDaemonPaths(worker string, opts connectOptions) (absoluteDaemonConfig, error) {
-	executable, err := absolutePath(worker)
-	if err != nil {
-		return absoluteDaemonConfig{}, err
-	}
-	credentials, err := absolutePath(opts.credentialsFile)
-	if err != nil {
-		return absoluteDaemonConfig{}, err
-	}
-	workspace, err := absolutePath(opts.workspace)
-	if err != nil {
-		return absoluteDaemonConfig{}, err
-	}
-	state, err := absolutePath(opts.stateDir)
-	if err != nil {
-		return absoluteDaemonConfig{}, err
-	}
-	return absoluteDaemonConfig{executable, credentials, workspace, state}, nil
 }
 
 func resolveConnectPathOptions(opts connectOptions) (connectOptions, error) {
@@ -332,7 +315,7 @@ func resolveConnectPathOptions(opts connectOptions) (connectOptions, error) {
 	if opts.stateDir, err = absolutePath(opts.stateDir); err != nil {
 		return opts, fmt.Errorf("resolve state directory: %w", err)
 	}
-	if !opts.workspaceExplicit && pathContainsPath(opts.workspace, opts.stateDir) {
+	if !opts.explicit["workspace"] && pathContainsPath(opts.workspace, opts.stateDir) {
 		home, homeErr := os.UserHomeDir()
 		if homeErr == nil && home != "" {
 			fallback := filepath.Join(home, "gam-workspace")
@@ -353,8 +336,8 @@ func pathContainsPath(base, target string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-func splitCommaValues(values imageFlags) imageFlags {
-	var result imageFlags
+func splitCommaValues(values []string) []string {
+	var result []string
 	for _, value := range values {
 		for _, item := range strings.Split(value, ",") {
 			if strings.TrimSpace(item) != "" {

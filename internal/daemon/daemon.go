@@ -25,14 +25,15 @@ const (
 	WindowsTask   = "GaogeAgentMachineConnect"
 )
 
-// Config describes the non-secret arguments retained by a background service.
+// Config contains only settings that may be retained by a background service.
 type Config struct {
 	Executable      string
 	CredentialsFile string
 	Workspace       string
 	StateDir        string
-	LocalOnly       bool `json:"localOnly,omitempty"`
-	ExtraArgs       []string
+	LocalOnly       bool            `json:"localOnly,omitempty"`
+	Runtime         *RuntimeOptions `json:"runtime,omitempty"`
+	ExtraArgs       []string        `json:"ExtraArgs,omitempty"` // Legacy daemon.json files only.
 }
 
 // LogPath returns the shared output log path used by the service launchers.
@@ -48,7 +49,13 @@ func (c Config) validate() error {
 			return errors.New("daemon executable, workspace and state directory are required valid paths")
 		}
 	}
-	for _, value := range c.ExtraArgs {
+	values := c.ExtraArgs
+	if r := c.Runtime; r != nil {
+		values = []string{r.LocalListen, r.ContainerRuntime, r.DockerScope, r.DockerHost, r.BrowserExecutable, r.WSLCSession}
+		values = append(values, r.AllowedImages...)
+		values = append(values, r.BrowserOrigins...)
+	}
+	for _, value := range values {
 		if invalidArgument(value) {
 			return errors.New("daemon arguments cannot contain NUL or newline characters")
 		}
@@ -67,7 +74,10 @@ func (c Config) connectArgs() []string {
 	} else {
 		args = append(args, "--credentials-file", c.CredentialsFile)
 	}
-	return append(args, c.ExtraArgs...)
+	if c.Runtime == nil {
+		return append(args, c.ExtraArgs...)
+	}
+	return c.Runtime.appendArgs(args)
 }
 
 // RenderSystemdUnit returns a user unit without touching the host filesystem.

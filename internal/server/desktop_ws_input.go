@@ -17,12 +17,7 @@ func desktopManualCommand(kind string) bool {
 	return kind == "mouse" || kind == "key" || kind == "paste" || kind == "hotkey"
 }
 
-func desktopManualOwner(c *computerSession) bool {
-	owner, ok := c.desktop.(desktopOwnerController)
-	return ok && owner.ControlOwner() == "manual"
-}
-
-func (s *Server) dispatchDesktopCommand(ctx context.Context, c *computerSession, command desktopSocketCommand, writes chan<- browserSocketWrite, flow *desktopSocketFlow) error {
+func dispatchDesktopCommand(ws *computerWS, host hostDesktopSurface, command desktopSocketCommand, flow *desktopSocketFlow) error {
 	switch command.Type {
 	case "ack", "pause", "resume":
 		flow.update(command.Type)
@@ -34,46 +29,22 @@ func (s *Server) dispatchDesktopCommand(ctx context.Context, c *computerSession,
 		flow.setViewport(command.Quality, command.MaxWidth, command.MaxHeight)
 		return nil
 	case "ping":
-		return s.sendBrowserValue(ctx, writes, map[string]string{"type": "pong"})
+		return ws.send(map[string]string{"type": "pong"})
 	case "control":
-		owner, ok := c.desktop.(desktopOwnerController)
-		if !ok {
-			return errDisabled
-		}
-		previousOwner := owner.ControlOwner()
-		if err := owner.SetControlOwner(command.Owner); err != nil {
-			return err
-		}
-		if _, subscribed := c.desktop.(desktopEventSubscriber); subscribed && previousOwner != command.Owner {
-			return nil
-		}
+		return transferComputerControl(ws, host, command.Owner)
 	case "display":
-		switcher, ok := c.desktop.(desktopDisplaySwitcher)
-		if !ok {
-			return errDisabled
-		}
-		if err := switcher.SelectDisplay(ctx, command.DisplayID); err != nil {
-			return err
-		}
-		if _, subscribed := c.desktop.(desktopEventSubscriber); subscribed {
-			return nil
-		}
+		return host.SelectDisplay(ws.ctx, command.DisplayID)
 	default:
-		if err := dispatchDesktopInput(ctx, c, command); err != nil {
+		if err := dispatchDesktopInput(ws.ctx, host, command); err != nil {
 			return err
 		}
 	}
-	return s.sendBrowserValue(ctx, writes, desktopSocketInfo(c, "state"))
+	return ws.send(ws.state())
 }
 
-func dispatchDesktopInput(ctx context.Context, c *computerSession, command desktopSocketCommand) error {
-	owner, ok := c.desktop.(desktopOwnerController)
-	if !ok || owner.ControlOwner() != "manual" {
+func dispatchDesktopInput(ctx context.Context, host hostDesktopSurface, command desktopSocketCommand) error {
+	if host.ControlOwner() != "manual" {
 		return errors.New("manual desktop control is not active")
-	}
-	input, ok := c.desktop.(desktopManualInput)
-	if !ok {
-		return errDisabled
 	}
 	action, err := desktopCommandAction(command)
 	if err != nil {
@@ -81,7 +52,7 @@ func dispatchDesktopInput(ctx context.Context, c *computerSession, command deskt
 	}
 	bounded, cancel := context.WithTimeout(ctx, computerActionTimeout)
 	defer cancel()
-	return input.ManualInput(bounded, action)
+	return host.ManualInput(bounded, action)
 }
 
 func desktopCommandAction(command desktopSocketCommand) (v1.DesktopAction, error) {
@@ -150,47 +121,19 @@ func validateDesktopSocketCoordinates(command desktopSocketCommand) error {
 	return nil
 }
 
-func (s *Server) streamDesktopSocket(ctx context.Context, cancel context.CancelFunc, c *computerSession, flow *desktopSocketFlow, writes chan<- browserSocketWrite) {
+func streamDesktopSocket(ws *computerWS, c *computerSession, host hostDesktopSurface, flow *desktopSocketFlow) error {
 	// Retain the latest frame while waiting for ack, including an idle screen.
 	frames := make(chan desktopSocketFrame, 1)
 	producerDone := make(chan error, 1)
 	go func() {
-		err := startDesktopSocketFrames(ctx, c, flow, func(data []byte, width, height int, displayID string) error {
-			state := desktopSocketInfo(c, "frame")
-			state.DisplayID = displayID
-			state.Width, state.Height = width, height
+		producerDone <- host.StartDisplayScreencastWithControl(ws.ctx, 60, 1280, 800, flow.attachViewport, func(data []byte, width, height int, displayID string) error {
+			state := desktopSocketState{DisplayID: displayID, Width: width, Height: height}
 			frame := desktopSocketFrame{desktopSocketState: state, Data: base64.StdEncoding.EncodeToString(data), Format: "jpeg"}
 			offerDesktopSocketFrame(frames, frame)
 			return nil
 		})
-		if err != nil && ctx.Err() == nil {
-			_, code := desktopError(err)
-			if code == "" {
-				code = "screencast_failed"
-			}
-			_ = s.sendDesktopError(ctx, writes, code, "desktop screencast stopped") //nolint:errcheck // Terminate a failed stream even when reporting its error fails.
-		}
-		producerDone <- err
-		cancel()
 	}()
-	defer func() { cancel(); <-producerDone }()
-	s.sendDesktopFrames(ctx, c, flow, writes, frames)
-}
-
-func startDesktopSocketFrames(ctx context.Context, c *computerSession, flow *desktopSocketFlow, callback func([]byte, int, int, string) error) error {
-	if cast, ok := c.desktop.(desktopControlScreencaster); ok {
-		return cast.StartDisplayScreencastWithControl(ctx, 60, 1280, 800, flow.attachViewport, callback)
-	}
-	if cast, ok := c.desktop.(desktopDisplayScreencaster); ok {
-		return cast.StartDisplayScreencast(ctx, 60, 1280, 800, callback)
-	}
-	cast, ok := c.desktop.(desktopScreencaster)
-	if !ok {
-		return errDisabled
-	}
-	return cast.StartScreencast(ctx, 60, 1280, 800, func(data []byte, width, height int) error {
-		return callback(data, width, height, desktopSessionInfo(c).DisplayID)
-	})
+	return sendDesktopFrames(ws, c, flow, frames, producerDone)
 }
 
 func offerDesktopSocketFrame(frames chan desktopSocketFrame, frame desktopSocketFrame) {
@@ -208,14 +151,16 @@ func offerDesktopSocketFrame(frames chan desktopSocketFrame, frame desktopSocket
 	}
 }
 
-func (s *Server) sendDesktopFrames(ctx context.Context, c *computerSession, flow *desktopSocketFlow, writes chan<- browserSocketWrite, frames <-chan desktopSocketFrame) {
+func sendDesktopFrames(ws *computerWS, c *computerSession, flow *desktopSocketFlow, frames <-chan desktopSocketFrame, producerDone <-chan error) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	var pending *desktopSocketFrame
 	for {
 		select {
-		case <-ctx.Done():
-			return
+		case <-ws.ctx.Done():
+			return <-producerDone
+		case err := <-producerDone:
+			return err
 		case frame := <-frames:
 			pending = &frame
 		case <-ticker.C:
@@ -230,8 +175,9 @@ func (s *Server) sendDesktopFrames(ctx context.Context, c *computerSession, flow
 			}
 			state.Width, state.Height = pending.Width, pending.Height
 			pending.desktopSocketState = state
-			if err := s.sendBrowserValue(ctx, writes, pending); err != nil {
-				return
+			if err := ws.send(pending); err != nil {
+				ws.cancel()
+				return <-producerDone
 			}
 			pending = nil
 		}

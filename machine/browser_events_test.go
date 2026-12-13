@@ -95,7 +95,7 @@ func TestBrowserScreencastHubSharesStreamAndDropsStaleFrames(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	b.broadcastBrowserFrame(browserCastFrame{data: []byte("first"), width: 1280, height: 800})
+	b.broadcastFrame(screencastFrame{data: []byte("first"), width: 1280, height: 800})
 	select {
 	case <-slowEntered:
 	case <-time.After(time.Second):
@@ -107,7 +107,7 @@ func TestBrowserScreencastHubSharesStreamAndDropsStaleFrames(t *testing.T) {
 		t.Fatal("fast viewer missing frame")
 	}
 	for _, value := range []string{"second", "latest"} {
-		b.broadcastBrowserFrame(browserCastFrame{data: []byte(value)})
+		b.broadcastFrame(screencastFrame{data: []byte(value)})
 		select {
 		case got := <-fast:
 			if got != value {

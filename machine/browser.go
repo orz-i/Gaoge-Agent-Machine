@@ -25,6 +25,7 @@ import (
 var (
 	ErrManualControl       = errors.New("browser is under manual control")
 	ErrObservationRequired = errors.New("browser page changed; capture a fresh snapshot or screenshot before acting")
+	browserControlErrors   = controlErrors{ErrManualControl, ErrObservationRequired, "browser is not under manual control"}
 )
 
 // BrowserPage describes the current document in an owned browser.
@@ -33,35 +34,28 @@ type BrowserPage = v1.BrowserPage
 // Browser owns a fresh Chromium profile and one target. The gate serializes
 // operations without preventing a caller or Close from cancelling a wait.
 type Browser struct {
-	ctx                           context.Context
-	cancel                        context.CancelFunc
-	allocCancel                   context.CancelFunc
-	tmpDir                        string
-	process                       browserProcess
-	gate                          chan struct{}
-	done                          chan struct{}
-	shutdown                      sync.Once
-	closeErr                      error
-	ownerMu                       sync.RWMutex
-	owner                         string
-	controlEpoch                  uint64
-	observationNeeded             bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	allocCancel context.CancelFunc
+	tmpDir      string
+	process     browserProcess
+	gate        chan struct{}
+	done        chan struct{}
+	shutdown    sync.Once
+	closeErr    error
+	controlLease
 	viewportWidth, viewportHeight int
 	cachedURL, cachedTitle        string
 	frameID                       cdp.FrameID
 	documentEpoch                 uint64
 	refs                          map[string]browserElementRef
-	activeCancel                  context.CancelFunc
 	// execute is nil in production; tests may supply a deterministic CDP runner.
-	execute          func(context.Context, ...chromedp.Action) error
-	eventMu          sync.Mutex
-	eventSubscribers map[*browserEventSubscription]struct{}
-	castMu           sync.Mutex
-	castLifecycle    sync.Mutex
-	castSubscribers  map[chan browserCastFrame]struct{}
-	castCancel       context.CancelFunc
-	castDone         chan struct{}
-	castLast         *browserCastFrame
+	execute func(context.Context, ...chromedp.Action) error
+	eventHub[v1.BrowserGesture]
+	screencastHub
+	castLifecycle sync.Mutex
+	castCancel    context.CancelFunc
+	castDone      chan struct{}
 }
 
 func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
@@ -108,7 +102,7 @@ func OpenBrowser(ctx context.Context, executable string) (*Browser, error) {
 		allocCancel()
 		return nil, errors.Join(fmt.Errorf("start browser: %w", err), removeBrowserProfile(profile))
 	}
-	b := &Browser{ctx: browser, cancel: browserCancel, allocCancel: allocCancel, tmpDir: profile, process: process, gate: make(chan struct{}, 1), done: make(chan struct{}), owner: "agent", controlEpoch: 1, viewportWidth: 1280, viewportHeight: 800, cachedURL: "about:blank"}
+	b := &Browser{ctx: browser, cancel: browserCancel, allocCancel: allocCancel, tmpDir: profile, process: process, gate: make(chan struct{}, 1), done: make(chan struct{}), viewportWidth: 1280, viewportHeight: 800, cachedURL: "about:blank"}
 	b.gate <- struct{}{}
 	chromedp.ListenTarget(browser, b.handlePageEvent)
 	if err = b.ResizeViewport(ctx, 1280, 800); err != nil {
@@ -137,24 +131,7 @@ func (b *Browser) operation(ctx context.Context) (context.Context, func(), error
 	if b.ctx == nil {
 		return nil, nil, ErrClosed
 	}
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	case <-b.ctx.Done():
-		return nil, nil, ErrClosed
-	case <-b.gate:
-	}
-	if err := ctx.Err(); err != nil {
-		b.gate <- struct{}{}
-		return nil, nil, err
-	}
-	if b.ctx.Err() != nil {
-		b.gate <- struct{}{}
-		return nil, nil, ErrClosed
-	}
-	op, cancel := context.WithCancel(b.ctx)
-	stop := context.AfterFunc(ctx, cancel)
-	return op, func() { stop(); cancel(); b.gate <- struct{}{} }, nil
+	return computerOperation(ctx, b.ctx, b.gate)
 }
 
 func (b *Browser) run(ctx context.Context, actions ...chromedp.Action) error {
@@ -235,30 +212,7 @@ func (b *Browser) runControlled(ctx context.Context, owner string, needsObservat
 }
 
 func (b *Browser) checkOwnerLocked(owner string, observation bool) error {
-	if b.ownerLocked() != owner {
-		if owner == "agent" {
-			return ErrManualControl
-		}
-		return errors.New("browser is not under manual control")
-	}
-	if owner == "agent" && observation && b.observationNeeded {
-		return ErrObservationRequired
-	}
-	return nil
-}
-
-func (b *Browser) ownerLocked() string {
-	if b.owner == "" {
-		return "agent"
-	}
-	return b.owner
-}
-
-func (b *Browser) epochLocked() uint64 {
-	if b.controlEpoch == 0 {
-		return 1
-	}
-	return b.controlEpoch
+	return b.checkLocked(owner, owner == "agent" && observation, nil, browserControlErrors)
 }
 
 func (b *Browser) viewportLocked() v1.BrowserViewport {
@@ -284,39 +238,12 @@ func (b *Browser) CachedState() (string, string, string, uint64, bool, v1.Browse
 	return b.cachedURL, b.cachedTitle, b.ownerLocked(), b.epochLocked(), b.observationNeeded, b.viewportLocked()
 }
 
-// ControlOwner reports which operator currently owns browser input.
-func (b *Browser) ControlOwner() string {
-	b.ownerMu.RLock()
-	defer b.ownerMu.RUnlock()
-	return b.ownerLocked()
-}
-
 // SetControlOwner transfers browser input between the agent and manual operator.
 func (b *Browser) SetControlOwner(owner string) error {
-	if owner != "agent" && owner != "manual" {
-		return errors.New("browser control owner must be agent or manual")
-	}
-	if b.ctx == nil {
-		return ErrClosed
-	}
-	if b.ctx.Err() != nil {
-		return ErrClosed
-	}
-	b.ownerMu.Lock()
-	if b.ownerLocked() == owner {
-		b.ownerMu.Unlock()
+	return b.transfer(b.ctx, "browser", owner, func() error {
+		b.refs = nil
 		return nil
-	}
-	b.controlEpoch = b.epochLocked() + 1
-	b.owner = owner
-	b.observationNeeded = true
-	b.refs = nil
-	if b.activeCancel != nil {
-		b.activeCancel()
-	}
-	b.ownerMu.Unlock()
-	b.notifyState()
-	return nil
+	}, b.notifyState)
 }
 
 func (b *Browser) Navigate(ctx context.Context, raw string) error {
@@ -438,8 +365,8 @@ func (b *Browser) observe(ctx context.Context, actions ...chromedp.Action) error
 	})
 	finish := chromedp.ActionFunc(func(context.Context) error {
 		b.ownerMu.Lock()
-		if b.ownerLocked() == "agent" && b.epochLocked() == epoch && b.documentEpoch == document {
-			b.observationNeeded = false
+		if b.documentEpoch == document {
+			b.acknowledgeLocked(epoch)
 		}
 		b.ownerMu.Unlock()
 		b.notifyState()

@@ -55,20 +55,21 @@ func (d *HostDesktop) refreshDesktopTopologyWithCancel(cancelActive bool) bool {
 		d.state.DisplayID = selected.ID
 	}
 	d.state.Width, d.state.Height = hostFrameSize(selected.Width, selected.Height, d.maxWidth, d.maxHeight)
+	d.invalidateDisplayLocked(cancelActive)
+	d.ownerMu.Unlock()
+	d.notifyState()
+	offerLatest(d.castWake, struct{}{})
+	return true
+}
+
+func (d *HostDesktop) invalidateDisplayLocked(cancelActive bool) {
 	d.displayRevision++
 	d.invalidateDesktopElements()
-	d.observationNeeded = true
-	if cancelActive && d.activeCancel != nil {
-		d.activeCancel()
-	}
+	d.requireObservationLocked(cancelActive)
 	d.castMu.Lock()
 	d.castLast = nil
 	d.castRevision++
 	d.castMu.Unlock()
-	d.ownerMu.Unlock()
-	d.notifyDesktopState()
-	offerBrowserValue(d.castWake, struct{}{})
-	return true
 }
 
 func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string, epoch, revision uint64) error {
@@ -85,7 +86,7 @@ func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string
 		d.ownerMu.Unlock()
 		return err
 	}
-	if epoch != d.controlEpoch || d.displayRevision != expectedRevision {
+	if epoch != d.epochLocked() || d.displayRevision != expectedRevision {
 		d.ownerMu.Unlock()
 		return ErrDesktopObservationRequired
 	}
@@ -100,16 +101,10 @@ func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string
 	}
 	d.state.DisplayID = display.ID
 	d.state.Width, d.state.Height = hostFrameSize(display.Width, display.Height, d.maxWidth, d.maxHeight)
-	d.displayRevision++
-	d.invalidateDesktopElements()
-	d.observationNeeded = true
-	d.castMu.Lock()
-	d.castLast = nil
-	d.castRevision++
-	d.castMu.Unlock()
+	d.invalidateDisplayLocked(false)
 	d.ownerMu.Unlock()
-	d.notifyDesktopState()
-	offerBrowserValue(d.castWake, struct{}{})
+	d.notifyState()
+	offerLatest(d.castWake, struct{}{})
 	return nil
 }
 
@@ -169,7 +164,7 @@ func (d *HostDesktop) SnapshotWithQuery(ctx context.Context, query DesktopElemen
 		return v1.DesktopSnapshot{}, err
 	}
 	d.ownerMu.Lock()
-	if query.WantsElements() && (before.ControlEpoch != d.controlEpoch || revision != d.displayRevision) {
+	if query.WantsElements() && (before.ControlEpoch != d.epochLocked() || revision != d.displayRevision) {
 		d.ownerMu.Unlock()
 		return v1.DesktopSnapshot{}, ErrDesktopElementStale
 	}
@@ -178,7 +173,9 @@ func (d *HostDesktop) SnapshotWithQuery(ctx context.Context, query DesktopElemen
 		snapshotElements = d.storeDesktopElements(elements)
 	}
 	d.state.ActiveWindow, d.state.Windows, d.state.DesktopLocked = active, windows, false
-	d.acknowledgeDesktopObservation(before, revision)
+	if d.displayRevision == revision {
+		d.acknowledgeLocked(before.ControlEpoch)
+	}
 	d.state.ObservationID = fmt.Sprintf("desktop-observation-%d", d.actionID.Add(1))
 	result := d.stateLocked()
 	if query.WantsElements() {
@@ -187,7 +184,7 @@ func (d *HostDesktop) SnapshotWithQuery(ctx context.Context, query DesktopElemen
 		result.ElementsTruncated = elements.Truncated
 	}
 	d.ownerMu.Unlock()
-	d.notifyDesktopState()
+	d.notifyState()
 	return result, nil
 }
 
@@ -195,12 +192,6 @@ func (d *HostDesktop) desktopObservationFence() (v1.DesktopSnapshot, uint64) {
 	d.ownerMu.RLock()
 	defer d.ownerMu.RUnlock()
 	return d.stateLocked(), d.displayRevision
-}
-
-func (d *HostDesktop) acknowledgeDesktopObservation(before v1.DesktopSnapshot, revision uint64) {
-	if d.owner == "agent" && d.controlEpoch == before.ControlEpoch && d.displayRevision == revision {
-		d.observationNeeded = false
-	}
 }
 
 func (d *HostDesktop) Screenshot(ctx context.Context) ([]byte, error) {
@@ -246,11 +237,11 @@ func (d *HostDesktop) ScreenshotWithOptions(ctx context.Context, opts DesktopScr
 	d.ownerMu.Lock()
 	if opts.Region == nil && display.ID == before.DisplayID && revision == d.displayRevision {
 		d.updateDesktopFrameSize(frame.width, frame.height)
-		d.acknowledgeDesktopObservation(before, d.displayRevision)
+		d.acknowledgeLocked(before.ControlEpoch)
 	}
 	d.state.DesktopLocked = false
 	d.ownerMu.Unlock()
-	d.notifyDesktopState()
+	d.notifyState()
 	var regionCopy *v1.DesktopRect
 	if opts.Region != nil {
 		region := *opts.Region
@@ -334,16 +325,13 @@ func (d *HostDesktop) setDesktopLocked(locked bool) {
 	changed := d.state.DesktopLocked != locked
 	d.state.DesktopLocked = locked
 	if changed {
-		d.observationNeeded = true
+		d.requireObservationLocked(true)
 		d.displayRevision++
 		d.invalidateDesktopElements()
-		if d.activeCancel != nil {
-			d.activeCancel()
-		}
 	}
 	d.ownerMu.Unlock()
 	if changed {
-		d.notifyDesktopState()
+		d.notifyState()
 	}
 }
 
@@ -360,7 +348,7 @@ func (d *HostDesktop) refreshDesktopWindows() {
 	d.state.ActiveWindow, d.state.Windows = active, windows
 	d.ownerMu.Unlock()
 	if changed {
-		d.notifyDesktopState()
+		d.notifyState()
 	}
 }
 

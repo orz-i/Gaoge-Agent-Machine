@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -58,7 +59,7 @@ func TestConnectBrowserDiscoveryAndDisable(t *testing.T) {
 			if cfg.BrowserExecutable != want {
 				t.Fatalf("browser=%q", cfg.BrowserExecutable)
 			}
-			args := connectDaemonArgs(opts, cfg)
+			args := opts.daemonConfig(executable, cfg.BrowserExecutable).ConnectArgs()
 			if strings.Contains(strings.Join(args, " "), "--disable-browser") != tc.disabled {
 				t.Fatalf("daemon args=%v", args)
 			}
@@ -290,7 +291,7 @@ func TestConnectOptions(t *testing.T) {
 		}
 	}
 	opts, err := parseConnectOptions([]string{"--state-dir", "state", "--workspace", "workspace", "--credentials-file", "custom.json", "--allow-insecure-http"}, io.Discard)
-	if err != nil || opts.credentialsFile != "custom.json" || !opts.allowInsecure || opts.workspace != "workspace" {
+	if err != nil || opts.credentialsFile != "custom.json" || !opts.AllowInsecureHTTP || opts.workspace != "workspace" {
 		t.Fatalf("connect options: %+v %v", opts, err)
 	}
 	opts, err = parseConnectOptions([]string{"--state-dir", "state"}, io.Discard)
@@ -299,7 +300,7 @@ func TestConnectOptions(t *testing.T) {
 	}
 	for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
 		opts, err = parseConnectOptions([]string{"--state-dir", "state", "--local-listen", address}, io.Discard)
-		if err != nil || opts.localListen != address {
+		if err != nil || opts.LocalListen != address {
 			t.Fatalf("local listener option %q: %+v %v", address, opts, err)
 		}
 	}
@@ -334,8 +335,30 @@ func TestLocalOnlyFlagConflictsFailBeforeCreatingStateAndNormalModeStillRequires
 }
 
 func TestConnectLocalOnlyServesAuthenticatedAPIAndShutsDownCleanly(t *testing.T) {
+	for _, mode := range []string{"connect", "daemon run"} {
+		t.Run(mode, func(t *testing.T) { checkLocalOnlyManagement(t, mode) })
+	}
+}
+
+func checkLocalOnlyManagement(t *testing.T, mode string) {
+	t.Helper()
 	stateDir := filepath.Join(t.TempDir(), "private-state")
 	workspace := t.TempDir()
+	args := []string{"--local-only", "--state-dir", stateDir, "--workspace", workspace, "--disable-browser"}
+	run := runConnect
+	if mode == "daemon run" {
+		// Use a fake service manager to write the private service definition,
+		// then exercise the same in-process entry point as the Windows task.
+		root := t.TempDir()
+		manager, err := daemon.NewManager(daemon.ManagerOptions{GOOS: "linux", HomeDir: root, ConfigHome: root, UserConfigDir: root, Runner: &daemonTestRunner{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runDaemonWithManager(t.Context(), append([]string{"install"}, args...), io.Discard, io.Discard, manager); err != nil {
+			t.Fatal(err)
+		}
+		run, args = runDaemonService, []string{"--config", filepath.Join(root, "gam", "daemon.json")}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	commandCtx, stop := context.WithCancel(ctx)
@@ -343,7 +366,7 @@ func TestConnectLocalOnlyServesAuthenticatedAPIAndShutsDownCleanly(t *testing.T)
 	done := make(chan error, 1)
 	var stdout, stderr bytes.Buffer
 	go func() {
-		done <- runConnect(commandCtx, []string{"--local-only", "--state-dir", stateDir, "--workspace", workspace}, &stdout, &stderr)
+		done <- run(commandCtx, args, &stdout, &stderr)
 	}()
 
 	var saved v1.ConnectStatus
@@ -465,13 +488,51 @@ func TestConnectDaemonArgsPropagateLocalListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := connectDaemonArgs(opts, server.Config{})
-	if len(args) < 2 || args[0] != "--local-listen" || args[1] != "127.0.0.1:43123" {
+	config := opts.daemonConfig("gam", "")
+	args := config.ConnectArgs()
+	if len(args) != 9 || args[7] != "--local-listen" || args[8] != "127.0.0.1:43123" {
 		t.Fatalf("daemon args = %v", args)
 	}
-	saved, err := optionsFromDaemonConfig(daemon.Config{CredentialsFile: "credentials.json", Workspace: "workspace", StateDir: "state", ExtraArgs: args})
-	if err != nil || saved.localListen != "127.0.0.1:43123" {
+	saved, err := optionsFromDaemonConfig(config)
+	if err != nil || saved.LocalListen != "127.0.0.1:43123" {
 		t.Fatalf("persisted daemon listener = %+v, %v", saved, err)
+	}
+}
+
+func TestDaemonLegacySettingsAndServiceArguments(t *testing.T) {
+	// This is the argv-only format written by older GAM versions.
+	var legacy daemon.Config
+	if err := json.Unmarshal([]byte(`{
+		"Executable":"gam", "Workspace":"work dir", "StateDir":"state", "CredentialsFile":"saved.json",
+		"ExtraArgs":["--local-listen","[::1]:4321","--allow-host-desktop","--allow-insecure-http",
+		"--docker-scope","demo","--container-runtime","wslc","--image","one","--image","two",
+		"--browser-executable","browser path","--browser-origin","https://a.test","--browser-origin","https://b.test",
+		"--wslc-session","session","--wslc-workspace-vhd-bytes","67108864","--wslc-allow-unbounded-pids"]
+	}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := optionsFromDaemonConfig(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.explicit["workspace"] || opts.localOnly || !opts.AllowInsecureHTTP || opts.LocalListen != "[::1]:4321" {
+		t.Fatalf("lost service settings: %+v", opts)
+	}
+	cfg, err := connectServerConfig(opts, legacy.Executable, strings.Repeat("t", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AllowHostDesktop || cfg.ContainerRuntime != "wslc" || cfg.DockerScope != "demo" || !cfg.WSLCOptions.AllowUnboundedPids || cfg.WSLCOptions.Session != "session" || cfg.WSLCOptions.WorkspaceVHDBytes != 67108864 || !slices.Equal(cfg.AllowedImages, []string{"one", "two"}) || !slices.Equal(cfg.BrowserOrigins, []string{"https://a.test", "https://b.test"}) {
+		t.Fatalf("lost backend settings: %+v", cfg)
+	}
+	opts.pair = "one-time-secret"
+	saved := opts.daemonConfig(legacy.Executable, cfg.BrowserExecutable)
+	data, err := json.Marshal(saved)
+	if err != nil || bytes.Contains(data, []byte("ExtraArgs")) || bytes.Contains(data, []byte(opts.pair)) || bytes.Contains(data, []byte(cfg.Token)) {
+		t.Fatalf("unexpected saved service configuration: %s, %v", data, err)
+	}
+	if got, want := saved.ConnectArgs(), legacy.ConnectArgs(); !slices.Equal(got, want) {
+		t.Fatalf("changed service invocation: got %q, want %q", got, want)
 	}
 }
 
@@ -642,7 +703,7 @@ func TestResolveConnectPathOptionsFallsBackFromHomeContainingStateDir(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.workspaceExplicit {
+	if opts.explicit["workspace"] {
 		t.Fatal("default workspace should not be marked explicit")
 	}
 	resolved, err := resolveConnectPathOptions(opts)
@@ -664,7 +725,7 @@ func TestResolveConnectPathOptionsFallsBackFromHomeContainingStateDir(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !explicit.workspaceExplicit {
+	if !explicit.explicit["workspace"] {
 		t.Fatal("explicit --workspace flag was not recorded")
 	}
 	explicitResolved, err := resolveConnectPathOptions(explicit)

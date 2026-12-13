@@ -24,19 +24,19 @@ func TestHostDesktopOptInFlagsAndDaemonRoundTrip(t *testing.T) {
 			args = append(args, "--allow-host-desktop")
 		}
 		opts, err := parseConnectOptions(args, io.Discard)
-		if err != nil || opts.allowHostDesktop != enabled {
+		if err != nil || opts.AllowHostDesktop != enabled {
 			t.Fatalf("connect flag %+v %v", opts, err)
 		}
 		config, err := connectServerConfig(opts, worker, strings.Repeat("t", 32))
 		if err != nil || config.AllowHostDesktop != enabled {
 			t.Fatalf("server config %+v %v", config, err)
 		}
-		extra := connectDaemonArgs(opts, config)
-		if slices.Contains(extra, "--allow-host-desktop") != enabled {
-			t.Fatalf("daemon args %v", extra)
+		service := opts.daemonConfig(worker, config.BrowserExecutable)
+		if args := service.ConnectArgs(); slices.Contains(args, "--allow-host-desktop") != enabled {
+			t.Fatalf("daemon args %v", args)
 		}
-		saved, err := optionsFromDaemonConfig(daemon.Config{Workspace: "workspace", StateDir: "state", ExtraArgs: extra})
-		if err != nil || saved.allowHostDesktop != enabled {
+		saved, err := optionsFromDaemonConfig(service)
+		if err != nil || saved.AllowHostDesktop != enabled {
 			t.Fatalf("roundtrip %+v %v", saved, err)
 		}
 		serve, err := parseServeOptions(args, io.Discard)
@@ -66,26 +66,30 @@ func TestHostDesktopDaemonInstallAndConnectPersistOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := manager.Config()
-	if err != nil || !slices.Contains(saved.ExtraArgs, "--allow-host-desktop") {
+	if err != nil || saved.Runtime == nil || !saved.Runtime.AllowHostDesktop || len(saved.ExtraArgs) != 0 {
 		t.Fatalf("install config %+v %v", saved, err)
 	}
 	requested, err := parseConnectOptions(nil, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := loadSavedDaemonOptions(manager, "status", nil, requested)
-	if err != nil || !reloaded.allowHostDesktop {
+	reloaded, err := loadSavedDaemonOptions(manager, "status", requested)
+	if err != nil || !reloaded.AllowHostDesktop {
 		t.Fatalf("reload %+v %v", reloaded, err)
 	}
-	reloaded, err = loadSavedDaemonOptions(manager, "install", []string{"--allow-host-desktop=false"}, requested)
-	if err != nil || reloaded.allowHostDesktop {
+	requested, err = parseConnectOptions([]string{"--allow-host-desktop=false"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = loadSavedDaemonOptions(manager, "install", requested)
+	if err != nil || reloaded.AllowHostDesktop {
 		t.Fatalf("explicit disable %+v %v", reloaded, err)
 	}
 	if err := runConnectWithManager(context.Background(), append(args, "--daemon"), io.Discard, io.Discard, manager); err != nil {
 		t.Fatal(err)
 	}
 	saved, err = manager.Config()
-	if err != nil || !slices.Contains(saved.ExtraArgs, "--allow-host-desktop") {
+	if err != nil || saved.Runtime == nil || !saved.Runtime.AllowHostDesktop || len(saved.ExtraArgs) != 0 {
 		t.Fatalf("connect daemon config %+v %v", saved, err)
 	}
 }
