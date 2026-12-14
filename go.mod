@@ -9,6 +9,7 @@ require (
 	github.com/chromedp/chromedp v0.14.2
 	github.com/containerd/errdefs v1.0.0
 	github.com/creack/pty v1.1.24
+	github.com/ebitengine/purego v0.11.3
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/moby/moby/api v1.53.0
 	github.com/moby/moby/client v0.2.2
