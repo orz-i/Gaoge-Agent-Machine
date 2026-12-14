@@ -17,6 +17,7 @@ type Lease struct {
 	controlEpoch      uint64
 	observationNeeded bool
 	activeCancel      context.CancelFunc
+	strict            *strictState
 }
 
 func (l *Lease) OwnerLocked() string {
@@ -41,6 +42,9 @@ type Errors struct {
 // CheckLocked gives ownership precedence over temporary unavailability,
 // then checks the observation barrier.
 func (l *Lease) CheckLocked(owner string, observe bool, unavailable error, errs Errors) error {
+	if l.strict != nil {
+		return ErrControlDenied
+	}
 	if l.OwnerLocked() != owner {
 		if owner == "agent" {
 			return errs.Manual
@@ -74,11 +78,15 @@ func (l *Lease) Transfer(ctx context.Context, surface, owner string, cleanupLock
 		l.Unlock()
 		return lifecycle.ErrClosed
 	}
+	if l.strict != nil {
+		l.Unlock()
+		return ErrControlDenied
+	}
 	if l.OwnerLocked() == owner {
 		l.Unlock()
 		return nil
 	}
-	l.owner, l.controlEpoch = owner, l.EpochLocked()+1
+	l.advanceLocked(owner)
 	l.RequireObservationLocked(true)
 	err := cleanupLocked()
 	l.Unlock()
@@ -86,25 +94,39 @@ func (l *Lease) Transfer(ctx context.Context, surface, owner string, cleanupLock
 	return err
 }
 
+func (l *Lease) advanceLocked(owner string) {
+	l.owner, l.controlEpoch = owner, l.EpochLocked()+1
+}
+
 func (l *Lease) SetActiveLocked(cancel context.CancelFunc) {
-	l.activeCancel = cancel
+	// Strict operations share a revocable scope, including their gate wait.
+	if l.strict == nil {
+		l.activeCancel = cancel
+	}
 }
 
 func (l *Lease) CancelActiveLocked() {
 	if l.activeCancel != nil {
 		l.activeCancel()
 	}
+	if l.strict != nil {
+		// Also invalidate queued work and captures if the binding later
+		// returns to the same value (e.g. unlock or reconnect).
+		l.observationNeeded = true
+		l.strict.observationID, l.strict.binding = "", ""
+		l.strict.scope, l.activeCancel = context.WithCancel(l.strict.lifetime)
+	}
 }
 
 func (l *Lease) RequireObservationLocked(cancelActive bool) {
 	l.observationNeeded = true
-	if cancelActive {
+	if cancelActive || l.strict != nil {
 		l.CancelActiveLocked()
 	}
 }
 
 func (l *Lease) AcknowledgeLocked(epoch uint64) bool {
-	if l.OwnerLocked() != "agent" || l.EpochLocked() != epoch {
+	if l.strict != nil || l.OwnerLocked() != "agent" || l.EpochLocked() != epoch {
 		return false
 	}
 	l.observationNeeded = false
