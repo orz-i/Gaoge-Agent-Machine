@@ -55,9 +55,11 @@ func New(base, token string) (*Client, error) {
 	transport.Proxy = nil
 	transport.ResponseHeaderTimeout = 30 * time.Second
 	return &Client{base: strings.TrimSuffix(u.String(), "/"), token: token, http: &http.Client{
-		Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: transport, CheckRedirect: refuseRedirect,
 	}}, nil
 }
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func parseEndpoint(base string) (*url.URL, error) {
 	u, err := url.Parse(base)
@@ -78,7 +80,7 @@ func parseEndpoint(base string) (*url.URL, error) {
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
-func (c *Client) request(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Response, error) {
+func (c *Client) newRequest(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+v1.Prefix+path, body)
 	if err != nil {
 		return nil, err
@@ -86,6 +88,14 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	return req, nil
+}
+
+func (c *Client) request(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, contentType, body)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

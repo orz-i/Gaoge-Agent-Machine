@@ -101,12 +101,25 @@ func (c *Client) ListDesktops(ctx context.Context, mid string) ([]v1.DesktopSess
 }
 
 func (c *Client) DesktopSnapshot(ctx context.Context, mid, id string) (v1.DesktopSnapshot, error) {
-	var result v1.DesktopSnapshot
-	err := c.json(ctx, "GET", desktopPath(mid, id)+"/snapshot", nil, &result)
-	return result, err
+	return c.DesktopSnapshotWithQuery(ctx, mid, id, v1.DesktopElementQuery{})
 }
 
 func (c *Client) DesktopSnapshotWithQuery(ctx context.Context, mid, id string, query v1.DesktopElementQuery) (v1.DesktopSnapshot, error) {
+	var result v1.DesktopSnapshot
+	err := c.json(ctx, "GET", desktopSnapshotPath(mid, id, query), nil, &result)
+	clearDesktopPasswords(result.Elements)
+	return result, err
+}
+
+func clearDesktopPasswords(elements []v1.DesktopUIElement) {
+	for i := range elements {
+		if elements[i].Password {
+			elements[i].Value = ""
+		}
+	}
+}
+
+func desktopSnapshotPath(mid, id string, query v1.DesktopElementQuery) string {
 	values := url.Values{}
 	if query.IncludeTree {
 		values.Set("includeTree", "true")
@@ -126,9 +139,7 @@ func (c *Client) DesktopSnapshotWithQuery(ctx context.Context, mid, id string, q
 	if len(values) != 0 {
 		path += "?" + values.Encode()
 	}
-	var result v1.DesktopSnapshot
-	err := c.json(ctx, "GET", path, nil, &result)
-	return result, err
+	return path
 }
 
 // DesktopControl sets the control owner of a host desktop.
