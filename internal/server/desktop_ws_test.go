@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -202,6 +205,34 @@ func testDesktopSession(t *testing.T, s *Server, f desktopSurface) *computerSess
 	return c
 }
 
+type desktopErrorCase struct {
+	err    error
+	status int
+	code   string
+}
+
+var desktopAccessErrors = []desktopErrorCase{
+	{machine.ErrDesktopLocked, http.StatusConflict, "desktop_locked"},
+	{machine.ErrDesktopCapturePermissionRequired, http.StatusForbidden, "screen_recording_permission_required"},
+	{machine.ErrDesktopInputPermissionRequired, http.StatusForbidden, "accessibility_permission_required"},
+}
+
+var desktopControlErrors = append([]desktopErrorCase{
+	{machine.ErrDesktopInputBlocked, http.StatusConflict, "uipi_blocked"},
+	{machine.ErrDesktopHotkeyBlocked, http.StatusForbidden, "hotkey_blocked"},
+}, desktopAccessErrors...)
+
+func checkDesktopHTTPError(t *testing.T, response *httptest.ResponseRecorder, want desktopErrorCase) {
+	t.Helper()
+	var detail v1.Error
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != want.status || detail.Code != want.code || !strings.Contains(detail.Message, want.err.Error()) {
+		t.Fatalf("want %d %s for %v, got %d %s", want.status, want.code, want.err, response.Code, response.Body)
+	}
+}
+
 func TestDesktopHTTPContractsAndErrors(t *testing.T) {
 	s := newLocalTestServer(t)
 	f := newMockDesktop()
@@ -256,20 +287,12 @@ func TestDesktopHTTPContractsAndErrors(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"ok":true`) {
 		t.Fatalf("action %d %s", response.Code, response.Body)
 	}
-	for _, tc := range []struct {
-		err    error
-		status int
-		code   string
-	}{
-		{machine.ErrDesktopLocked, 409, "desktop_locked"}, {machine.ErrDesktopInputBlocked, 409, "uipi_blocked"}, {machine.ErrDesktopHotkeyBlocked, 403, "hotkey_blocked"}, {machine.ErrHostDesktopUnsupported, 403, "disabled"},
-	} {
+	for _, tc := range desktopControlErrors {
 		f.mu.Lock()
-		f.failure = tc.err
+		f.failure = fmt.Errorf("action: %w", tc.err)
 		f.mu.Unlock()
 		response = authenticatedPreviewRequest(s, "POST", base+"/actions", strings.NewReader(`{"kind":"click"}`))
-		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) {
-			t.Fatalf("error: %d %s", response.Code, response.Body)
-		}
+		checkDesktopHTTPError(t, response, tc)
 	}
 	response = authenticatedPreviewRequest(s, "DELETE", base, nil)
 	if response.Code != 204 {
@@ -377,7 +400,40 @@ func TestDesktopMultiViewerTunnelManualAndGestures(t *testing.T) {
 	}
 }
 
-func TestDesktopSocketAckPauseResumeAndNonfatalErrors(t *testing.T) {
+func TestDesktopSocketAckPauseResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := newMockDesktop()
+		conn := newMemoryPreviewConn(t)
+		defer conn.cancel()
+		ws := &computerWS{ctx: conn.ctx, cancel: conn.cancel, conn: conn, kind: "desktop"}
+		go serveDesktopScreencast(ws, &computerSession{desktop: host}, host)
+		readBrowserMessageType(t, conn, "state")
+		readBrowserMessageType(t, conn, "frame")
+		conn.sendJSON(t, desktopSocketCommand{Type: "pause"})
+		conn.sendJSON(t, desktopSocketCommand{Type: "ack"})
+		synctest.Wait()
+		host.frames <- []byte("next")
+		synctest.Wait()
+		if len(conn.output) != 0 {
+			t.Fatal("sent frame while paused")
+		}
+		conn.sendJSON(t, desktopSocketCommand{Type: "resume"})
+		if frame := readBrowserMessageType(t, conn, "frame"); frame["data"] != "bmV4dA==" {
+			t.Fatalf("resume: %v", frame)
+		}
+		host.frames <- []byte("third")
+		synctest.Wait()
+		if len(conn.output) != 0 {
+			t.Fatal("sent frame before acknowledgement")
+		}
+		conn.sendJSON(t, desktopSocketCommand{Type: "ack"})
+		if frame := readBrowserMessageType(t, conn, "frame"); frame["data"] != "dGhpcmQ=" {
+			t.Fatalf("ack: %v", frame)
+		}
+	})
+}
+
+func TestDesktopSocketNonfatalErrors(t *testing.T) {
 	s := newLocalTestServer(t)
 	f := newMockDesktop()
 	testDesktopSession(t, s, f)
@@ -388,51 +444,21 @@ func TestDesktopSocketAckPauseResumeAndNonfatalErrors(t *testing.T) {
 	}()
 	readBrowserMessageType(t, conn, "state")
 	readBrowserMessageType(t, conn, "frame")
-	conn.sendJSON(t, desktopSocketCommand{Type: "pause"})
-	conn.sendJSON(t, desktopSocketCommand{Type: "ack"})
-	f.frames <- []byte("next")
-	conn.sendJSON(t, desktopSocketCommand{Type: "ping"})
-	readBrowserMessageType(t, conn, "pong")
-	select {
-	case message := <-conn.output:
-		t.Fatalf("paused frame: %s", message.data)
-	case <-time.After(80 * time.Millisecond):
-	}
-	conn.sendJSON(t, desktopSocketCommand{Type: "resume"})
-	frame := readBrowserMessageType(t, conn, "frame")
-	if frame["data"] != "bmV4dA==" {
-		t.Fatalf("resume: %v", frame)
-	}
-	f.frames <- []byte("third")
-	conn.sendJSON(t, desktopSocketCommand{Type: "ping"})
-	readBrowserMessageType(t, conn, "pong")
-	select {
-	case message := <-conn.output:
-		t.Fatalf("unacked frame: %s", message.data)
-	case <-time.After(80 * time.Millisecond):
-	}
-	conn.sendJSON(t, desktopSocketCommand{Type: "ack"})
-	readBrowserMessageType(t, conn, "frame")
 	conn.sendJSON(t, desktopSocketCommand{Type: "control", Owner: "manual"})
 	readBrowserMessageType(t, conn, "state")
-	for _, failure := range []error{machine.ErrDesktopLocked, machine.ErrDesktopInputBlocked, machine.ErrDesktopHotkeyBlocked} {
+	for _, tc := range desktopControlErrors {
 		f.mu.Lock()
-		f.failure = failure
+		f.failure = fmt.Errorf("private input: %w", tc.err)
 		f.mu.Unlock()
 		conn.sendJSON(t, desktopSocketCommand{Type: "paste", Text: "private"})
-		var message map[string]any
-		for range 10 {
-			message = readBrowserSocketMessage(t, conn)
-			if message["type"] == "error" {
-				break
-			}
-		}
+		message := readBrowserMessageType(t, conn, "error")
 		body, ok := message["error"].(map[string]any)
-		_, code := desktopError(failure)
-		if !ok || body["code"] != code || body["fatal"] != false {
-			t.Fatalf("error: %v", message)
+		if !ok || body["code"] != tc.code || body["fatal"] != false || body["message"] != "desktop control request was rejected" {
+			t.Fatalf("want nonfatal %s for %v, got %v", tc.code, tc.err, message)
 		}
 	}
+	conn.sendJSON(t, desktopSocketCommand{Type: "ping"})
+	readBrowserMessageType(t, conn, "pong")
 	closeServerTestResource(t, conn)
 	select {
 	case <-done:
@@ -524,35 +550,138 @@ func TestDesktopLegacyLeaseAndNoContentRemainCompatible(t *testing.T) {
 
 func TestDesktopHostOptInAndStartup(t *testing.T) {
 	s := newLocalTestServer(t)
-	if s.localInfo().Desktop {
-		t.Fatal("host desktop enabled by default")
+	s.hostDesktopReady = func() bool {
+		t.Fatal("checked the host desktop without opt-in")
+		return false
 	}
+	checkAdvertised := func(want bool) {
+		t.Helper()
+		response := authenticatedPreviewRequest(s, "GET", "/v1/machines", nil)
+		var machines []v1.Machine
+		if err := json.Unmarshal(response.Body.Bytes(), &machines); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusOK || len(machines) != 1 || machines[0].Desktop != want {
+			t.Fatalf("want desktop=%v, got %d %s", want, response.Code, response.Body)
+		}
+	}
+	const path = "/v1/machines/local/desktops"
+	host := newMockDesktop()
+	var starts []machine.HostDesktopOptions
+	s.newHostDesktop = func(_ context.Context, opts machine.HostDesktopOptions) (hostDesktopSurface, error) {
+		starts = append(starts, opts)
+		return host, nil
+	}
+	checkAdvertised(false)
+	response := authenticatedPreviewRequest(s, "POST", path, strings.NewReader(`{}`))
+	checkDesktopHTTPError(t, response, desktopErrorCase{errDisabled, http.StatusConflict, "disabled"})
+	if len(starts) != 0 {
+		t.Fatal("started a host desktop without opt-in")
+	}
+
 	s.allowHostDesktop = true
-	if s.localInfo().Desktop != machine.HostDesktopAvailable() {
-		t.Fatal("desktop availability not reflected")
+	s.hostDesktopReady = func() bool { return false }
+	checkAdvertised(false)
+	s.hostDesktopReady = func() bool { return true }
+	checkAdvertised(true)
+	response = authenticatedPreviewRequest(s, "POST", path, strings.NewReader(`{"displayId":"display-1","width":1280,"height":800}`))
+	want := machine.HostDesktopOptions{DisplayID: "display-1", Width: 1280, Height: 800}
+	if len(starts) != 1 || starts[0] != want {
+		t.Fatalf("host desktop starts: %+v", starts)
 	}
-	s.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error) {
-		return newMockDesktop(), nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c := &computerSession{ctx: ctx, cancel: cancel, info: v1.ComputerSession{Kind: "desktop"}}
-	if err := s.startComputer(c, v1.Machine{ID: "local", Backend: "local", Desktop: true}, v1.DesktopCreate{DisplayID: "display-1"}); err != nil {
-		t.Fatal(err)
-	}
-	if c.desktop == nil || c.control.Token == "" {
-		t.Fatal("missing host controller or compatibility control")
-	}
-	if !machine.HostDesktopAvailable() {
-		return
-	}
-	response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/desktops", strings.NewReader(`{}`))
 	var session v1.DesktopSession
 	if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != 201 || session.ControlOwner != "agent" || session.ControlEpoch != 1 || session.Width != 1280 || len(session.Displays) != 2 {
+	if response.Code != http.StatusCreated || session.ControlOwner != "agent" || session.ControlEpoch != 1 || session.Control.Token == "" || session.Width != 1280 || len(session.Displays) != 2 {
 		t.Fatalf("host open: %d %s", response.Code, response.Body)
+	}
+	response = authenticatedPreviewRequest(s, "DELETE", path+"/"+session.ID, nil)
+	if response.Code != http.StatusNoContent || host.closed != 1 {
+		t.Fatalf("host close: %d %s, closes=%d", response.Code, response.Body, host.closed)
+	}
+}
+
+func TestDesktopUnavailableAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		os               string
+		optIn, available bool
+		want             error
+	}{
+		{"darwin", false, true, errDisabled},
+		{"darwin", true, false, machine.ErrDesktopLocked},
+		{"windows", true, false, errDisabled},
+		{"windows", true, true, machine.ErrDesktopLocked},
+		{"linux", true, false, errDisabled},
+	} {
+		s := &Server{allowHostDesktop: tc.optIn}
+		s.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error) {
+			return nil, machine.ErrDesktopLocked
+		}
+		m := v1.Machine{Backend: "local", OS: tc.os, Desktop: tc.available}
+		err := s.startDesktop(&computerSession{ctx: t.Context()}, m, v1.DesktopCreate{})
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("%s opt-in=%v available=%v: got %v, want %v", tc.os, tc.optIn, tc.available, err, tc.want)
+		}
+	}
+}
+
+type desktopAdmissionBackend struct {
+	machine.ContainerBackend
+	info machine.ContainerInfo
+}
+
+func (b *desktopAdmissionBackend) Inspect(context.Context, string) (machine.ContainerInfo, error) {
+	return b.info, nil
+}
+
+func (*desktopAdmissionBackend) StartDesktop(context.Context, string, machine.DesktopOptions) (*machine.Desktop, error) {
+	// An admitted request reaches the guest backend, which owns startup errors.
+	return nil, machine.ErrConflict
+}
+
+func (*desktopAdmissionBackend) Close() error { return nil }
+
+func TestContainerDesktopAdmission(t *testing.T) {
+	s := newLocalTestServer(t)
+	guest := &desktopAdmissionBackend{}
+	s.docker = guest
+	s.hostDesktopReady = func() bool {
+		t.Fatal("checked the host desktop for a container")
+		return false
+	}
+	s.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error) {
+		t.Fatal("opened a host desktop for a container")
+		return nil, nil
+	}
+	guest.info.ID = strings.Repeat("a", 64)
+	path := "/v1/machines/" + guest.info.ID + "/desktops"
+	for _, backend := range []string{"container", "docker", "wslc"} {
+		guest.info.Backend = backend
+		s.allowHostDesktop, guest.info.Desktop = true, false
+		response := authenticatedPreviewRequest(s, "POST", path, nil)
+		checkDesktopHTTPError(t, response, desktopErrorCase{errDisabled, http.StatusConflict, "disabled"})
+		s.allowHostDesktop, guest.info.Desktop = false, true
+		response = authenticatedPreviewRequest(s, "POST", path, nil)
+		checkDesktopHTTPError(t, response, desktopErrorCase{machine.ErrConflict, http.StatusConflict, "conflict"})
+	}
+}
+
+func TestDesktopMacOSStartupErrors(t *testing.T) {
+	s := newLocalTestServer(t)
+	s.allowHostDesktop = true
+	// macOS must reach the driver even when the preview capability is false.
+	s.hostDesktopReady = func() bool { return runtime.GOOS != "darwin" }
+	unsupported := desktopErrorCase{machine.ErrHostDesktopUnsupported, http.StatusForbidden, "disabled"}
+	for _, tc := range append([]desktopErrorCase{unsupported}, desktopAccessErrors...) {
+		s.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error) {
+			return nil, fmt.Errorf("startup: %w", tc.err)
+		}
+		response := authenticatedPreviewRequest(s, "POST", "/v1/machines/local/desktops", strings.NewReader(`{}`))
+		checkDesktopHTTPError(t, response, tc)
+	}
+	if sessions := s.computerSessions("local", "desktop"); len(sessions) != 0 {
+		t.Fatal("failed host startup left a live desktop session")
 	}
 }
 

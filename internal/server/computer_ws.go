@@ -189,7 +189,8 @@ func (ws *computerWS) report(err error, code, message string) {
 	frame := computerSocketError{Type: "error"}
 	frame.Error.Code, frame.Error.Message = code, ws.kind+" "+message
 	switch code {
-	case "input_rejected", "desktop_locked", "uipi_blocked", "hotkey_blocked":
+	case "input_rejected", "desktop_locked", "uipi_blocked", "hotkey_blocked",
+		"screen_recording_permission_required", "accessibility_permission_required":
 	default:
 		frame.Error.Fatal = true
 	}

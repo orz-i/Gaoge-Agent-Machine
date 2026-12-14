@@ -345,7 +345,7 @@ func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !m.Desktop {
+	if !s.canStartDesktop(m) {
 		respondError(w, errDisabled, nil)
 		return
 	}

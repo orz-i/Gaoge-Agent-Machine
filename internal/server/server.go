@@ -77,6 +77,7 @@ type Server struct {
 	browserExecutable string
 	browserOrigins    map[string]bool
 	newBrowser        func(context.Context, string) (browserSurface, error)
+	hostDesktopReady  func() bool
 	newHostDesktop    func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error)
 	connectStatus     func() v1.ConnectStatus
 }
@@ -90,6 +91,7 @@ func New(cfg Config) (*Server, error) {
 	s.maxUploadBytes = cfg.MaxUploadBytes
 	s.connectStatus = cfg.ConnectStatus
 	s.allowHostDesktop = cfg.AllowHostDesktop
+	s.hostDesktopReady = machine.HostDesktopAvailable
 	s.newHostDesktop = func(ctx context.Context, opts machine.HostDesktopOptions) (hostDesktopSurface, error) {
 		return machine.StartHostDesktop(ctx, opts)
 	}
@@ -397,7 +399,7 @@ func (s *Server) localInfo() v1.Machine {
 	return v1.Machine{
 		ID: "local", Backend: "local", Workspace: "local", State: i.State,
 		Terminal: true, Browser: s.browserExecutable != "",
-		Desktop: s.allowHostDesktop && machine.HostDesktopAvailable(),
+		Desktop: s.allowHostDesktop && s.hostDesktopReady(),
 		OS:      runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: DefaultShellForBackend("local"),
 	}
 }

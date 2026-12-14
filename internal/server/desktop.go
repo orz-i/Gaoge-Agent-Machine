@@ -40,14 +40,20 @@ var (
 	_ hostDesktopSurface = (*machine.HostDesktop)(nil)
 )
 
+// macOS availability reflects current permissions and console state. After
+// explicit opt-in, let StartHostDesktop report the precise startup failure.
+func (s *Server) canStartDesktop(m v1.Machine) bool {
+	if m.Backend == "local" {
+		return s.allowHostDesktop && (m.Desktop || m.OS == "darwin")
+	}
+	return m.Desktop
+}
+
 func (s *Server) startDesktop(c *computerSession, m v1.Machine, opts v1.DesktopCreate) error {
-	if !m.Desktop {
+	if !s.canStartDesktop(m) {
 		return errDisabled
 	}
 	if m.Backend == "local" {
-		if !s.allowHostDesktop {
-			return errDisabled
-		}
 		host, err := s.newHostDesktop(c.ctx, machine.HostDesktopOptions{Width: opts.Width, Height: opts.Height, DisplayID: opts.DisplayID})
 		if err != nil {
 			return err
@@ -262,6 +268,10 @@ func desktopError(err error) (int, string) {
 		return http.StatusNotImplemented, "accessibility_unavailable"
 	case errors.Is(err, machine.ErrDesktopLocked):
 		return http.StatusConflict, "desktop_locked"
+	case errors.Is(err, machine.ErrDesktopCapturePermissionRequired):
+		return http.StatusForbidden, "screen_recording_permission_required"
+	case errors.Is(err, machine.ErrDesktopInputPermissionRequired):
+		return http.StatusForbidden, "accessibility_permission_required"
 	case errors.Is(err, machine.ErrDesktopInputBlocked):
 		return http.StatusConflict, "uipi_blocked"
 	case errors.Is(err, machine.ErrDesktopHotkeyBlocked):

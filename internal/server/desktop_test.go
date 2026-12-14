@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
@@ -70,6 +71,25 @@ func TestDesktopSnapshotQueryBooleanAndLegacy(t *testing.T) {
 		response := authenticatedPreviewRequest(s, "GET", base+tc.query, nil)
 		if response.Code != tc.status {
 			t.Fatalf("legacy query %s: %d %s", tc.query, response.Code, response.Body)
+		}
+	}
+}
+
+func TestDesktopObservationAccessErrors(t *testing.T) {
+	s := newLocalTestServer(t)
+	host := &queryTestDesktop{mockDesktopController: newMockDesktop()}
+	testDesktopSession(t, s, host)
+	const base = "/v1/machines/local/desktops/desktop-test"
+	for _, tc := range desktopAccessErrors {
+		host.failure = fmt.Errorf("observe: %w", tc.err)
+		route := "/screenshot"
+		if errors.Is(tc.err, machine.ErrDesktopInputPermissionRequired) {
+			route = "/snapshot?includeTree=true"
+		}
+		response := authenticatedPreviewRequest(s, "GET", base+route, nil)
+		checkDesktopHTTPError(t, response, tc)
+		if response.Header().Get("X-Desktop-Display-Id") != "" || response.Header().Get("Content-Type") == "image/png" {
+			t.Fatalf("%s returned image metadata on denial: %v", route, response.Header())
 		}
 	}
 }

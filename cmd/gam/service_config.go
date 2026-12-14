@@ -52,7 +52,7 @@ func (cfg *serviceConfig) bindFlags(flags *flag.FlagSet) {
 	flags.Var((*imageFlags)(&cfg.AllowedImages), "image", usage("allowed preloaded container image (repeatable)", "allowed preloaded container image (repeatable or comma-separated)"))
 	flags.StringVar(&cfg.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.BoolVar(&cfg.DisableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
-	flags.BoolVar(&cfg.AllowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive Windows host desktop")
+	flags.BoolVar(&cfg.AllowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive host desktop (Windows or macOS 14+)")
 	flags.Var((*imageFlags)(&cfg.BrowserOrigins), "browser-origin", usage("allowed explicitly requested HTTP(S) navigation origin (repeatable)", "allowed HTTP(S) navigation origin (repeatable or comma-separated)"))
 }
 
