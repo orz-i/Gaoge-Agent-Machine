@@ -3,12 +3,16 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log"
 	"math"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 func logDesktopRelease(err error) { log.Printf("GAM: release desktop inputs: %v", err) }
@@ -121,14 +125,27 @@ func validateDesktopSocketCoordinates(command desktopSocketCommand) error {
 	return nil
 }
 
+type queuedDesktopFrame struct {
+	desktopSocketFrame
+	invalidated <-chan struct{}
+}
+
 func streamDesktopSocket(ws *computerWS, c *computerSession, host hostDesktopSurface, flow *desktopSocketFlow) error {
 	// Retain the latest frame while waiting for ack, including an idle screen.
-	frames := make(chan desktopSocketFrame, 1)
+	frames := make(chan queuedDesktopFrame, 1)
 	producerDone := make(chan error, 1)
 	go func() {
-		producerDone <- host.StartDisplayScreencastWithControl(ws.ctx, 60, 1280, 800, flow.attachViewport, func(data []byte, width, height int, displayID string) error {
+		var control *machine.DesktopScreencastControl
+		attach := func(ctrl *machine.DesktopScreencastControl) {
+			control = ctrl
+			flow.attachViewport(ctrl)
+		}
+		producerDone <- host.StartDisplayScreencastWithControl(ws.ctx, 60, 1280, 800, attach, func(data []byte, width, height int, displayID string) error {
 			state := desktopSocketState{DisplayID: displayID, Width: width, Height: height}
-			frame := desktopSocketFrame{desktopSocketState: state, Data: base64.StdEncoding.EncodeToString(data), Format: "jpeg"}
+			frame := queuedDesktopFrame{desktopSocketFrame: desktopSocketFrame{desktopSocketState: state, Data: base64.StdEncoding.EncodeToString(data), Format: "jpeg"}}
+			if control != nil && control.FrameInvalidated != nil {
+				frame.invalidated = control.FrameInvalidated()
+			}
 			offerDesktopSocketFrame(frames, frame)
 			return nil
 		})
@@ -136,7 +153,7 @@ func streamDesktopSocket(ws *computerWS, c *computerSession, host hostDesktopSur
 	return sendDesktopFrames(ws, c, flow, frames, producerDone)
 }
 
-func offerDesktopSocketFrame(frames chan desktopSocketFrame, frame desktopSocketFrame) {
+func offerDesktopSocketFrame(frames chan queuedDesktopFrame, frame queuedDesktopFrame) {
 	select {
 	case frames <- frame:
 	default:
@@ -151,35 +168,55 @@ func offerDesktopSocketFrame(frames chan desktopSocketFrame, frame desktopSocket
 	}
 }
 
-func sendDesktopFrames(ws *computerWS, c *computerSession, flow *desktopSocketFlow, frames <-chan desktopSocketFrame, producerDone <-chan error) error {
+func sendDesktopFrames(ws *computerWS, c *computerSession, flow *desktopSocketFlow, frames <-chan queuedDesktopFrame, producerDone <-chan error) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
-	var pending *desktopSocketFrame
+	var pending queuedDesktopFrame
 	for {
 		select {
 		case <-ws.ctx.Done():
 			return <-producerDone
 		case err := <-producerDone:
 			return err
+		case <-pending.invalidated:
+			pending = queuedDesktopFrame{}
 		case frame := <-frames:
-			pending = &frame
+			pending = frame
 		case <-ticker.C:
 		}
-		if pending != nil && flow.takeFrame() {
-			// Ownership metadata must be current when the buffered image is sent.
-			state := desktopSocketInfo(c, "frame")
-			if pending.DisplayID != state.DisplayID {
-				pending = nil
-				flow.update("ack")
-				continue
-			}
-			state.Width, state.Height = pending.Width, pending.Height
-			pending.desktopSocketState = state
-			if err := ws.send(pending); err != nil {
+		if pending.Data != "" && flow.takeFrame() {
+			if err := writeDesktopFrame(ws, c, flow, pending); err != nil {
 				ws.cancel()
 				return <-producerDone
 			}
-			pending = nil
+			pending = queuedDesktopFrame{}
 		}
+	}
+}
+
+func writeDesktopFrame(ws *computerWS, c *computerSession, flow *desktopSocketFlow, frame queuedDesktopFrame) error {
+	// A frame can expire while waiting for a state/gesture write or during
+	// encoding. Validate inside the writer lock, immediately before transport.
+	ws.writeMu.Lock()
+	defer ws.writeMu.Unlock()
+	state := desktopSocketInfo(c, "frame")
+	if state.DesktopLocked || frame.DisplayID != state.DisplayID {
+		flow.update("ack")
+		return nil
+	}
+	state.Width, state.Height = frame.Width, frame.Height
+	frame.desktopSocketState = state
+	data, err := json.Marshal(frame.desktopSocketFrame)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ws.ctx.Done():
+		return ws.ctx.Err()
+	case <-frame.invalidated:
+		flow.update("ack")
+		return nil
+	default:
+		return ws.conn.WriteMessage(websocket.TextMessage, data)
 	}
 }
