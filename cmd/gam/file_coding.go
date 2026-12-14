@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -27,7 +28,12 @@ func runCodingFile(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, m.Close()) }()
+	defer func() {
+		// Even Join(err, nil) wraps exitStatus, so commandExitCode would append text to the JSON error.
+		if closeErr := m.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close local machine: %w", closeErr))
+		}
+	}()
 	// The HTTP API accepts at most 12 MiB of JSON. Re-encoding that request
 	// for a guest can expand characters such as '<' into six-byte escapes.
 	decoder := json.NewDecoder(io.LimitReader(stdin, 72<<20))

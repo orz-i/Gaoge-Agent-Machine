@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
 func TestGuestCodingCommands(t *testing.T) {
@@ -30,11 +31,7 @@ func TestGuestCodingCommands(t *testing.T) {
 	}
 	out.Reset()
 	err := run(context.Background(), []string{"patch-file", "--workspace", dir, "--", "file.go"}, strings.NewReader(`{"old_text":"old","new_text":"new"}`), &out, &stderr)
-	var status exitStatus
-	var detail v1.Error
-	if !errors.As(err, &status) || status != 1 || json.Unmarshal(stderr.Bytes(), &detail) != nil || detail.Code != "conflict" || detail.Message != "old_text is ambiguous; provide more context or set replace_all" {
-		t.Fatalf("guest conflict: %v, %s", err, stderr.String())
-	}
+	checkGuestCodingError(t, err, &out, &stderr, "conflict", "old_text is ambiguous; provide more context or set replace_all")
 	stderr.Reset()
 	if err := run(context.Background(), []string{"patch-file", "--workspace", dir, "--", "file.go"}, strings.NewReader(`{"old_text":"old","new_text":"new","replace_all":true}`), &out, &stderr); err != nil {
 		t.Fatalf("guest patch: %v, %s", err, stderr.String())
@@ -45,6 +42,37 @@ func TestGuestCodingCommands(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"search-files", "--workspace", dir, "--", "."}, strings.NewReader(`{"query":"old"} {}`), io.Discard, io.Discard); err == nil {
 		t.Fatal("extra JSON request accepted")
+	}
+}
+
+func checkGuestCodingError(t *testing.T, err error, stdout, stderr *bytes.Buffer, wantCode, wantMessage string) {
+	t.Helper()
+	// The container reads all of stderr, including any final CLI diagnostic.
+	code := commandExitCode(err, stderr)
+	var status exitStatus
+	if !errors.As(err, &status) || status != 1 || code != 1 || stdout.Len() != 0 {
+		t.Fatalf("guest error: %v, exit %d, stdout %q", err, code, stdout.String())
+	}
+	var detail v1.Error
+	if err := json.Unmarshal(stderr.Bytes(), &detail); err != nil || detail.Code != wantCode || detail.Message != wantMessage {
+		t.Fatalf("guest stderr: %q, %v", stderr.String(), err)
+	}
+}
+
+func TestGuestSearchErrorOutput(t *testing.T) {
+	t.Parallel()
+	args := []string{"search-files", "--workspace", t.TempDir(), "--", "."}
+	var out, stderr bytes.Buffer
+	err := run(context.Background(), args, strings.NewReader(`{"query":""}`), &out, &stderr)
+	checkGuestCodingError(t, err, &out, &stderr, "invalid_request", "query must contain 1..256 characters")
+
+	err = run(context.Background(), args, strings.NewReader(`{"query":""}`), io.Discard, failingWriter{io.ErrClosedPipe})
+	if !errors.Is(err, machine.ErrInvalidFileRequest) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("lost search or stderr write error: %v", err)
+	}
+	err = run(context.Background(), args, strings.NewReader(`{"query":"ok"}`), failingWriter{io.ErrClosedPipe}, io.Discard)
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("lost stdout write error: %v", err)
 	}
 }
 
