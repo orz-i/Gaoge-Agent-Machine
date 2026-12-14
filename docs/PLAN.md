@@ -96,7 +96,7 @@ GAM-03/04 与 05 在最小类型冻结后可并行；06 与 07 可并行；10/11
 - **v0.4 后 `main` 新增出口（未单独打标）**：
   - **零依赖独立协议模块 `api/`**：`api/go.mod` 独立为纯标准库 Go Module（`github.com/orz-i/Gaoge-Agent-Machine/api`），解耦 `client/` 与 `workbench/` 对 `machine/` 的编译依赖，支持 `wasip1/wasm` 与 `js/wasm`，导出 [`api/v1/schema.json`](../api/v1/schema.json) 与 `v1.SchemaJSON()`。
   - **Windows WSLC 容器后端（第 12 节）**：`backend = "wslc"`，在 Windows 11 上提供零 Docker Desktop 依赖的 Linux OCI 容器与 VHD 硬磁盘配额 Workspace。
-  - **Browser 与 Windows 宿主桌面实时能力**：支持 Browser 多观众 screencast / 快照 / 语义与手势动作；支持纯 Go Windows 宿主桌面实时画面预览、接管控制、UIA 控件树与后台消息派发、动态显示拓扑刷新与端到端坐标归一化（详见 [`docs/COMPUTER.md`](COMPUTER.md) 与 [`docs/API.md`](API.md)）。
+  - **Browser 与 Windows/macOS 宿主桌面实时能力**：支持 Browser 多观众 screencast / 快照 / 语义与手势动作；支持纯 Go Windows/macOS 宿主桌面实时画面预览、接管控制、UIA/AX 控件树与平台输入、动态显示拓扑刷新与端到端坐标归一化（详见 [`docs/COMPUTER.md`](COMPUTER.md) 与 [`docs/API.md`](API.md)）。
   - **包边界与工作台收束**：`machine/` 拆出 `machine/browser`、`machine/hostdesktop` 与 `machine/internal` 子包，顶层桌面工作台模块统一命名为 `workbench/`（[`workbench/README.md`](../workbench/README.md)）。
 - **M5**：仅负责 GAS/GAR 集成验收，不作为 v0.1–v0.4 的交付前置。
 - **v0.5（M7，规划中）**：Browser 与 Desktop 的语义操作能力（第 10 节），不依赖 M5，尚未实施。

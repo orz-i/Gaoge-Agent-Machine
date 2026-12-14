@@ -86,12 +86,12 @@ Use `POST /machines/{id}/browsers` or `POST /machines/{id}/desktops` to open a s
 | Surface | Request | Go client | Action success |
 |---|---|---|---|
 | Local Chromium | `{"owner":"manual"}` | `BrowserControl` | `200` with `v1.BrowserActionResult` |
-| Windows host desktop (`--allow-host-desktop`) | `{"owner":"manual"}` | `DesktopControl` | `200` with `v1.DesktopActionResult` |
+| Windows/macOS host desktop (`--allow-host-desktop`) | `{"owner":"manual"}` | `DesktopControl` | `200` with `v1.DesktopActionResult` |
 | Linux container desktop | `{"mode":"manual"}` | `TransferDesktopControl` | `204` with the current `control_token` supplied in the request |
 
 The desktop handler accepts either field for compatibility and rejects conflicting nonempty values. Only container desktop actions require the token. For browser `fill` and `type`, `v1.BrowserAction` declares `Clear *bool`. Omitting `clear` selects replace for `fill` and append for `type`. Explicit `true` replaces and `false` appends for either action.
 
-See [COMPUTER.md](COMPUTER.md) for observation requirements, Windows UI Automation, screencasts, and private-node mTLS (`--tls-cert`, `--tls-key`, `--client-ca`).
+See [COMPUTER.md](COMPUTER.md) for observation requirements, Windows UI Automation, macOS Accessibility and desktop permissions, screencasts, and private-node mTLS (`--tls-cert`, `--tls-key`, `--client-ca`).
 
 ## Deployment and compatibility
 
@@ -211,7 +211,7 @@ GAM checks the target before `ws_ready`. Supported duplex routes under `/v1/mach
 |---|---|
 | `/terminal` | Send JSON `start` in kind 3. Replies use kind 5. Normal exit sends `exit` before `ws_close` with status 1000. |
 | `/browsers/{session}/screencast` | Live browser session with JSON state, gestures, frames and control commands. |
-| `/desktops/{session}/screencast` | Live Windows host desktop only. Container desktop sessions use HTTP. |
+| `/desktops/{session}/screencast` | Live Windows/macOS host desktop only. Container desktop sessions use HTTP. |
 | `/ports/{port}` with optional path | Local Machine preview. GAM connects to the loopback WebSocket upstream before accepting the stream. |
 
 HTTP and duplex streams share a 64-stream limit and a stream-ID namespace. Each duplex stream queues up to four incoming messages and allows 100 ms for a full queue to drain before cancelling the stream. Invalid or unsupported paths close their stream with status 1008. Capacity rejection uses 1013, invalid text or terminal JSON uses 1007, and unexpected handler failures use a sanitized 1011 error. Disconnect cancels the streams. Reconnection never replays terminal input.

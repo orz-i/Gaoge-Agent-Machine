@@ -14,11 +14,11 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
 | Protocol & Go client | `api/v1/`, `client/` | The standalone `api/` module defines the v1 wire types and embeds the [JSON Schema](api/v1/schema.json). The client provides HTTP, SSE and terminal WebSocket access. |
 | Windows Workbench | [workbench/README.md](workbench/README.md) | Native MyGo GUI for machines, workspaces, files, tasks and terminals. Connects to a running GAM service. |
 | Container backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine or Windows 11 WSL Containers. WSLC runs without Docker Desktop. |
-| Computer sessions | [docs/COMPUTER.md](docs/COMPUTER.md) | Local Chromium, opt-in Windows host desktop with UI Automation (UIA), and Linux desktop guest with private Xvfb and Tk. See the [M7 plan](docs/PLAN.md#10-m7-语义计算能力v05-规划) for remaining v0.5 work. |
+| Computer sessions | [docs/COMPUTER.md](docs/COMPUTER.md) | Local Chromium, opt-in Windows (UIA) and macOS 14+ (AX) host desktops, and a Linux desktop guest with private Xvfb and Tk. See the [M7 plan](docs/PLAN.md#10-m7-语义计算能力v05-规划) for remaining v0.5 work. |
 
 ## Platforms
 
-- **macOS and Linux hosts** are supported natively (Local Machine, Docker Engine containers, Machine Server, Browser, Linux Desktop Guest, and mTLS remote nodes).
+- **macOS and Linux hosts** are supported natively (Local Machine, Docker Engine containers, Machine Server, Browser, Linux Desktop Guest, and mTLS remote nodes). macOS also supports [opt-in host desktop control](docs/COMPUTER.md#windows-and-macos-host-desktop).
 - **Windows 10/11 hosts** (`amd64` verified natively on Windows 11; Windows 10 and `arm64` remain follow-up validation) are supported in M6:
   - Local processes run in Job Objects, local terminals use ConPTY, private state/token/TLS key files are enforced with Windows ACLs, and durable Operations run in detached workers.
   - Linux OCI containers run natively through either **Docker Desktop (Linux engine)** or **Windows WSL Containers (`wslc >= 2.9.3`, zero Docker Desktop)**; see [Container Machine](#container-machine) and [Windows quick start](#windows-quick-start-powershell).
@@ -356,13 +356,15 @@ The server and Go client limit HTTP PNG screenshots to 16 MiB
 - **Browser** sessions use a fresh local Chromium profile and support DOM
   snapshots, element references and form actions. With `BrowserAction.Clear`
   omitted, `fill` replaces text and `type` appends it.
-- **Windows host desktop** access requires `--allow-host-desktop` on `serve`,
-  `connect` or daemon installation. It supports display selection, region
-  screenshots, UIA element queries and actions on the interactive desktop.
+- **Windows and macOS host desktops** support display selection, region
+  screenshots, keyboard and pointer input, and accessible element queries and
+  actions. Enable `--allow-host-desktop` on `serve`, `connect` or daemon
+  installation. On macOS, grant [Screen Recording, Accessibility and Input
+  Monitoring permissions](docs/COMPUTER.md#windows-and-macos-host-desktop).
 - **Linux desktop guests** run a private X display and a Tk editor. Transfer
   control with `mode` and use the returned token for input.
 
-Browser and Windows host desktop sessions use `owner` for manual takeover
+Browser and host desktop sessions use `owner` for manual takeover
 and share live JPEG frames across viewers. After handback, capture a fresh
 observation before sending input. See [Computer capabilities](docs/COMPUTER.md)
 for the session API and trusted-node TLS setup.

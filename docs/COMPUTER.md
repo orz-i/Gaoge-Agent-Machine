@@ -20,7 +20,7 @@ endpoint to transfer input between `agent` and `manual`.
 | Session | Control request | Go client | Input authorization |
 |---|---|---|---|
 | Local browser | `{"owner":"manual"}` | `BrowserControl` | Current owner and observation state |
-| Windows host desktop | `{"owner":"manual"}` | `DesktopControl` | Current owner and observation state |
+| Windows/macOS host desktop | `{"owner":"manual"}` | `DesktopControl` | Current owner and observation state |
 | Linux container desktop | `{"mode":"manual"}` | `TransferDesktopControl` | Current `control_token` on each action |
 
 Both desktop backends accept either field for compatibility. If `owner` and
@@ -145,20 +145,65 @@ Both modes use the same authenticated operator identity. The token serializes
 input. Container desktops support HTTP screenshots only. They have no live
 screencast or accessibility tree.
 
-### Windows host desktop
+### Windows and macOS host desktop
 
 `gam serve --allow-host-desktop` and `gam connect --allow-host-desktop` enable
-preview and control of the current interactive Windows desktop. The flag defaults
-to false and persists with `gam daemon install` or `gam connect --daemon`.
-Session 0 and locked or secure desktops are unavailable. Linux and macOS keep
-host desktop support disabled. Capture and input use pure Go and Win32, with
-`CGO_ENABLED=0` and no additional dependencies.
+preview and control of the current interactive Windows or macOS host desktop.
+The flag defaults to false and persists with `gam daemon install` or
+`gam connect --daemon`. Noninteractive sessions and locked or secure desktops
+are unavailable. Linux keeps host desktop support disabled. Both supported host
+implementations are pure Go and build with `CGO_ENABLED=0`.
+
+The macOS driver requires **macOS 14 or later**. It calls ScreenCaptureKit,
+Quartz and Accessibility through `purego`. In **System Settings → Privacy &
+Security**, grant access to the app macOS identifies as running GAM. A terminal
+and a per-user LaunchAgent may have different permissions.
+
+| macOS feature | Required permissions |
+|---|---|
+| Window list, screenshots and live preview | Screen & System Audio Recording (Screen Recording on some versions) |
+| Read the AX control tree | Screen Recording and Accessibility |
+| Control windows, controls, keyboard and pointer | Screen Recording, Accessibility and Input Monitoring |
+
+Use a stable path for the `gam` binary and restart the service after changing
+permissions. GAM checks access without requesting it. On macOS, `desktop` on
+`GET /v1/machines/local` indicates preview availability.
+
+- Screen Recording alone allows preview and ordinary snapshots, which include
+  the visible window list. Without it, opening an opted-in session, taking a
+  snapshot or capturing a screenshot returns `403 screen_recording_permission_required`.
+- Without Accessibility, an ordinary snapshot reports `accessibility.supported`
+  as `false` and an AX tree query returns `501 accessibility_unavailable`.
+  With Accessibility, tree queries work even without Input Monitoring.
+- AX writes, `focus_window`, keyboard and pointer input require all three
+  permissions and an active takeover listener. With preview available, missing
+  control permissions or an inactive listener cause `403 accessibility_permission_required`.
+
+To run locally from a macOS checkout, build once and start the authenticated
+loopback service in the logged-in user's session. Use a trusted workspace.
+
+```sh
+CGO_ENABLED=0 go build -o ./gam ./cmd/gam
+mkdir -p "$HOME/gam-workspace"
+./gam connect --local-only --workspace "$HOME/gam-workspace" --allow-host-desktop
+```
+
+The default macOS state directory is `~/Library/Application Support/gam`.
+Read `local_api.address` from `management.json` and use the private
+`local-management-token` file for bearer authentication. See
+[local service discovery](API.md#outbound-reverse-tunnel-gam-connect).
+An existing `gam serve` deployment can add `--allow-host-desktop` to its
+usual arguments.
+
+On Windows, the service must run in the user's interactive session. Session 0
+is unavailable and elevated windows remain subject to privilege isolation.
 
 These routes use the `/v1/machines/local/desktops` prefix.
 
-- `POST` opens with optional `{ "displayId": "display-1", "width": 1280,
-  "height": 800 }`. Image bounds preserve aspect ratio without changing monitor
-  settings. `GET` lists live sessions as `{ "desktops": [...] }`.
+- `POST` with `{"width":1280,"height":800}` opens the primary display. Supply
+  a `displayId` from `displays` to target a specific monitor. Image bounds
+  preserve aspect ratio without changing monitor settings. `GET` lists live
+  sessions as `{ "desktops": [...] }`.
 - `GET /{session}/snapshot` returns displays, active window and up to 40 visible
   windows with bounds, PID and process name. `GET /{session}/screenshot` returns
   PNG and `X-Desktop-Width`, `X-Desktop-Height`, `X-Desktop-Display-Id` headers.
@@ -182,39 +227,57 @@ These routes use the `/v1/machines/local/desktops` prefix.
   `maxWidth` or `maxHeight` to update viewer preferences. Acknowledge each
   frame with `ack` to receive the next. State
   and safe gesture events continue independently of frame backpressure.
-- `DELETE /{session}` closes capture and releases held input and the emergency
-  hotkey, while leaving the user's applications running.
+- `DELETE /{session}` stops capture and takeover monitoring, releases held
+  input and leaves the user's applications running.
 
 Control begins with the agent at epoch 1. Every ownership change increments
-the epoch, cancels active input and releases tracked keys and buttons. After
-handback or a display change, take a fresh snapshot or an uncropped screenshot
-of the selected display. A crop or a capture of another monitor leaves the
-observation requirement in place. Monitor layout changes invalidate element
-references. If the selected monitor disappears, GAM selects the first available
-display.
+the epoch, cancels active input and releases tracked keys and buttons. If the
+selected monitor disappears, GAM selects the first available display. A lock
+or loss of Screen Recording invalidates buffered frames and element refs.
+Loss of the macOS takeover listener can transfer control to `manual`.
+
+After unlocking or restoring Screen Recording, the session keeps reporting the
+lock or recording error until a snapshot, screenshot or live frame succeeds.
+Preview can resume while `observationNeeded` is still true.
+
+To resume agent input after recovery, a display change or manual takeover,
+check `controlOwner`. While it is `manual`, agent actions return
+`409 manual_control`. Once control returns to `agent`, take a fresh snapshot
+or an uncropped screenshot of the selected display. A live frame, a crop or a
+screenshot of another monitor leaves the agent's observation requirement in
+place (`409 observation_required`).
 
 HTTP pointer actions accept `coordSpace` values `frame` (default, session image
-pixels), `normalized` (0–1), `normalized_1000` (0–1000) and `screen` (physical
-coordinates, including negative monitor origins). WebSocket mouse commands
-accept `frame` and `normalized`. Use `normalized` when the stream resolution
-differs from the session image.
+pixels), `normalized` (0–1), `normalized_1000` (0–1000) and `screen` (global
+desktop coordinates, including negative monitor origins). `screen` uses
+physical pixels on Windows and Quartz points on macOS. On a Retina display,
+use the returned frame dimensions for `frame` input. GAM handles the backing
+scale. WebSocket mouse commands accept `frame` and `normalized`. Use
+`normalized` when the stream resolution differs from the session image.
 
 Physical user input during agent control can transfer ownership to manual.
-**Ctrl+Alt+Shift+Pause** immediately stops agent control.
-**Ctrl+Alt+Shift+Backspace** is registered as a fallback if Pause is unavailable.
 Disconnecting a manual viewer releases its held input without handing control
-back to the agent.
+back to the agent. Unicode typing supports up to 16 KiB including CJK and
+emoji without using the clipboard.
 
-Unicode typing supports up to 16 KiB including CJK and emoji without using the
-clipboard. Ctrl+Alt+Delete, Ctrl+Alt+End, Win+L and shell Alt+F4 are blocked.
-Errors `desktop_locked` and `uipi_blocked` return `409`, and `hotkey_blocked`
-returns `403`. These are nonfatal WebSocket errors. Elevated applications
-remain subject to Windows privilege isolation.
+- **macOS** — Press **Control + Option + Shift + ⌫** (Backspace) locally to
+  take control even while the agent is idle. A read-only Quartz listener
+  detects keyboard and pointer activity during an action and for 1.5 seconds
+  afterwards. It does not consume the shortcut. GAM blocks injection of the
+  takeover chord, Control+Command+Q, Command+Shift+Q (including Option),
+  Command+Option+Escape, Control+Option+Forward Delete and Control+Option+End.
+- **Windows** — Press **Ctrl+Alt+Shift+Pause** to stop agent control.
+  **Ctrl+Alt+Shift+Backspace** is registered as a fallback if Pause is unavailable.
+  Ctrl+Alt+Delete, Ctrl+Alt+End, Win+L and shell Alt+F4 are blocked.
 
-### Windows UI Automation
+`desktop_locked` and Windows `uipi_blocked` return `409`. `hotkey_blocked`
+returns `403`. These errors and the two macOS permission errors are nonfatal
+on the WebSocket.
 
-`GET /{session}/snapshot?includeTree=true` requests UIA elements for one
-window. Choose a window with `windowId` or `windowTitle` and filter by `role`,
+### Windows UI Automation and macOS Accessibility
+
+`GET /{session}/snapshot?includeTree=true` requests elements for one window.
+Choose a window with `windowId` or `windowTitle` and filter by `role`,
 `name` or `automationId`. `maxDepth` defaults to 6 and allows up to 12.
 `maxElements` defaults to 120 and allows up to 300. Check `accessibility`,
 `elements` and `elementsTruncated`. Password values are omitted. Use refs from
@@ -224,9 +287,30 @@ Send an element's `ref` and a supported `kind` to `POST /{session}/actions`,
 for example `{"kind":"invoke","ref":"e1","mode":"accessibility"}`.
 Other semantic actions include `set_value`, `toggle`, `select`, `expand`,
 `collapse` and `focus`. Here `mode` selects how to dispatch the action.
-`auto` (the default) tries UIA for a ref and can use background window messages
-for supported fallbacks. Explicit modes are `accessibility`, `background` and
-`input`. After `409 element_stale`, query the tree again before acting.
+`auto` (the default) tries the platform accessibility engine for a ref.
+Windows uses UI Automation (`uia`) and can fall back to background window
+messages. Use `mode: "background"` only when `accessibility.backgroundDispatch`
+is `true`. macOS uses AXUIElement (`ax`) and omits this field from JSON because
+it is false. Explicit background dispatch returns `409 action_unsupported` on
+macOS. An AX action on a window behind another app may activate the target app.
+
+Use each element's `actions` list to see what the application exposes. `auto`
+never sends physical input as a fallback for a ref. To click an element's
+center with the pointer, send `{"kind":"click","mode":"input","ref":"e1"}`.
+A control transfer, display change, frame resize or loss of AX access invalidates
+element references. After restoring AX access or receiving `409 element_stale`,
+query the tree again and use the new refs. Use the opaque window IDs from the
+latest snapshot with `focus_window`.
+
+To exercise macOS control in a temporary editor document, select the editor's
+window in a snapshot. Send `{"kind":"focus_window","windowId":"<id>"}` to
+`POST /{session}/actions` and verify the target is active. With the insertion
+point in the empty document, send `{"kind":"type","text":"GAM 中文 😀"}`.
+Check the text in a fresh screenshot, then query the same window with
+`includeTree=true&windowId=<id>&role=textbox`. For a writable field, use its
+latest ref with `{"kind":"set_value","ref":"<ref>","text":"AX","mode":"accessibility"}`
+and verify the changed value in a new tree. Apps that draw their own controls
+may expose a limited tree.
 
 ## Explicit trusted-node transport
 
