@@ -6,7 +6,21 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/desktop"
 )
+
+func TestStrictHostUnsupportedPlatform(t *testing.T) {
+	d, err := Discover(t.Context(), func(string) bool { return true })
+	if err != nil || d.Validate() != nil || d.Displays == nil || len(d.Capabilities)+len(d.Displays)+len(d.Desktops) != 0 {
+		t.Fatalf("unexpected discovery %+v, %v", d, err)
+	}
+	s, _, err := StartStrict(t.Context(), desktop.Options{})
+	if s != nil || !errors.Is(err, ErrHostDesktopUnsupported) || !errors.Is(err, v1.ErrCapabilityUnavailable) {
+		t.Fatalf("unexpected session %v, %v", s, err)
+	}
+}
 
 func TestHostDesktopUnsupportedPlatform(t *testing.T) {
 	if HostDesktopAvailable() {

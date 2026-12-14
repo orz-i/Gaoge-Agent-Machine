@@ -40,16 +40,8 @@ func (w *hostWindowsAccessibility) queryElements(ctx context.Context, query Desk
 			return ErrDesktopElementNotFound
 		}
 		defer uiaFree(root)
-		walker, err := uiaObjectResult(automation, uiaControlViewWalker)
-		if err != nil {
-			return err
-		}
-		if walker == nil {
-			return ErrDesktopAccessibilityUnavailable
-		}
-		defer uiaFree(walker)
-		walk := hostUIAWalk{ctx: ctx, walker: walker, query: query, hwnd: hwnd, display: display, fw: fw, fh: fh, result: &result}
-		return walk.visit(root, nil, "")
+		walk := hostUIAWalk{ctx: ctx, query: query, hwnd: hwnd, display: display, fw: fw, fh: fh, result: &result}
+		return walk.tree(automation, root)
 	})
 	return result, err
 }
@@ -77,6 +69,20 @@ type hostUIAWalk struct {
 	display         v1.DesktopDisplay
 	fw, fh, visited int
 	result          *DesktopAccessibilityResult
+	strictPID       int
+}
+
+func (walk *hostUIAWalk) tree(automation, root *uiaObject) error {
+	walker, err := uiaObjectResult(automation, uiaControlViewWalker)
+	if err != nil {
+		return err
+	}
+	if walker == nil {
+		return ErrDesktopAccessibilityUnavailable
+	}
+	defer uiaFree(walker)
+	walk.walker = walker
+	return walk.visit(root, nil, "")
 }
 
 func (walk *hostUIAWalk) visit(node *uiaObject, path []int, parent string) error {
@@ -89,6 +95,11 @@ func (walk *hostUIAWalk) visit(node *uiaObject, path []int, parent string) error
 		return nil
 	}
 	walk.visited++
+	if walk.strictPID > 0 {
+		if _, err := uiaOwner(node, walk.hwnd, walk.strictPID, len(path) == 0); err != nil {
+			return err
+		}
+	}
 	target, err := uiaReadElement(node, walk.hwnd, walk.result.WindowID, path, walk.display, walk.fw, walk.fh)
 	if err != nil {
 		if len(path) > 0 && uiaSkippableWalkError(err) {

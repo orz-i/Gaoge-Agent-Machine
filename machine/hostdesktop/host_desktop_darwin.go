@@ -12,7 +12,8 @@ import (
 
 type hostDarwinDriver struct {
 	darwinInput
-	filter darwinCaptureFilter // serialized by HostDesktop.captureGate
+	filter      darwinCaptureFilter // serialized by HostDesktop.captureGate
+	strictFrame bool
 }
 
 // Session, Screen Recording and Accessibility can all change after startup.

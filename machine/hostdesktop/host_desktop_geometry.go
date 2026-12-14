@@ -3,6 +3,7 @@ package hostdesktop
 import (
 	"errors"
 	"math"
+	"strings"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
@@ -83,12 +84,24 @@ func resolveDesktopPoint(x, y float64, coordSpace string, frameW, frameH int, di
 	}
 }
 
+const strictDisplayPrefix = "monitor-"
+
 func mapDesktopPointToVirtualDesktop(x, y float64, coordSpace string, frameW, frameH int, display v1.DesktopDisplay, vx, vy, vw, vh int) (normX, normY int32, physX, physY int, err error) {
 	physX, physY, err = resolveDesktopPoint(x, y, coordSpace, frameW, frameH, display)
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
-	return hostNormalizePixel(physX, vx, vw), hostNormalizePixel(physY, vy, vh), physX, physY, nil
+	normX, normY = hostNormalizePixel(physX, vx, vw), hostNormalizePixel(physY, vy, vh)
+	if strings.HasPrefix(display.ID, strictDisplayPrefix) && (!absoluteMatches(normX, physX, vx, vw) || !absoluteMatches(normY, physY, vy, vh)) {
+		return 0, 0, 0, 0, errDesktopDisplayChanged
+	}
+	return normX, normY, physX, physY, nil
+}
+
+// An invalid virtual desktop or insufficient absolute-coordinate resolution
+// must not clamp a negotiated hit to a different physical pixel.
+func absoluteMatches(normalized int32, pixel, origin, span int) bool {
+	return span > 0 && int64(normalized)*int64(span)/65536 == int64(pixel)-int64(origin)
 }
 
 func desktopPointNormalized(x, y float64, coordSpace string, frameW, frameH int, display v1.DesktopDisplay) (*v1.BrowserPoint, bool) {

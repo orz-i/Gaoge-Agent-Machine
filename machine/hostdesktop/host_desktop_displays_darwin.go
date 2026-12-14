@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strings"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
@@ -71,6 +72,9 @@ func (a *darwinAPI) captureDisplay(display v1.DesktopDisplay) (darwinMonitor, er
 		return darwinMonitor{}, err
 	}
 	for _, m := range monitors {
+		if strings.HasPrefix(display.ID, strictDisplayPrefix) {
+			m.ID = a.strictDisplayID(m.nativeID)
+		}
 		if m.DesktopDisplay == display {
 			return m, nil
 		}

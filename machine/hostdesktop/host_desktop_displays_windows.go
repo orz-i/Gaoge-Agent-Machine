@@ -19,10 +19,11 @@ var hostDPIOnce sync.Once
 var hostDisplayEnumeration struct {
 	sync.Mutex
 	displays []v1.DesktopDisplay
+	strict   bool
 }
 
 var hostEnumDisplayCallback = syscall.NewCallback(func(monitor, _, _, _ uintptr) uintptr {
-	if display, ok := hostMonitorDisplay(monitor); ok {
+	if display, ok := hostMonitorDisplay(monitor, hostDisplayEnumeration.strict); ok {
 		hostDisplayEnumeration.displays = append(hostDisplayEnumeration.displays, display)
 	}
 	return 1
@@ -48,14 +49,20 @@ type hostMonitorInfo struct {
 	device  [32]uint16
 }
 
-func hostMonitorDisplay(monitor uintptr) (v1.DesktopDisplay, bool) {
+func hostMonitorDisplay(monitor uintptr, strict bool) (v1.DesktopDisplay, bool) {
 	info := hostMonitorInfo{size: uint32(unsafe.Sizeof(hostMonitorInfo{}))}
 	if hostCall(hostUser32, "GetMonitorInfoW", monitor, uintptr(unsafe.Pointer(&info))) == 0 {
 		return v1.DesktopDisplay{}, false
 	}
 	dpiX, dpiY := uint32(96), uint32(96)
 	if result, exists := hostOptionalCall(hostShcore, "GetDpiForMonitor", monitor, 0, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY))); !exists || result != 0 || dpiX == 0 {
+		if strict {
+			return v1.DesktopDisplay{}, false
+		}
 		dpiX = 96
+	}
+	if strict && dpiX != dpiY {
+		return v1.DesktopDisplay{}, false
 	}
 	r := info.monitor
 	return v1.DesktopDisplay{
@@ -71,10 +78,15 @@ func hostMonitorDisplay(monitor uintptr) (v1.DesktopDisplay, bool) {
 }
 
 func EnumDisplays() ([]v1.DesktopDisplay, error) {
+	return windowsMonitors(false)
+}
+
+func windowsMonitors(strict bool) ([]v1.DesktopDisplay, error) {
 	ensureHostDPI()
 	hostDisplayEnumeration.Lock()
 	defer hostDisplayEnumeration.Unlock()
 	hostDisplayEnumeration.displays = nil
+	hostDisplayEnumeration.strict = strict
 	result := hostCall(hostUser32, "EnumDisplayMonitors", 0, 0, hostEnumDisplayCallback, 0)
 	displays := hostDisplayEnumeration.displays
 	hostDisplayEnumeration.displays = nil

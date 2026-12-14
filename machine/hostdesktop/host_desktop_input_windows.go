@@ -74,6 +74,13 @@ func (w *hostWindowsDriver) sendHostInputsLocked(events []hostInputEvent) error 
 	if len(events) == 0 {
 		return nil
 	}
+	// The release path contains only tracked ups and must remain available
+	// during takeover. A partial send may have left a key or button down.
+	if w.strictShared && !events[0].up {
+		if err := w.checkActivityLocked(); err != nil {
+			return err
+		}
+	}
 	inputs := make([]hostWinInput, len(events))
 	tick := uint32(hostCall(hostKernel32, "GetTickCount"))
 	for i := range events {
@@ -112,15 +119,23 @@ func (w *hostWindowsDriver) recordHostInput(event hostInputEvent) {
 func (w *hostWindowsDriver) release() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.strictShared && len(w.held) != 0 {
+		if isDesktopLocked() {
+			return ErrDesktopLocked
+		}
+		if _, err := windowsLogin(); err != nil {
+			return err
+		}
+	}
 	events := make([]hostInputEvent, 0, len(w.held))
 	for held := range w.held {
 		events = append(events, hostReleaseEvent(held))
 	}
 	// Stable releases put ordinary keys before modifiers, then mouse buttons.
 	sort.Slice(events, func(i, j int) bool { return events[i].held.key > events[j].held.key })
-	err := w.sendHostInputsLocked(events)
-	clear(w.held)
-	return err
+	// sendHostInputsLocked removes only accepted ups. Preserve unconfirmed
+	// releases for Stop and Close after a partial SendInput.
+	return w.sendHostInputsLocked(events)
 }
 
 func hostReleaseEvent(held hostHeldInput) hostInputEvent {

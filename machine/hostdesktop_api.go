@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine/hostdesktop"
 )
 
@@ -70,4 +71,18 @@ func HostDesktopAvailable() bool { return hostdesktop.HostDesktopAvailable() }
 
 func StartHostDesktop(ctx context.Context, opts HostDesktopOptions) (*HostDesktop, error) {
 	return hostdesktop.StartHostDesktop(ctx, opts)
+}
+
+// DiscoverHostDesktops checks only locally authorized interactive policies.
+// Discovery installs no input listener. Host displays never offer isolation.
+func DiscoverHostDesktops(ctx context.Context, allowed func(string) bool) (v1.DesktopDiscovery, error) {
+	return hostdesktop.Discover(ctx, allowed)
+}
+
+// StartStrictHostDesktop binds one explicit local display. Only shared input
+// installs takeover monitoring. Targeted writes require a fresh tree for a
+// listed window and may cause the application itself to activate. Revalidate
+// every observation with CheckObservation immediately before publication.
+func StartStrictHostDesktop(ctx context.Context, opts StrictDesktopOptions) (*StrictDesktopSession, v1.DesktopSession, error) {
+	return hostdesktop.StartStrict(ctx, opts)
 }

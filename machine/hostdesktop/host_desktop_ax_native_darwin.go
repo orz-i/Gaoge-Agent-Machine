@@ -135,9 +135,10 @@ var darwinAXAttributes = []string{
 
 type darwinAXNode struct {
 	v1.DesktopUIElement
-	subrole   string
-	expansion string
-	minimized bool
+	subrole      string
+	expansion    string
+	minimized    bool
+	enabledKnown bool
 }
 
 func (a *darwinAPI) readAXNode(node uintptr) (darwinAXNode, error) {
@@ -199,6 +200,7 @@ func (a *darwinAPI) decodeAXNode(attr map[string]uintptr) (darwinAXNode, error) 
 	n.AutomationID = a.text(attr["AXIdentifier"], 128)
 	n.Bounds = a.axBounds(attr["AXPosition"], attr["AXSize"])
 	enabled, known := a.boolean(attr["AXEnabled"])
+	n.enabledKnown = known
 	n.Enabled = !known || enabled
 	n.Focused, _ = a.boolean(attr["AXFocused"])
 	n.Selected, _ = a.boolean(attr["AXSelected"])

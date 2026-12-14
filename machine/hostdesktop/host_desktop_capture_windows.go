@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"math"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -100,6 +101,12 @@ func captureHostDisplayRegion(display v1.DesktopDisplay, crop *v1.DesktopRect, m
 		return hostDesktopFrame{}, err
 	}
 	defer surface.free()
+	if strings.HasPrefix(display.ID, strictDisplayPrefix) {
+		displays, err := strictWindowsDisplays()
+		if err != nil || !strictDisplayMatches(displays, display) {
+			return hostDesktopFrame{}, errors.Join(errDesktopDisplayChanged, err)
+		}
+	}
 	if hostCall(hostGDI32, "BitBlt", surface.memory, 0, 0, uintptr(region.Width), uintptr(region.Height), surface.screen, uintptr(region.X), uintptr(region.Y), 0x40cc0020) == 0 {
 		return hostDesktopFrame{}, hostWindowsError("BitBlt")
 	}

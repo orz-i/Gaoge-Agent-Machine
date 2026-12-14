@@ -33,6 +33,7 @@ type darwinInputCG struct {
 	CGEventSourceSetLocalEventsSuppressionInterval          func(uintptr, float64)
 	CGEventSourceSetLocalEventsFilterDuringSuppressionState func(uintptr, uint32, uint32)
 	CGEventSourceFlagsState                                 func(int32) uint64
+	CGEventSourceButtonState                                func(int32, uint32) bool
 	CGEventCreateKeyboardEvent                              func(uintptr, uint16, bool) uintptr
 	CGEventKeyboardSetUnicodeString                         func(uintptr, uintptr, *uint16)
 	CGEventCreateMouseEvent                                 func(uintptr, uint32, darwinInputPoint, uint32) uintptr

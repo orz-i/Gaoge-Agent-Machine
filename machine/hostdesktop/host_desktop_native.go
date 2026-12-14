@@ -2,15 +2,14 @@
 
 package hostdesktop
 
-import "time"
+import (
+	"crypto/sha256"
+	"fmt"
+)
 
-func (d *HostDesktop) isAgentActivelyControlling() bool {
-	d.lease.RLock()
-	defer d.lease.RUnlock()
-	if d.lease.OwnerLocked() != "agent" {
-		return false
-	}
-	return d.agentActive || (!d.lastAgentActionAt.IsZero() && time.Since(d.lastAgentActionAt) <= 1500*time.Millisecond)
+func strictDisplayID(identity string) string {
+	sum := sha256.Sum256([]byte(identity))
+	return fmt.Sprintf("%s%x", strictDisplayPrefix, sum[:16])
 }
 
 func nonempty(value, fallback string) string {

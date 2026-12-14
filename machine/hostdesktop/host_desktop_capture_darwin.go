@@ -170,6 +170,19 @@ func planDarwinCapture(d v1.DesktopDisplay, crop *v1.DesktopRect, maxW, maxH int
 	}, nil
 }
 
+// The negotiated frame has one pixel per Quartz point. Fitting the rounded
+// backing size to a box can drop a row or column at fractional scales.
+func (d *hostDarwinDriver) capturePlan(display v1.DesktopDisplay, crop *v1.DesktopRect, w, h int) (darwinCapturePlan, error) {
+	plan, err := planDarwinCapture(display, crop, w, h)
+	if err == nil && d.strictFrame {
+		if crop != nil || w != display.Width || h != display.Height || w > 7680 || h > 4320 {
+			return darwinCapturePlan{}, errDesktopDisplayChanged
+		}
+		plan.width, plan.height = w, h
+	}
+	return plan, err
+}
+
 func (p darwinCapturePlan) configuration() (objc.ID, error) {
 	config := objc.ID(objc.GetClass("SCStreamConfiguration")).Send(objc.RegisterName("new"))
 	if config == 0 {
@@ -192,7 +205,7 @@ func (d *hostDarwinDriver) captureRegion(ctx context.Context, display v1.Desktop
 	if err := ctx.Err(); err != nil {
 		return hostDesktopFrame{}, err
 	}
-	plan, err := planDarwinCapture(display, crop, w, h)
+	plan, err := d.capturePlan(display, crop, w, h)
 	if err != nil {
 		return hostDesktopFrame{}, err
 	}
@@ -226,10 +239,17 @@ func (d *hostDarwinDriver) captureRegion(ctx context.Context, display v1.Desktop
 		return hostDesktopFrame{}, err
 	}
 	defer a.CFRelease(ref)
+	return d.finishCapture(ctx, a, ref, monitor, plan, format, quality, previous)
+}
+
+func (d *hostDarwinDriver) finishCapture(ctx context.Context, a *darwinAPI, ref uintptr, monitor darwinMonitor, plan darwinCapturePlan, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
+	if d.strictFrame && (a.CGImageGetWidth(ref) != uintptr(plan.width) || a.CGImageGetHeight(ref) != uintptr(plan.height)) {
+		return hostDesktopFrame{}, errDesktopDisplayChanged
+	}
 	if err := a.captureReady(); err != nil {
 		return hostDesktopFrame{}, err
 	}
-	frame, err = a.encodeScreenshot(ref, plan, format, quality, previous)
+	frame, err := a.encodeScreenshot(ref, plan, format, quality, previous)
 	if ctx.Err() != nil {
 		return hostDesktopFrame{}, ctx.Err()
 	}
@@ -237,7 +257,7 @@ func (d *hostDarwinDriver) captureRegion(ctx context.Context, display v1.Desktop
 	if denied := a.captureReady(); denied != nil {
 		return hostDesktopFrame{}, denied
 	}
-	if _, err := a.captureDisplay(display); err != nil {
+	if _, err := a.captureDisplay(monitor.DesktopDisplay); err != nil {
 		return hostDesktopFrame{}, err
 	}
 	return frame, err

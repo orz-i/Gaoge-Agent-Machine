@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/ebitengine/purego"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/desktop"
 )
 
 // NewCallback slots live for the process lifetime. Reuse one trampoline and
@@ -72,6 +74,20 @@ type darwinOverrideState struct {
 	once    sync.Once
 	started chan struct{}
 	active  atomic.Bool
+	portsMu sync.Mutex
+	ports   darwinTapPorts
+}
+
+func (s *darwinOverrideState) setPorts(p darwinTapPorts) {
+	s.portsMu.Lock()
+	defer s.portsMu.Unlock()
+	s.ports = p
+}
+
+func (s *darwinOverrideState) live(api *darwinInputAPI) bool {
+	s.portsMu.Lock()
+	defer s.portsMu.Unlock()
+	return s.active.Load() && s.ports[0] != 0 && s.ports.enabled(api)
 }
 
 func (s *darwinOverrideState) startup() chan struct{} {
@@ -138,6 +154,10 @@ func (d *HostDesktop) darwinInputAuthorized(api *darwinInputAPI) bool {
 	if err == nil {
 		return true
 	}
+	if d.strict != nil {
+		d.strict.Invalidate(strictError(err))
+		return false
+	}
 	d.setDesktopUnavailableAtRevision(err, revision)
 	if errors.Is(err, ErrDesktopInputPermissionRequired) {
 		d.refreshDesktopAccessibility(revision, generation)
@@ -148,6 +168,10 @@ func (d *HostDesktop) darwinInputAuthorized(api *darwinInputAPI) bool {
 // A temporary tap outage also interrupts a manual drag or paste. Transferring
 // to the current owner alone would leave the active operation running.
 func (d *HostDesktop) suspendDarwinInput() {
+	if d.strict != nil {
+		d.strict.Invalidate(errors.Join(desktop.ErrEvidenceLost, ErrDesktopInputPermissionRequired))
+		return
+	}
 	d.lease.Lock()
 	if d.lease.OwnerLocked() == "manual" {
 		d.lease.CancelActiveLocked()
@@ -196,6 +220,8 @@ func (d *HostDesktop) runDarwinTap(api *darwinInputAPI, input *darwinInput, star
 	if !taps.enabled(api) {
 		return
 	}
+	input.override.setPorts(taps)
+	defer input.override.setPorts(darwinTapPorts{})
 	input.override.active.Store(true)
 	started()
 	t.listen(d, taps, mode, input)
@@ -225,7 +251,7 @@ func (t *darwinInputTap) listen(d *HostDesktop, taps darwinTapPorts, mode uintpt
 		if t.disabled {
 			state.active.Store(false)
 			d.suspendDarwinInput()
-			if !d.darwinInputAuthorized(api) {
+			if d.strict != nil || !d.darwinInputAuthorized(api) {
 				return
 			}
 			for _, port := range taps {

@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/control"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/desktop"
 )
 
 var (
@@ -54,8 +55,10 @@ type HostDesktop struct {
 	done     chan struct{}
 	closeErr error
 	workers  sync.WaitGroup
+	strict   *desktop.Session // installed before enabling shared local takeover
 
 	lease              control.Lease
+	sharedCaptureEpoch uint64
 	agentActive        bool
 	lastAgentActionAt  time.Time
 	displayRevision    uint64
@@ -132,7 +135,27 @@ func findHostDisplay(displays []v1.DesktopDisplay, id string) (v1.DesktopDisplay
 // ControlOwner reports which operator currently owns input.
 func (d *HostDesktop) ControlOwner() string { return d.lease.Owner() }
 
+func (d *HostDesktop) isAgentActivelyControlling() bool {
+	d.lease.RLock()
+	defer d.lease.RUnlock()
+	if d.strict != nil {
+		// Either remote owner can be preempted from its first capture until
+		// the grant changes. Apply consumes a frame before it even queues.
+		return d.sharedCaptureEpoch == d.lease.EpochLocked()
+	}
+	if d.lease.OwnerLocked() != "agent" {
+		return false
+	}
+	return d.agentActive || (!d.lastAgentActionAt.IsZero() && time.Since(d.lastAgentActionAt) <= 1500*time.Millisecond)
+}
+
 func (d *HostDesktop) SetControlOwner(owner string) error {
+	if d.strict != nil {
+		if owner != "manual" {
+			return control.ErrControlDenied
+		}
+		return d.strict.PhysicalTakeover(d.ctx)
+	}
 	return d.lease.Transfer(d.ctx, "desktop", owner, func() error {
 		d.invalidateDesktopElements()
 		return d.driver.release()

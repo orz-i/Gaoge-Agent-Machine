@@ -168,6 +168,12 @@ func (a *darwinAPI) followAXPath(ctx context.Context, node uintptr, locator darw
 		if node == 0 {
 			return 0, ErrDesktopElementStale
 		}
+		if locator.strict != nil {
+			if err := locator.strict.owns(node, locator.window, false); err != nil {
+				a.CFRelease(node)
+				return 0, err
+			}
+		}
 	}
 	if a.CFHash(node) != locator.hash {
 		a.CFRelease(node)

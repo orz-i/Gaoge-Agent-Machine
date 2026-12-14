@@ -78,6 +78,8 @@ type darwinAXLocator struct {
 	path    []int
 	hash    uintptr
 	subrole string
+	strict  *strictAX
+	serial  uint64
 }
 
 func (d hostDarwinAccessibility) queryElements(ctx context.Context, query DesktopElementQuery, active *v1.DesktopWindow, windows []v1.DesktopWindow, display v1.DesktopDisplay, fw, fh int) (result DesktopAccessibilityResult, err error) {
@@ -137,6 +139,7 @@ type darwinAXWalk struct {
 	window          v1.DesktopWindow
 	display         v1.DesktopDisplay
 	fw, fh, visited int
+	strict          *strictDarwinAccessibility
 }
 
 func (w *darwinAXWalk) full() bool {
@@ -149,6 +152,11 @@ func (w *darwinAXWalk) visit(ctx context.Context, node uintptr, path []int, pare
 	}
 	w.visited++
 	a := w.api
+	if w.strict != nil {
+		if err := w.strict.ax.owns(node, w.window, len(path) == 0); err != nil {
+			return err
+		}
+	}
 	n, err := a.readAXNode(node)
 	if err != nil {
 		if len(path) != 0 && (errors.Is(err, ErrDesktopElementStale) || errors.Is(err, ErrDesktopActionUnsupported)) {
@@ -170,20 +178,31 @@ func (w *darwinAXWalk) visit(ctx context.Context, node uintptr, path []int, pare
 		return err
 	}
 	if desktopElementMatches(w.query, n.DesktopUIElement) {
-		n.Ref = fmt.Sprintf("e%d", len(w.result.Elements)+1)
-		n.Depth, n.ParentRef, n.WindowID = len(path), parent, w.window.ID
-		n.FrameBounds = desktopFrameBounds(n.Bounds, w.display, w.fw, w.fh)
-		n.NormBounds = desktopNormBounds(n.Bounds, w.display)
-		n.Offscreen = n.FrameBounds == nil
-		n.Actions = a.axCapabilities(node, &n).actions()
-		loc := darwinAXLocator{window: w.window, path: append([]int(nil), path...), hash: a.CFHash(node), subrole: n.subrole}
-		w.result.Elements = append(w.result.Elements, DesktopResolvedElement{Element: n.DesktopUIElement, Locator: loc})
-		parent = n.Ref
+		parent = w.appendNode(node, n, path, parent)
 	}
 	if n.Password { // a secure editor can have static text descendants
 		return nil
 	}
 	return w.children(ctx, node, path, parent)
+}
+
+func (w *darwinAXWalk) appendNode(node uintptr, n darwinAXNode, path []int, parent string) string {
+	if w.strict != nil && !n.enabledKnown {
+		n.Enabled = false
+	}
+	n.Ref = fmt.Sprintf("e%d", len(w.result.Elements)+1)
+	n.Depth, n.ParentRef, n.WindowID = len(path), parent, w.window.ID
+	n.FrameBounds = desktopFrameBounds(n.Bounds, w.display, w.fw, w.fh)
+	n.NormBounds = desktopNormBounds(n.Bounds, w.display)
+	n.Offscreen = n.FrameBounds == nil
+	n.Actions = w.api.axCapabilities(node, &n).actions()
+	loc := darwinAXLocator{window: w.window, path: append([]int(nil), path...), hash: w.api.CFHash(node), subrole: n.subrole}
+	if w.strict != nil && !n.Password && n.Enabled && len(n.Actions) > 0 {
+		loc.strict = w.strict.ax
+		loc.serial = w.strict.pins.pin(w.api, node, 0)
+	}
+	w.result.Elements = append(w.result.Elements, DesktopResolvedElement{Element: n.DesktopUIElement, Locator: loc})
+	return n.Ref
 }
 
 func (w *darwinAXWalk) children(ctx context.Context, node uintptr, path []int, parent string) error {

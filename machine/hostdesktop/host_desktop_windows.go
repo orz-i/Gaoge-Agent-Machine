@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/desktop"
 )
 
 var (
@@ -74,6 +75,8 @@ type hostWindowsDriver struct {
 	injectedAt   time.Time
 	injectedPos  hostWinPoint
 	injectedTick uint32
+	strictShared bool
+	observedTick uint32
 	hotkeyStop   func() error
 	a11yOnce     sync.Once
 	a11y         hostDesktopAccessibilityDriver
@@ -96,7 +99,10 @@ func StartHostDesktop(ctx context.Context, opts HostDesktopOptions) (*HostDeskto
 	}
 	stop, err := startHostEmergencyHotkey(d)
 	if err != nil {
-		return nil, errors.Join(err, d.Close())
+		if cleanup := d.Close(); cleanup != nil {
+			err = errors.Join(err, &desktop.CleanupError{Err: cleanup})
+		}
+		return nil, err
 	}
 	driver.hotkeyStop = stop
 	d.workers.Go(func() { d.monitorHostOverride(driver) })

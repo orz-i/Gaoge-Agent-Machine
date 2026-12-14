@@ -79,6 +79,7 @@ type darwinCF struct {
 	CFRelease               func(uintptr)
 	CFRetain                func(uintptr) uintptr
 	CFHash                  func(uintptr) uintptr
+	CFEqual                 func(uintptr, uintptr) bool
 	CFGetTypeID             func(uintptr) uintptr
 	CFArrayGetTypeID        func() uintptr
 	CFArrayGetCount         func(uintptr) int
@@ -101,6 +102,10 @@ type darwinCG struct {
 	CGPreflightScreenCaptureAccess         func() bool
 	CGGetActiveDisplayList                 func(uint32, *uint32, *uint32) int32
 	CGDisplayBounds                        func(uint32) darwinRect
+	CGDisplayUnitNumber                    func(uint32) uint32
+	CGDisplayVendorNumber                  func(uint32) uint32
+	CGDisplayModelNumber                   func(uint32) uint32
+	CGDisplaySerialNumber                  func(uint32) uint32
 	CGDisplayCopyDisplayMode               func(uint32) uintptr
 	CGDisplayModeGetWidth                  func(uintptr) uintptr
 	CGDisplayModeGetPixelWidth             func(uintptr) uintptr
@@ -170,6 +175,7 @@ var darwinNative = sync.OnceValues(func() (*darwinAPI, error) {
 	// vocabulary is interned. User-provided strings are owned by each call.
 	keys := []string{
 		"kCGSSessionOnConsoleKey", "kCGSessionLoginDoneKey", "kCGSSessionUserIDKey", "CGSSessionScreenIsLocked",
+		"AXWindow", "AXTopLevelUIElement", "AXFocusedUIElement",
 		"AXFocusedApplication", "AXFocusedWindow", "AXWindows", "AXChildren", "AXFrontmost", "AXRaise", "AXMain", "AXPress", "AXValue",
 	}
 	for _, k := range append(keys, darwinAXAttributes...) {

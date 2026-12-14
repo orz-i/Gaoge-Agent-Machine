@@ -42,6 +42,8 @@ const (
 	uiaAddRef                  = 1
 	uiaRelease                 = 2
 	uiaElementFromHandle       = 6 // IUIAutomationVtbl
+	uiaElementFromPoint        = 7
+	uiaGetFocusedElement       = 8
 	uiaControlViewWalker       = 14
 	uiaCreatePropertyCondition = 23
 	uiaConnectionTimeout       = 61 // IUIAutomation2Vtbl::put_ConnectionTimeout
@@ -50,6 +52,7 @@ const (
 	uiaGetRuntimeID            = 4
 	uiaFindFirst               = 5
 	uiaGetPatternAs            = 14
+	uiaCurrentProcessID        = 20
 	uiaCurrentControlType      = 21
 	uiaCurrentName             = 23
 	uiaCurrentFocused          = 26
@@ -60,6 +63,7 @@ const (
 	uiaCurrentHWND             = 36
 	uiaCurrentOffscreen        = 38
 	uiaCurrentBounds           = 43
+	uiaParent                  = 3 // IUIAutomationTreeWalkerVtbl
 	uiaFirstChild              = 4 // IUIAutomationTreeWalkerVtbl
 	uiaNextSibling             = 6
 	uiaPatternAction           = 3 // Invoke/Value/Toggle/SelectionItem/ExpandCollapse/Scroll
@@ -130,17 +134,22 @@ func uiaNew(class, iid *windows.GUID) (*uiaObject, error) {
 
 func uiaAutomation() (*uiaObject, error) {
 	object, err := uiaNew(&uiaClass8, &uiaIID2)
-	if err == nil {
-		if err = uiaCall(object, uiaConnectionTimeout, 2000); err == nil {
-			err = uiaCall(object, uiaTransactionTimeout, 2000)
-		}
-		if err != nil {
-			uiaFree(object)
-			return nil, err
-		}
-		return object, nil
+	if err != nil {
+		return uiaNew(&uiaClass, &uiaIID)
 	}
-	return uiaNew(&uiaClass, &uiaIID)
+	return uiaSetTimeouts(object)
+}
+
+func uiaSetTimeouts(object *uiaObject) (*uiaObject, error) {
+	err := uiaCall(object, uiaConnectionTimeout, 2000)
+	if err == nil {
+		err = uiaCall(object, uiaTransactionTimeout, 2000)
+	}
+	if err != nil {
+		uiaFree(object)
+		return nil, err
+	}
+	return object, nil
 }
 
 type hostUIAJob struct {
@@ -219,7 +228,8 @@ func (w *hostWindowsAccessibility) call(ctx context.Context, run func(*uiaObject
 
 func (w *hostWindowsAccessibility) close() error {
 	w.shutdown.Do(func() {
-		w.start.Do(func() { go w.worker() })
+		// Strict queries use a scoped MTA and never need the legacy worker.
+		w.start.Do(func() { close(w.done) })
 		close(w.stop)
 	})
 	<-w.done
