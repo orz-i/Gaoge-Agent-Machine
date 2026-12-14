@@ -228,9 +228,11 @@ func (c CreateMachine) ContainerConfig() ContainerConfig {
 }
 
 type Error struct {
-	Code    string            `json:"code"`
-	Message string            `json:"message"`
-	Receipt *OperationReceipt `json:"receipt,omitempty"`
+	Code     string            `json:"code"`
+	Message  string            `json:"message"`
+	Receipt  *OperationReceipt `json:"receipt,omitempty"`
+	Delivery string            `json:"delivery,omitempty"`
+	Retry    *bool             `json:"retry,omitempty"`
 }
 
 type Transfer struct {

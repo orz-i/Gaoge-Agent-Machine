@@ -79,6 +79,7 @@ func (o DesktopScreenshotOptions) Validate() error {
 // DesktopScreenshotResult combines the PNG body with metadata from HTTP headers.
 type DesktopScreenshotResult struct {
 	PNG           []byte
+	ObservationID string
 	Width         int
 	Height        int
 	DisplayID     string

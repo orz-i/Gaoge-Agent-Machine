@@ -274,8 +274,12 @@
       "properties": {
         "code": { "type": "string" },
         "message": { "type": "string" },
-        "receipt": { "$ref": "#/$defs/OperationReceipt" }
-      }
+        "receipt": { "$ref": "#/$defs/OperationReceipt" },
+        "delivery": { "type": "string", "enum": ["not_delivered"] },
+        "retry": { "type": "boolean", "const": false }
+      },
+      "if": { "required": ["delivery"] },
+      "then": { "required": ["retry"], "not": { "properties": { "code": { "const": "outcome_unknown" } } } }
     },
     "Transfer": {
       "type": "object",
@@ -425,6 +429,176 @@
         "displayId": { "type": "string" }
       }
     },
+    "DesktopHeaderID": {
+      "type": "string", "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]{1,256}$"
+    },
+    "DesktopSingleKey": {
+      "type": "string", "pattern": "^([a-z0-9]|enter|return|tab|backspace|escape|esc|left|right|up|down|home|end|delete|insert|pageup|pagedown|space|f([1-9]|1[0-2]))$"
+    },
+    "DesktopActionSpec": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["click", "type", "key", "invoke", "set_value"] },
+        "coordSpace": { "type": "string", "const": "frame" },
+        "button": { "type": "string", "enum": ["left", "right", "middle"] },
+        "key": { "$ref": "#/$defs/DesktopSingleKey" },
+        "mode": { "type": "string", "const": "accessibility" }
+      },
+      "oneOf": [
+        { "properties": { "kind": { "const": "click" } }, "required": ["coordSpace", "button"], "maxProperties": 3 },
+        { "properties": { "kind": { "const": "type" } }, "maxProperties": 1 },
+        { "properties": { "kind": { "const": "key" } }, "required": ["key"], "maxProperties": 2 },
+        { "properties": { "kind": { "enum": ["invoke", "set_value"] } }, "required": ["mode"], "maxProperties": 2 }
+      ]
+    },
+    "DesktopProfile": {
+      "description": "Requirement syntax. One authorized candidate must cover every observation and exact action combination. A binding contains only the requested capabilities.",
+      "type": "object", "additionalProperties": false,
+      "required": ["target", "inputPolicy", "observations", "actions"],
+      "properties": {
+        "target": { "type": "string", "enum": ["managed", "interactive"] },
+        "inputPolicy": { "type": "string", "enum": ["isolated", "read_only", "targeted", "shared"] },
+        "appId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+        "observations": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "type": "string", "enum": ["screenshot", "windows", "tree"] },
+          "if": { "contains": { "const": "tree" } }, "then": { "contains": { "const": "windows" } }
+        },
+        "actions": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/DesktopActionSpec" } }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "target": { "const": "managed" } } },
+          "then": { "required": ["appId"] }, "else": { "not": { "required": ["appId"] } }
+        },
+        {
+          "if": { "properties": { "inputPolicy": { "const": "read_only" } } },
+          "then": { "properties": { "actions": { "maxItems": 0 } } },
+          "else": { "properties": { "actions": { "minItems": 1 } } }
+        }
+      ]
+    },
+    "DesktopSupportedProfile": {
+      "$ref": "#/$defs/DesktopProfile",
+      "description": "Restrictions on offers and bindings. A structurally valid requirement outside this set cannot be fulfilled.",
+      "allOf": [
+        {
+          "if": { "properties": { "target": { "const": "managed" } } },
+          "then": { "properties": { "inputPolicy": { "const": "isolated" } } },
+          "else": { "properties": { "inputPolicy": { "enum": ["read_only", "targeted", "shared"] } } }
+        },
+        {
+          "if": { "properties": { "inputPolicy": { "const": "targeted" } } },
+          "then": { "properties": {
+            "observations": { "contains": { "const": "tree" } },
+            "actions": { "items": { "required": ["mode"] } }
+          } },
+          "else": { "properties": {
+            "actions": { "items": { "not": { "required": ["mode"] }, "properties": { "button": { "const": "left" } } } }
+          } }
+        },
+        {
+          "if": { "properties": { "inputPolicy": { "enum": ["isolated", "shared"] } } },
+          "then": { "properties": { "observations": { "contains": { "const": "screenshot" } } } }
+        }
+      ]
+    },
+    "DesktopStrictCreate": {
+      "description": "POST desktops/strict. Send one Content-Digest field with sha-256 over the original body. Duplicate keys, case variants and null are forbidden throughout negotiated messages.",
+      "type": "object", "additionalProperties": false, "required": ["require"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 320, "maximum": 1920 },
+        "height": { "type": "integer", "minimum": 200, "maximum": 1080 },
+        "displayId": { "$ref": "#/$defs/DesktopHeaderID" },
+        "require": { "$ref": "#/$defs/DesktopProfile" }
+      },
+      "if": { "properties": { "require": { "properties": { "target": { "const": "managed" } } } } },
+      "then": { "required": ["width", "height"], "maxProperties": 3 },
+      "else": { "required": ["displayId"], "maxProperties": 2 }
+    },
+    "DesktopStrictDisplays": {
+      "description": "Distinct display IDs are required. Check the selected display and mapping against the session at runtime.",
+      "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/DesktopDisplay", "properties": {
+        "id": { "$ref": "#/$defs/DesktopHeaderID" }, "width": { "minimum": 1 }, "height": { "minimum": 1 },
+        "dpi": { "minimum": 0 }, "scaleFactor": { "minimum": 0 }
+      } }
+    },
+    "DesktopDiscovery": {
+      "type": "object", "additionalProperties": false, "required": ["desktops", "capabilities"],
+      "properties": {
+        "desktops": {
+          "type": "array", "items": {
+            "$ref": "#/$defs/DesktopSession",
+            "if": { "required": ["bound"] }, "then": { "properties": { "control": { "properties": { "token": { "const": "" } } } } }
+          }
+        },
+        "capabilities": { "type": "array", "items": { "$ref": "#/$defs/DesktopSupportedProfile" } },
+        "displays": { "$ref": "#/$defs/DesktopStrictDisplays" }
+      },
+      "if": { "properties": { "capabilities": { "contains": { "properties": { "target": { "const": "interactive" } } } } } },
+      "then": { "required": ["displays"], "properties": { "displays": { "minItems": 1 } } },
+      "else": { "properties": { "displays": { "maxItems": 0 } } }
+    },
+    "DesktopStrictAction": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "control_token", "expectedEpoch", "observationId"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["click", "type", "key", "invoke", "set_value"] },
+        "coordSpace": { "type": "string", "const": "frame" }, "button": { "type": "string", "const": "left" },
+        "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string", "maxLength": 4096, "pattern": "^[^\\x00]*$", "description": "At most 4096 bytes in UTF-8. Empty text is explicit." },
+        "key": { "$ref": "#/$defs/DesktopSingleKey" }, "mode": { "type": "string", "const": "accessibility" },
+        "windowId": { "$ref": "#/$defs/DesktopHeaderID", "maxLength": 128 },
+        "ref": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "control_token": { "$ref": "#/$defs/DesktopHeaderID" }, "expectedEpoch": { "type": "integer", "minimum": 1 },
+        "observationId": { "$ref": "#/$defs/DesktopHeaderID" }
+      },
+      "oneOf": [
+        { "properties": { "kind": { "const": "click" } }, "required": ["coordSpace", "button", "x", "y"], "maxProperties": 8 },
+        { "properties": { "kind": { "const": "type" } }, "required": ["text"], "maxProperties": 5 },
+        { "properties": { "kind": { "const": "key" } }, "required": ["key"], "maxProperties": 5 },
+        { "properties": { "kind": { "const": "invoke" } }, "required": ["mode", "windowId", "ref"], "maxProperties": 7 },
+        { "properties": { "kind": { "const": "set_value" } }, "required": ["mode", "windowId", "ref", "text"], "maxProperties": 8 }
+      ]
+    },
+    "DesktopStrictControl": {
+      "type": "object", "additionalProperties": false, "required": ["owner", "expectedEpoch"],
+      "properties": {
+        "owner": { "type": "string", "enum": ["manual", "agent"] },
+        "expectedEpoch": { "type": "integer", "minimum": 1 }, "control_token": { "$ref": "#/$defs/DesktopHeaderID" }
+      },
+      "if": { "properties": { "owner": { "const": "agent" } } }, "then": { "required": ["control_token"] }
+    },
+    "DesktopStrictSession": {
+      "description": "Complete 201 response for a negotiated desktop. Verify the machine, expiry, requested binding and display against the original request and discovery.",
+      "$ref": "#/$defs/DesktopSession", "required": ["bound"],
+      "properties": { "desktopLocked": { "const": false } },
+      "if": { "properties": { "bound": { "properties": { "inputPolicy": { "const": "read_only" } } } } },
+      "else": {
+        "required": ["observationNeeded"],
+        "properties": {
+          "control": { "properties": { "token": { "$ref": "#/$defs/DesktopHeaderID" } } },
+          "controlOwner": { "const": "agent" }, "controlEpoch": { "const": 1 }, "observationNeeded": { "const": true }
+        }
+      }
+    },
+    "DesktopStrictControlResult": {
+      "$ref": "#/$defs/DesktopControlResult", "required": ["mode", "token"],
+      "properties": {
+        "id": { "pattern": ".+" }, "mode": { "enum": ["agent", "manual"] }, "token": { "$ref": "#/$defs/DesktopHeaderID" },
+        "controlEpoch": { "minimum": 2 }, "observationNeeded": { "const": true }
+      },
+      "if": { "properties": { "mode": { "const": "manual" } } },
+      "then": { "properties": { "controlOwner": { "const": "manual" } } },
+      "else": { "properties": { "controlOwner": { "const": "agent" } } }
+    },
+    "DesktopStrictActionResult": {
+      "description": "Only a 200 JSON response matching the submitted action, observation and lease can indicate success.",
+      "$ref": "#/$defs/DesktopActionResult", "required": ["delivery", "retry"], "properties": { "ok": { "const": true } }
+    },
+    "DesktopStrictError": {
+      "$ref": "#/$defs/Error",
+      "if": { "properties": { "code": { "const": "outcome_unknown" } } }, "then": { "required": ["retry"] }
+    },
     "DesktopControl": {
       "type": "object",
       "additionalProperties": false,
@@ -443,10 +617,33 @@
         "machine_id": { "type": "string" },
         "kind": { "type": "string" },
         "expires_at": { "type": "string", "format": "date-time" },
+        "bound": { "$ref": "#/$defs/DesktopSupportedProfile" },
         "control": { "$ref": "#/$defs/DesktopControl" },
         "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
         "displayId": { "type": "string" }, "displays": { "type": "array", "items": { "$ref": "#/$defs/DesktopDisplay" } },
         "activeWindow": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "desktopLocked": { "type": "boolean" }
+      },
+      "if": { "required": ["bound"] },
+      "then": {
+        "required": ["displayId", "width", "height"],
+        "properties": {
+          "id": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }, "machine_id": { "minLength": 1 }, "kind": { "const": "desktop" },
+          "expires_at": { "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$" },
+          "displayId": { "$ref": "#/$defs/DesktopHeaderID" }, "displays": { "$ref": "#/$defs/DesktopStrictDisplays" },
+          "width": { "minimum": 1 }, "height": { "minimum": 1 }
+        },
+        "if": { "properties": { "bound": { "properties": { "inputPolicy": { "const": "read_only" } } } } },
+        "then": {
+          "properties": { "control": { "properties": { "mode": { "const": "read_only" }, "token": { "const": "" } } } },
+          "not": { "anyOf": [{ "required": ["controlOwner"] }, { "required": ["controlEpoch"] }, { "required": ["observationNeeded"] }] }
+        },
+        "else": {
+          "required": ["controlOwner", "controlEpoch"], "properties": { "controlEpoch": { "minimum": 1 } },
+          "oneOf": [
+            { "properties": { "controlOwner": { "const": "agent" }, "control": { "properties": { "mode": { "const": "agent" } } } } },
+            { "properties": { "controlOwner": { "const": "manual" }, "control": { "properties": { "mode": { "const": "manual" } } } } }
+          ]
+        }
       }
     },
     "DesktopAction": {
@@ -528,7 +725,20 @@
       "type": "object", "additionalProperties": false, "required": ["ok", "controlOwner", "controlEpoch", "observationNeeded", "displayId", "width", "height"],
       "properties": {
         "ok": { "type": "boolean" }, "method": { "type": "string", "enum": ["accessibility", "background", "input", "window", "session"] }, "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
+        "delivery": { "type": "string", "enum": ["verified", "unverified", "not_delivered"] }, "retry": { "type": "boolean", "const": false },
         "displayId": { "type": "string" }, "activeWindow": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "desktopLocked": { "type": "boolean" }
+      },
+      "if": { "anyOf": [{ "required": ["delivery"] }, { "required": ["retry"] }] },
+      "then": {
+        "required": ["method", "delivery", "retry"],
+        "properties": {
+          "method": { "enum": ["input", "accessibility"] }, "controlOwner": { "enum": ["agent", "manual"] },
+          "controlEpoch": { "minimum": 1 }, "observationNeeded": { "const": true }, "desktopLocked": { "const": false },
+          "displayId": { "$ref": "#/$defs/DesktopHeaderID" }, "width": { "minimum": 1 }, "height": { "minimum": 1 }
+        },
+        "if": { "properties": { "ok": { "const": true } } },
+        "then": { "properties": { "delivery": { "enum": ["verified", "unverified"] } } },
+        "else": { "properties": { "delivery": { "const": "not_delivered" } } }
       }
     },
     "DesktopGesture": {

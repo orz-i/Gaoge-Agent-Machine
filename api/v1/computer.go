@@ -138,6 +138,7 @@ type DesktopControl struct {
 
 type DesktopSession struct {
 	ComputerSession
+	Bound             *DesktopProfile  `json:"bound,omitempty"`
 	Control           DesktopControl   `json:"control"`
 	ControlOwner      string           `json:"controlOwner,omitempty"`
 	ControlEpoch      uint64           `json:"controlEpoch,omitempty"`
@@ -270,6 +271,8 @@ type DesktopSnapshot struct {
 type DesktopActionResult struct {
 	OK                bool   `json:"ok"`
 	Method            string `json:"method,omitempty"`
+	Delivery          string `json:"delivery,omitempty"`
+	Retry             *bool  `json:"retry,omitempty"` // Explicit false on a negotiated response.
 	ControlOwner      string `json:"controlOwner"`
 	ControlEpoch      uint64 `json:"controlEpoch"`
 	ObservationNeeded bool   `json:"observationNeeded"`

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -31,8 +32,22 @@ type schemaDefEntry struct {
 	MaxItems             *int                      `json:"maxItems"`
 	Minimum              *int                      `json:"minimum"`
 	Maximum              *int                      `json:"maximum"`
+	MinLength            int                       `json:"minLength"`
 	MaxLength            *int                      `json:"maxLength"`
 	Format               string                    `json:"format"`
+	Const                any                       `json:"const"`
+	Pattern              string                    `json:"pattern"`
+	MaxProperties        *int                      `json:"maxProperties"`
+	MinItems             int                       `json:"minItems"`
+	UniqueItems          bool                      `json:"uniqueItems"`
+	Contains             *schemaDefEntry           `json:"contains"`
+	If                   *schemaDefEntry           `json:"if"`
+	Then                 *schemaDefEntry           `json:"then"`
+	Else                 *schemaDefEntry           `json:"else"`
+	Not                  *schemaDefEntry           `json:"not"`
+	OneOf                []schemaDefEntry          `json:"oneOf"`
+	AnyOf                []schemaDefEntry          `json:"anyOf"`
+	AllOf                []schemaDefEntry          `json:"allOf"`
 }
 
 func jsonFieldNames(t reflect.Type) []string {
@@ -138,6 +153,12 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.BrowserGesture{},
 		v1.BrowserActionResult{},
 		v1.DesktopCreate{},
+		v1.DesktopStrictCreate{},
+		v1.DesktopProfile{},
+		v1.DesktopActionSpec{},
+		v1.DesktopStrictAction{},
+		v1.DesktopStrictControl{},
+		v1.DesktopDiscovery{},
 		v1.DesktopControl{},
 		v1.DesktopSession{},
 		v1.DesktopAction{},
@@ -239,21 +260,48 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 	}
 }
 
-// validateExtensionSchema checks the schema keywords used by the new operation
-// fields without adding a runtime dependency to the protocol package.
+// validateExtensionSchema checks the subset used by the extension fixtures
+// without adding a runtime dependency to the protocol package.
 func validateExtensionSchema(doc schemaDoc, rule schemaDefEntry, value any) error {
 	if rule.Ref != "" {
 		def, ok := doc.Defs[strings.TrimPrefix(rule.Ref, "#/$defs/")]
 		if !ok {
 			return fmt.Errorf("unknown reference %q", rule.Ref)
 		}
-		return validateExtensionSchema(doc, def, value)
+		if err := validateExtensionSchema(doc, def, value); err != nil {
+			return err
+		}
+	}
+	if err := validateSchemaConditions(doc, rule, value); err != nil {
+		return err
+	}
+	if rule.Const != nil && !reflect.DeepEqual(rule.Const, value) {
+		return fmt.Errorf("expected %v", rule.Const)
+	}
+	// Conditional subschemas can constrain properties, items and values without
+	// repeating the type already checked by their enclosing definition.
+	if rule.Type == nil {
+		switch value.(type) {
+		case map[string]any:
+			rule.Type = "object"
+		case []any:
+			rule.Type = "array"
+		case string:
+			rule.Type = "string"
+		case float64:
+			rule.Type = "number"
+		default:
+			return nil
+		}
 	}
 	switch rule.Type {
 	case "object":
 		obj, ok := value.(map[string]any)
 		if !ok {
 			return fmt.Errorf("expected object, got %T", value)
+		}
+		if rule.MaxProperties != nil && len(obj) > *rule.MaxProperties {
+			return fmt.Errorf("too many properties")
 		}
 		for _, name := range rule.Required {
 			if _, ok := obj[name]; !ok {
@@ -274,13 +322,25 @@ func validateExtensionSchema(doc schemaDoc, rule schemaDefEntry, value any) erro
 		}
 	case "array":
 		items, ok := value.([]any)
-		if !ok || rule.MaxItems != nil && len(items) > *rule.MaxItems {
+		if !ok || len(items) < rule.MinItems || rule.MaxItems != nil && len(items) > *rule.MaxItems {
 			return fmt.Errorf("invalid array")
 		}
-		for _, item := range items {
-			if err := validateExtensionSchema(doc, *rule.Items, item); err != nil {
-				return err
+		found := rule.Contains == nil
+		for i, item := range items {
+			if rule.Items != nil {
+				if err := validateExtensionSchema(doc, *rule.Items, item); err != nil {
+					return err
+				}
 			}
+			if !found && validateExtensionSchema(doc, *rule.Contains, item) == nil {
+				found = true
+			}
+			if rule.UniqueItems && slices.ContainsFunc(items[:i], func(v any) bool { return reflect.DeepEqual(v, item) }) {
+				return fmt.Errorf("duplicate array item")
+			}
+		}
+		if !found {
+			return fmt.Errorf("missing required array item")
 		}
 	case "boolean":
 		if _, ok := value.(bool); !ok {
@@ -298,8 +358,12 @@ func validateExtensionSchema(doc schemaDoc, rule schemaDefEntry, value any) erro
 		}
 	case "string":
 		text, ok := value.(string)
-		if !ok || rule.MaxLength != nil && utf8.RuneCountInString(text) > *rule.MaxLength || len(rule.Enum) > 0 && !slices.Contains(rule.Enum, text) {
+		length := utf8.RuneCountInString(text)
+		if !ok || length < rule.MinLength || rule.MaxLength != nil && length > *rule.MaxLength || len(rule.Enum) > 0 && !slices.Contains(rule.Enum, text) {
 			return fmt.Errorf("invalid string")
+		}
+		if rule.Pattern != "" && !regexp.MustCompile(rule.Pattern).MatchString(text) {
+			return fmt.Errorf("string violates %s", rule.Pattern)
 		}
 		if rule.Format == "date-time" {
 			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
@@ -308,6 +372,41 @@ func validateExtensionSchema(doc schemaDoc, rule schemaDefEntry, value any) erro
 		}
 	default:
 		return fmt.Errorf("unsupported extension schema type %v", rule.Type)
+	}
+	return nil
+}
+
+func validateSchemaConditions(doc schemaDoc, rule schemaDefEntry, value any) error {
+	for _, cond := range rule.AllOf {
+		if err := validateExtensionSchema(doc, cond, value); err != nil {
+			return err
+		}
+	}
+	if rule.Not != nil && validateExtensionSchema(doc, *rule.Not, value) == nil {
+		return fmt.Errorf("matched forbidden schema")
+	}
+	if rule.If != nil {
+		branch := rule.Then
+		if validateExtensionSchema(doc, *rule.If, value) != nil {
+			branch = rule.Else
+		}
+		if branch != nil {
+			if err := validateExtensionSchema(doc, *branch, value); err != nil {
+				return err
+			}
+		}
+	}
+	count := func(options []schemaDefEntry) int {
+		matches := 0
+		for _, option := range options {
+			if validateExtensionSchema(doc, option, value) == nil {
+				matches++
+			}
+		}
+		return matches
+	}
+	if rule.OneOf != nil && count(rule.OneOf) != 1 || rule.AnyOf != nil && count(rule.AnyOf) == 0 {
+		return fmt.Errorf("schema alternatives did not match")
 	}
 	return nil
 }
@@ -391,6 +490,13 @@ func TestV1ExtensionsPreserveLegacyJSON(t *testing.T) {
 		{v1.PatchFileRequest{Path: "file", OldText: "old", NewText: "new"}, `{"path":"file","old_text":"old","new_text":"new"}`},
 		{v1.PatchFileResponse{Path: "file", Replacements: 1, Bytes: 3}, `{"path":"file","replacements":1,"bytes":3}`},
 		{v1.Transfer{Bytes: 3}, `{"bytes":3}`},
+		{v1.DesktopCreate{}, `{}`},
+		{v1.DesktopCreate{Width: 800, Height: 600}, `{"width":800,"height":600}`},
+		{v1.DesktopControl{Mode: "agent", Token: "t1"}, `{"mode":"agent","token":"t1"}`},
+		{v1.DesktopAction{Kind: "click", ControlToken: "t1"}, `{"control_token":"t1","kind":"click"}`},
+		{v1.DesktopSession{Control: v1.DesktopControl{Mode: "agent"}}, `{"id":"","machine_id":"","kind":"","expires_at":"","control":{"mode":"agent","token":""}}`},
+		{v1.DesktopActionResult{OK: true}, `{"ok":true,"controlOwner":"","controlEpoch":0,"observationNeeded":false,"displayId":"","width":0,"height":0}`},
+		{v1.Error{Code: "outcome_unknown", Message: "timeout"}, `{"code":"outcome_unknown","message":"timeout"}`},
 	} {
 		data, err := json.Marshal(tc.value)
 		if err != nil || string(data) != tc.want {
