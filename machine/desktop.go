@@ -16,6 +16,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/moby/moby/api/types/container"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/control"
 )
 
 const (
@@ -47,6 +50,10 @@ type Desktop struct {
 	lifetime        context.Context
 	cancelTransport context.CancelFunc
 
+	// The legacy command stream is serialized by this one gate, also used
+	// by the lease when the desktop is published. The negotiated driver
+	// owns its gate separately and uses mu only for short PTY transitions.
+	legacy   *legacyGuestGate
 	mu       sync.Mutex
 	nextID   uint64
 	closed   bool
@@ -62,12 +69,14 @@ type desktopLine struct {
 }
 
 type desktopMessage struct {
-	Type  string `json:"type"`
-	ID    uint64 `json:"id"`
-	OK    bool   `json:"ok,omitempty"`
-	Error string `json:"error,omitempty"`
-	Chunk int    `json:"chunk,omitempty"`
-	Data  string `json:"data,omitempty"`
+	Type     string `json:"type"`
+	ID       uint64 `json:"id,omitempty"`
+	OK       bool   `json:"ok,omitempty"`
+	Stopped  bool   `json:"stopped,omitempty"`
+	Released bool   `json:"released,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Chunk    int    `json:"chunk,omitempty"`
+	Data     string `json:"data,omitempty"`
 }
 
 type desktopRequest struct {
@@ -127,12 +136,14 @@ func (d *Docker) StartDesktop(ctx context.Context, id string, opts DesktopOption
 	}, d.StartTerminal)
 }
 
+type desktopTerminalStart func(context.Context, string, Command, TerminalSize) (*ContainerTerminal, error)
+
 func startContainerDesktopWith(
 	ctx context.Context,
 	id string,
 	opts DesktopOptions,
 	verifyDesktop func(ctx context.Context, id string) error,
-	startTerminal func(ctx context.Context, id string, req Command, size TerminalSize) (*ContainerTerminal, error),
+	startTerminal desktopTerminalStart,
 ) (*Desktop, error) {
 	opts, err := normalizeDesktopOptions(opts)
 	if err != nil {
@@ -145,11 +156,29 @@ func startContainerDesktopWith(
 		return nil, err
 	}
 
+	s, err := startDesktopWorker(ctx, id, opts, desktopWorkerCommand(opts, "", ""), startTerminal, (*Desktop).waitReady)
+	if err == nil {
+		go s.closeOnCancel()
+	}
+	return s, err
+}
+
+func desktopWorkerCommand(opts DesktopOptions, app, nonce string) Command {
+	w, h := strconv.Itoa(opts.Width), strconv.Itoa(opts.Height)
+	if app != "" {
+		return Command{Args: []string{
+			"/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
+			"/usr/local/bin/node", "-e", desktopGuestWorker, w, h, app, nonce,
+		}}
+	}
 	serverArgs := fmt.Sprintf("-screen 0 %dx%dx24 -nolisten tcp", opts.Width, opts.Height)
-	cmd := Command{Args: []string{
+	return Command{Args: []string{
 		"/usr/bin/xvfb-run", "--auto-servernum", "--server-args", serverArgs,
-		"node", "-e", desktopGuestWorker, strconv.Itoa(opts.Width), strconv.Itoa(opts.Height),
+		"node", "-e", desktopLegacyWorker, w, h,
 	}}
+}
+
+func startDesktopWorker(ctx context.Context, id string, opts DesktopOptions, cmd Command, startTerminal desktopTerminalStart, ready func(*Desktop, context.Context) error) (*Desktop, error) {
 	// Startup is cancellable, but once ready the desktop owns its transport.
 	// Parent expiry requests a graceful close before cancelling the PTY;
 	// otherwise Xvfb's private scratch and Xauthority cleanup is bypassed.
@@ -169,18 +198,25 @@ func startContainerDesktopWith(
 		lines: make(chan desktopLine, 16), stopRead: make(chan struct{}),
 	}
 	go s.readOutput()
-	if err := s.waitReady(startupCtx); err != nil {
-		return nil, errors.Join(err, s.abort())
+	if err := ready(s, startupCtx); err != nil {
+		return nil, s.rollback(err)
 	}
 	if !stopStartup() || startupCtx.Err() != nil {
 		err := startupCtx.Err()
 		if err == nil {
 			err = context.Canceled
 		}
-		return nil, errors.Join(err, s.abort())
+		return nil, s.rollback(err)
 	}
-	go s.closeOnCancel()
 	return s, nil
+}
+
+func (s *Desktop) rollback(cause error) error {
+	// Startup owns the unpublished transport exclusively.
+	if err := s.finishLocked(nil); err != nil {
+		return errors.Join(cause, &DesktopCleanupError{Err: err})
+	}
+	return cause
 }
 
 func (s *Desktop) waitReady(ctx context.Context) error {
@@ -191,9 +227,13 @@ func (s *Desktop) waitReady(ctx context.Context) error {
 		}
 		switch msg.Type {
 		case "ready":
+			s.legacy = newLegacyGuestGate()
+			s.term.writeMu.Lock()
+			s.term.writeTimeout = 250 * time.Millisecond
+			s.term.writeMu.Unlock()
 			return nil
 		case "fatal":
-			return fmt.Errorf("start desktop worker: %s", nonempty(msg.Error, "guest worker failed"))
+			return fmt.Errorf("start desktop worker: %w", s.legacyFailure(msg))
 		}
 	}
 }
@@ -235,26 +275,31 @@ func (s *Desktop) readOutput() {
 	}
 }
 
+func (s *Desktop) readLine(ctx context.Context) (string, error) {
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case line, ok := <-s.lines:
+		if !ok {
+			return "", io.EOF
+		}
+		return line.text, line.err
+	}
+}
+
 func (s *Desktop) readMessage(ctx context.Context) (desktopMessage, error) {
 	for {
-		select {
-		case <-ctx.Done():
-			return desktopMessage{}, ctx.Err()
-		case line, ok := <-s.lines:
-			if !ok {
-				return desktopMessage{}, io.EOF
-			}
-			if line.err != nil {
-				return desktopMessage{}, line.err
-			}
-			var msg desktopMessage
-			if err := json.Unmarshal([]byte(line.text), &msg); err != nil {
-				// xvfb-run may print a diagnostic before the worker reports a
-				// structured startup failure. It is never treated as a command.
-				continue
-			}
-			return msg, nil
+		line, err := s.readLine(ctx)
+		if err != nil {
+			return desktopMessage{}, err
 		}
+		var msg desktopMessage
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			// xvfb-run may print a diagnostic before the worker reports a
+			// structured startup failure. It is never treated as a command.
+			continue
+		}
+		return msg, nil
 	}
 }
 
@@ -291,62 +336,30 @@ func normalizeDesktopKey(key string) (string, error) {
 
 // Click sends a left click at a coordinate inside the bounded Xvfb screen.
 func (s *Desktop) Click(ctx context.Context, x, y int) error {
-	if x < 0 || y < 0 || x >= s.width || y >= s.height {
-		return errors.New("desktop click is outside the screen")
-	}
 	return s.command(ctx, desktopRequest{Op: "click", X: x, Y: y})
 }
 
 // Type sends bounded UTF-8 text to the focused X11 window.
 func (s *Desktop) Type(ctx context.Context, value string) error {
-	if err := validateDesktopText(value); err != nil {
-		return err
-	}
 	return s.command(ctx, desktopRequest{Op: "type", Text: value})
 }
 
 // Key sends one allowlisted ordinary key, never a key combination or xdotool
 // expression.
 func (s *Desktop) Key(ctx context.Context, key string) error {
-	key, err := normalizeDesktopKey(key)
-	if err != nil {
-		return err
-	}
 	return s.command(ctx, desktopRequest{Op: "key", Key: key})
 }
 
 func (s *Desktop) command(ctx context.Context, request desktopRequest) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.lifetime.Err() != nil {
-		return ErrClosed
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	request.ID = s.nextID + 1
-	if request.ID == 0 {
-		return errors.New("desktop request ID exhausted")
-	}
-	s.nextID = request.ID
-	encoded, err := json.Marshal(request)
+	op, done, err := control.Operation(ctx, s.lifetime, s.legacy.gate, control.InheritRequest)
 	if err != nil {
 		return err
 	}
-	encoded = append(encoded, '\n')
-	if _, err := s.term.Write(encoded); err != nil {
-		return s.failRequestLocked(fmt.Errorf("send desktop control: %w", err))
+	defer done()
+	if s.legacy.lease.GuestControlled() {
+		return ErrDesktopControlDenied
 	}
-	msg, err := s.waitResult(ctx, request.ID)
-	if err != nil {
-		return s.failRequestLocked(err)
-	}
-	if !msg.OK {
-		return errors.New(nonempty(msg.Error, "desktop command failed"))
-	}
-	return nil
+	return s.executeLegacy(op, request, func(send func() error) error { return send() })
 }
 
 func (s *Desktop) waitResult(ctx context.Context, id uint64) (desktopMessage, error) {
@@ -361,12 +374,18 @@ func (s *Desktop) waitResult(ctx context.Context, id uint64) (desktopMessage, er
 }
 
 func (s *Desktop) readResponse(ctx context.Context, id uint64) (desktopMessage, error) {
-	msg, err := s.readMessage(ctx)
+	// Only startup may contain xvfb-run diagnostics. Never skip a damaged
+	// command receipt or accept duplicate fields as proof of release.
+	line, err := s.readLine(ctx)
 	if err != nil {
 		return desktopMessage{}, err
 	}
+	var msg desktopMessage
+	if err := v1.DecodeDesktopJSON([]byte(line), &msg); err != nil {
+		return desktopMessage{}, err
+	}
 	if msg.Type == "fatal" {
-		return desktopMessage{}, errors.New(nonempty(msg.Error, "desktop worker failed"))
+		return desktopMessage{}, s.legacyFailure(msg)
 	}
 	if msg.ID != id {
 		return desktopMessage{}, errors.New("desktop protocol request ID mismatch")
@@ -374,25 +393,30 @@ func (s *Desktop) readResponse(ctx context.Context, id uint64) (desktopMessage, 
 	return msg, nil
 }
 
+// A fatal receipt is the worker's last message. Give xvfb-run a bounded
+// chance to clean up its display and Xauthority before forcing PTY shutdown.
+func (s *Desktop) legacyFailure(msg desktopMessage) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return errors.Join(errors.New(nonempty(msg.Error, "desktop worker failed")), s.waitExit(ctx))
+}
+
 // A dispatched request is never replayed after a transport or protocol failure.
 // Closing the PTY does not prove whether the guest applied the requested input.
 func (s *Desktop) failRequestLocked(err error) error {
-	return errors.Join(ErrOutcomeUnknown, err, s.abortLocked())
+	return s.finishLocked(errors.Join(ErrOutcomeUnknown, err))
 }
 
 // Screenshot captures the complete private display and returns PNG bytes.
 func (s *Desktop) Screenshot(ctx context.Context) ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.lifetime.Err() != nil {
-		return nil, ErrClosed
-	}
-	if err := ctx.Err(); err != nil {
+	op, done, err := control.Operation(ctx, s.lifetime, s.legacy.gate, control.InheritRequest)
+	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer done()
+	ctx, cancel := context.WithTimeout(op, 15*time.Second)
 	defer cancel()
-	id, err := s.writeRequestLocked(ctx, "screenshot")
+	id, err := s.writeRequestLocked(ctx, desktopRequest{Op: "screenshot"})
 	if err != nil {
 		if errors.Is(err, ErrOutcomeUnknown) {
 			return nil, s.failRequestLocked(err)
@@ -444,80 +468,77 @@ func appendDesktopChunk(image []byte, chunk int, msg desktopMessage) ([]byte, er
 	return append(image, data...), nil
 }
 
-func (s *Desktop) writeRequestLocked(ctx context.Context, op string) (uint64, error) {
+func (s *Desktop) writeRequestLocked(ctx context.Context, req desktopRequest) (uint64, error) {
 	if s.closed {
 		return 0, ErrClosed
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	id := s.nextID + 1
-	if id == 0 {
+	if s.nextID >= 1<<53-1 {
 		return 0, errors.New("desktop request ID exhausted")
 	}
-	s.nextID = id
-	request, err := json.Marshal(desktopRequest{ID: id, Op: op})
+	s.nextID++
+	req.ID = s.nextID
+	request, err := json.Marshal(req)
 	if err != nil {
 		return 0, err
 	}
 	if _, err = s.term.Write(append(request, '\n')); err != nil {
 		return 0, fmt.Errorf("%w: send desktop control: %w", ErrOutcomeUnknown, err)
 	}
-	return id, nil
+	return req.ID, nil
 }
 
-func (s *Desktop) abort() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.abortLocked()
-}
-
-func (s *Desktop) abortLocked() error {
+func (s *Desktop) finishLocked(err error) error {
 	if s.closed {
 		return s.closeErr
 	}
 	s.closed = true
+	s.closeErr = s.finish(err)
+	return s.closeErr
+}
+
+func (s *Desktop) finish(err error) error {
 	s.stopOnce.Do(func() { close(s.stopRead) })
 	defer s.cancelTransport()
-	s.closeErr = s.term.Close()
-	return s.closeErr
+	return errors.Join(err, s.term.Close())
+}
+
+func (s *Desktop) waitExit(ctx context.Context) error {
+	result, err := s.term.Wait(ctx)
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 || result.Cancelled || result.Signal != "" {
+		return fmt.Errorf("desktop worker exited with status %d (cancelled=%t signal=%s)", result.ExitCode, result.Cancelled, result.Signal)
+	}
+	return nil
 }
 
 // Close asks the guest worker to exit normally so xvfb-run can remove its
 // private Xauthority file and stop the owned Xvfb server. It falls back to the
 // supervised PTY cancellation if the worker does not finish promptly.
 func (s *Desktop) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	<-s.legacy.gate
+	defer func() { s.legacy.gate <- struct{}{} }()
 	if s.closed {
 		return s.closeErr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	id, err := s.writeRequestLocked(ctx, "close")
+	id, err := s.writeRequestLocked(ctx, desktopRequest{Op: "close"})
 	if err == nil {
 		var msg desktopMessage
 		msg, err = s.waitResult(ctx, id)
-		if err == nil && !msg.OK {
+		if err == nil && msg != (desktopMessage{Type: "result", ID: id, OK: true}) {
 			err = errors.New(nonempty(msg.Error, "desktop worker close failed"))
 		}
 	}
 	if err == nil {
-		result, waitErr := s.term.Wait(ctx)
-		if waitErr != nil {
-			err = waitErr
-		} else if result.ExitCode != 0 {
-			err = fmt.Errorf("desktop worker exited with status %d", result.ExitCode)
-		}
+		err = s.waitExit(ctx)
 	}
-	s.closed = true
-	s.stopOnce.Do(func() { close(s.stopRead) })
-	defer s.cancelTransport()
 	// A process exit alone does not prove the graphical cleanup ran.
 	// Preserve a failed graceful-close exchange even when the PTY stopped.
-	s.closeErr = errors.Join(err, s.term.Close())
-	return s.closeErr
+	return s.finishLocked(err)
 }
-
-// desktopGuestWorker runs inside xvfb-run. All external tools receive fixed
-// argv vectors; caller data is parsed as JSON and passed as a single argument.

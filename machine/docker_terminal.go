@@ -19,17 +19,18 @@ const guestCapabilityLabel = "org.gaoge.gam.guest"
 // ContainerTerminal is a live, connection-scoped PTY supervised by the GAM
 // guest. It shares Local's Terminal operations but carries its own transport.
 type ContainerTerminal struct {
-	transport containerTerminalTransport
-	ctx       context.Context
-	cancel    context.CancelFunc
-	writeMu   sync.Mutex
-	closeOnce sync.Once
-	closeErr  error
-	output    *io.PipeReader
-	frames    *io.PipeReader
-	done      chan struct{}
-	result    ProcessResult
-	waitErr   error
+	transport    containerTerminalTransport
+	ctx          context.Context
+	cancel       context.CancelFunc
+	writeMu      sync.Mutex
+	writeTimeout time.Duration // protected by writeMu, set before strict desktop input
+	closeOnce    sync.Once
+	closeErr     error
+	output       *io.PipeReader
+	frames       *io.PipeReader
+	done         chan struct{}
+	result       ProcessResult
+	waitErr      error
 }
 
 type dockerTerminalTransport struct {
@@ -40,7 +41,10 @@ func (d *dockerTerminalTransport) WriteFrame(data []byte, deadline time.Duration
 	if err := d.attach.Conn.SetWriteDeadline(time.Now().Add(deadline)); err != nil {
 		return err
 	}
-	_, err := d.attach.Conn.Write(data)
+	n, err := d.attach.Conn.Write(data)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
 	return err
 }
 
@@ -56,6 +60,10 @@ func (d *dockerTerminalTransport) Close() error {
 }
 
 func (d *Docker) StartTerminal(ctx context.Context, id string, req Command, size TerminalSize) (*ContainerTerminal, error) {
+	return d.startTerminal(ctx, id, req, size, nil)
+}
+
+func (d *Docker) startTerminal(ctx context.Context, id string, req Command, size TerminalSize, beforeStart func(context.Context) error) (*ContainerTerminal, error) {
 	if len(req.Args) == 0 || req.Args[0] == "" || size.Rows == 0 || size.Cols == 0 {
 		return nil, errors.New("command and positive terminal size required")
 	}
@@ -80,6 +88,14 @@ func (d *Docker) StartTerminal(ctx context.Context, id string, req Command, size
 	if err != nil {
 		return nil, fmt.Errorf("%w: guest terminal attach: %w", ErrOutcomeUnknown, dockerError(err))
 	}
+	// The supervisor is attached to a specific run and still waiting for its
+	// first frame. A restart between inspection and exec must not launch a UI.
+	if beforeStart != nil {
+		if err := beforeStart(ctx); err != nil {
+			attach.Close()
+			return nil, err
+		}
+	}
 	return startContainerTerminalWithTransport(ctx, &dockerTerminalTransport{attach: attach}, req, size)
 }
 
@@ -96,7 +112,7 @@ func newContainerTerminalWithTransport(ctx context.Context, transport containerT
 	child, cancel := context.WithCancel(ctx)
 	frameReader, frameWriter := io.Pipe()
 	outReader, outWriter := io.Pipe()
-	t := &ContainerTerminal{transport: transport, ctx: child, cancel: cancel, output: outReader, frames: frameReader, done: make(chan struct{})}
+	t := &ContainerTerminal{transport: transport, ctx: child, cancel: cancel, output: outReader, frames: frameReader, done: make(chan struct{}), writeTimeout: 3 * time.Second}
 	go transport.ReadFrames(frameWriter)
 	go t.receive(outWriter)
 	return t
@@ -152,14 +168,7 @@ func (t *ContainerTerminal) receive(output *io.PipeWriter) {
 				}
 			}
 		case "exit":
-			if f.Result == nil {
-				t.waitErr = errors.Join(t.waitErr, ErrOutcomeUnknown)
-				return
-			}
-			t.result = *f.Result
-			if f.Error != "" {
-				t.waitErr = errors.Join(t.waitErr, errors.New(f.Error))
-			}
+			t.recordExit(scan.Bytes(), f)
 			return
 		case "error":
 			t.waitErr = errors.Join(t.waitErr, errors.New(f.Error))
@@ -170,6 +179,25 @@ func (t *ContainerTerminal) receive(output *io.PipeWriter) {
 		}
 	}
 	t.waitErr = errors.Join(t.waitErr, ErrOutcomeUnknown, scan.Err())
+}
+
+func (t *ContainerTerminal) recordExit(data []byte, f guestTerminalFrame) {
+	if f.Error != "" {
+		t.waitErr = errors.Join(t.waitErr, errors.New(f.Error))
+	}
+	// Both zero values describe a clean exit. Require the peer to actually
+	// report them, including on a close racing a terminal disconnect.
+	var wire struct {
+		Result struct {
+			ExitCode  *int  `json:"exit_code"`
+			Cancelled *bool `json:"cancelled"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil || f.Result == nil || wire.Result.ExitCode == nil || wire.Result.Cancelled == nil {
+		t.waitErr = errors.Join(t.waitErr, ErrOutcomeUnknown, errors.New("incomplete guest exit"), err)
+		return
+	}
+	t.result = *f.Result
 }
 
 func (t *ContainerTerminal) send(f guestTerminalFrame) error {
@@ -185,7 +213,7 @@ func (t *ContainerTerminal) send(f guestTerminalFrame) error {
 		return err
 	}
 	data = append(data, '\n')
-	return t.transport.WriteFrame(data, 3*time.Second)
+	return t.transport.WriteFrame(data, t.writeTimeout)
 }
 
 func (t *ContainerTerminal) Read(p []byte) (int, error) { return t.output.Read(p) }

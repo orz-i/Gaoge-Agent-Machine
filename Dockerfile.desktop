@@ -2,9 +2,9 @@
 # Keep the desktop tooling in its own image; the ordinary guest remains lean.
 ARG BASE_IMAGE=node:24-bookworm-slim
 FROM ${BASE_IMAGE}
-LABEL org.gaoge.gam.guest=1 org.gaoge.gam.desktop=1
+LABEL org.gaoge.gam.guest=1 org.gaoge.gam.desktop=1 org.gaoge.gam.desktop.worker=xvfb-1
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        scrot tk xauth xdotool xfonts-base xvfb \
+        fonts-noto-cjk idle-python3.11 python3-xlib scrot tk xauth xdotool xfonts-base xvfb \
     && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0555 gam /usr/local/bin/gam

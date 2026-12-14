@@ -30,10 +30,15 @@ func desktopProtocolSession(t *testing.T, cleanupErr error, messages ...desktopM
 	// A completed transport may still have buffered desktop responses. Its
 	// cached close error must survive a later protocol failure and abort.
 	term := &ContainerTerminal{closeErr: cleanupErr}
+	if len(messages) != 0 {
+		term.done = make(chan struct{})
+		close(term.done)
+	}
 	term.closeOnce.Do(func() {})
 	return &Desktop{
 		term: term, lifetime: context.Background(), cancelTransport: func() {},
-		width: 640, height: 480, lines: lines, stopRead: make(chan struct{}),
+		legacy: newLegacyGuestGate(),
+		width:  640, height: 480, lines: lines, stopRead: make(chan struct{}),
 	}
 }
 
