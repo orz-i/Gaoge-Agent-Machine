@@ -71,6 +71,9 @@ type WorkflowActions interface {
 	BrowseFiles(Target, string) error
 	OperateFile(FileCommand) error
 	CancelFiles()
+	ManageDesktop(DesktopCommand, string) error
+	ApplyDesktop(DesktopCommand, DesktopInput) error
+	HideDesktop()
 	SubmitTask(Target, string, string) (string, error)
 	TrackTask(Target, string) error
 	SelectTask(string)

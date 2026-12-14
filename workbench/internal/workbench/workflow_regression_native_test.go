@@ -93,15 +93,6 @@ func nativeClick(t *testing.T, tt *ui.Tester, label string) {
 	}
 }
 
-func nativeInput(t *testing.T, tt *ui.Tester, label, text string) {
-	t.Helper()
-	if err := tt.Focus(label); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(ui.Ctrl, ui.KeyA)
-	tt.Type(text)
-}
-
 func TestWorkflowRegressionNativeWorkspaceIntentsAndConfirmation(t *testing.T) {
 	state := ui.NewSignalFunc(nativeRegressionSnapshot(), nil)
 	actions := &nativeRegressionActions{}
@@ -144,12 +135,12 @@ func TestWorkflowRegressionNativeFilesLiteralPathsAndPatchIntent(t *testing.T) {
 	if !tt.HasText("a <b>#?%.txt") || !tt.HasText("m-<literal>&") {
 		t.Fatalf("literal identifiers = %q", tt.Texts())
 	}
-	nativeInput(t, tt, "目录路径", "src/文 #?%")
+	viewFill(t, tt, "目录路径", "src/文 #?%")
 	nativeClick(t, tt, "浏览目录")
 	if len(actions.browses) != 1 || actions.browses[0].path != "src/文 #?%" || actions.browses[0].target != state.Peek().Target() {
 		t.Fatalf("browse = %+v", actions.browses)
 	}
-	nativeInput(t, tt, "文件目标路径", "docs/a <b>#?%.txt")
+	viewFill(t, tt, "文件目标路径", "docs/a <b>#?%.txt")
 	nativeClick(t, tt, "删除文件/空目录…")
 	if len(actions.files) != 0 || !tt.HasText("docs/a <b>#?%.txt") || !tt.HasText("目录须为空") {
 		t.Fatalf("delete confirmation = %q", tt.Texts())
@@ -159,8 +150,8 @@ func TestWorkflowRegressionNativeFilesLiteralPathsAndPatchIntent(t *testing.T) {
 		t.Fatalf("file delete = %+v", actions.files)
 	}
 	nativeClick(t, tt, "精确补丁")
-	nativeInput(t, tt, "补丁原文", "old line")
-	nativeInput(t, tt, "补丁新文", "new line")
+	viewFill(t, tt, "补丁原文", "old line")
+	viewFill(t, tt, "补丁新文", "new line")
 	nativeClick(t, tt, "应用补丁…")
 	if len(actions.files) != 1 || !tt.HasText("docs/a <b>#?%.txt") || !tt.HasText("无法通过桌面撤销") {
 		t.Fatalf("patch confirmation = %q", tt.Texts())
@@ -211,8 +202,8 @@ func TestWorkflowRegressionNativeTaskArgvAndObservedExit(t *testing.T) {
 	if !tt.HasText("原始退出码：23") || !tt.HasText("stdout 5 / stderr 3") || !tt.HasText("不是完整服务端历史") {
 		t.Fatalf("task observation = %q", tt.Texts())
 	}
-	nativeInput(t, tt, "任务 JSON argv", `["program","argument with spaces","#?%"]`)
-	nativeInput(t, tt, "任务 cwd", "docs")
+	viewFill(t, tt, "任务 JSON argv", `["program","argument with spaces","#?%"]`)
+	viewFill(t, tt, "任务 cwd", "docs")
 	nativeClick(t, tt, "提交新任务")
 	if len(actions.submissions) != 1 || actions.submissions[0].cwd != "docs" || !strings.Contains(actions.submissions[0].argv, `"argument with spaces"`) || actions.submissions[0].target != snapshot.Target() {
 		t.Fatalf("task submission = %+v", actions.submissions)

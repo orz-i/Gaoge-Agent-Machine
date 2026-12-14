@@ -203,7 +203,7 @@ type acceptanceService struct {
 	waitErr             error // Read only after done closes.
 }
 
-func startAcceptanceService(t *testing.T, binary string) *acceptanceService {
+func startAcceptanceService(t *testing.T, binary string, extra ...string) *acceptanceService {
 	t.Helper()
 	absolute, err := filepath.Abs(binary)
 	if err != nil {
@@ -226,7 +226,8 @@ func startAcceptanceService(t *testing.T, binary string) *acceptanceService {
 			t.Errorf("close dedicated service log: %v", err)
 		}
 	})
-	s.cmd = exec.Command(absolute, "connect", "--local-only", "--workspace", s.workspace, "--state-dir", s.stateDir, "--local-listen", "127.0.0.1:0")
+	args := []string{"connect", "--local-only", "--workspace", s.workspace, "--state-dir", s.stateDir, "--local-listen", "127.0.0.1:0"}
+	s.cmd = exec.Command(absolute, append(args, extra...)...)
 	s.cmd.Dir, s.cmd.Stdout, s.cmd.Stderr = s.workspace, log, log
 	if err := s.cmd.Start(); err != nil {
 		t.Fatalf("start compiled gam connect --local-only: %v", err)
@@ -416,6 +417,17 @@ func acceptanceAPI(t *testing.T, profile Profile) (API, WorkflowAPI) {
 
 func acceptanceController(t *testing.T, ctx context.Context, profile Profile) (*Controller, <-chan struct{}) {
 	t.Helper()
+	c, updates := connectedController(t, ctx, profile)
+	s := acceptanceSnapshot(c)
+	if s.Status.Service != Running || s.Status.LocalAPI != Connected || s.Status.Tunnel != Stopped || s.Status.LastError != "" || s.MachineError != "" || len(s.Machines) != 1 || s.Machines[0].ID != "local" || s.Machines[0].Backend != "local" || s.Machines[0].State != "running" {
+		t.Fatalf("real workbench adapter did not list the local-only machine: %+v", s)
+	}
+	c.SelectMachine("local")
+	return c, updates
+}
+
+func connectedController(t *testing.T, ctx context.Context, profile Profile) (*Controller, <-chan struct{}) {
+	t.Helper()
 	updates := make(chan struct{}, 1)
 	c := NewController(ctx, func(Snapshot) {
 		select {
@@ -428,11 +440,6 @@ func acceptanceController(t *testing.T, ctx context.Context, profile Profile) (*
 		t.Fatal(err)
 	}
 	acceptanceWaitSnapshot(t, ctx, c, updates, func(s Snapshot) bool { return !s.MachinesAt.IsZero() })
-	s := acceptanceSnapshot(c)
-	if s.Status.Service != Running || s.Status.LocalAPI != Connected || s.Status.Tunnel != Stopped || s.Status.LastError != "" || s.MachineError != "" || len(s.Machines) != 1 || s.Machines[0].ID != "local" || s.Machines[0].Backend != "local" || s.Machines[0].State != "running" {
-		t.Fatalf("real workbench adapter did not list the local-only machine: %+v", s)
-	}
-	c.SelectMachine("local")
 	return c, updates
 }
 
@@ -454,7 +461,7 @@ func acceptanceWaitSnapshot(t *testing.T, parent context.Context, c *Controller,
 		select {
 		case <-updates:
 		case <-ctx.Done():
-			t.Fatalf("workbench controller did not publish the expected result: %v; snapshot=%+v", ctx.Err(), s)
+			t.Fatalf("workbench controller did not publish the expected result: %v (revision %d)", ctx.Err(), s.Revision)
 		}
 	}
 }
@@ -465,6 +472,7 @@ func closeAcceptanceController(t *testing.T, c *Controller) {
 	sess := c.session
 	c.mu.Unlock()
 	c.Close()
+	c.WaitDesktop()
 	if sess == nil {
 		return
 	}

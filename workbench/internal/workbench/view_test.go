@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,7 +11,9 @@ import (
 func TestWorkbenchNavigationView(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Keep this view-only test independent of the user's local GAM state.
-	tt := ui.NewTester(View(ctx), 1180, 780)
+	var cleanup sync.WaitGroup
+	t.Cleanup(cleanup.Wait)
+	tt := ui.NewTester(View(ctx, &cleanup), 1180, 780)
 	t.Cleanup(tt.Close)
 	if !tt.HasText("环境") || !tt.HasText("连接") || !tt.HasText("本地 API：未连接") {
 		t.Fatalf("initial native view texts = %q", tt.Texts())

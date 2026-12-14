@@ -86,7 +86,7 @@ func viewFill(t *testing.T, tt *ui.Tester, label, text string) {
 	if err := tt.Focus(label); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type(text)
 }
 

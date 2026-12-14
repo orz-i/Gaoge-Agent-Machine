@@ -33,6 +33,7 @@ type Controller struct {
 	tasks     *taskRunner
 	files     *fileManager
 	terminal  *terminalManager
+	desktop   *desktopManager
 	workflows *workflowRunner
 }
 
@@ -81,6 +82,7 @@ func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
 	c.tasks = &taskRunner{Controller: c}
 	c.files = &fileManager{Controller: c}
 	c.terminal = &terminalManager{Controller: c}
+	c.desktop = &desktopManager{Controller: c}
 	c.workflows = &workflowRunner{Controller: c}
 	return c
 }
@@ -243,6 +245,7 @@ func (c *Controller) run(ctx context.Context, sess *session, api API) {
 			}
 			s.Status = result.Status
 			s.Machines, s.MachineError, s.MachinesAt = result.Machines, result.MachineError, result.MachinesAt
+			c.desktop.checkMachineLocked()
 			s.Refreshing = false
 		}) {
 			return
@@ -282,6 +285,7 @@ func (c *Controller) update(sess *session, apply func(*Snapshot)) bool {
 func (c *Controller) snapshotLocked() Snapshot {
 	snapshot := c.state
 	snapshot.Machines = slices.Clone(snapshot.Machines)
+	snapshot.Desktop = snapshot.Desktop.clone()
 	c.cloneWorkflowsLocked(&snapshot)
 	if snapshot.Terminal.Outcome.Result != nil {
 		result := *snapshot.Terminal.Outcome.Result

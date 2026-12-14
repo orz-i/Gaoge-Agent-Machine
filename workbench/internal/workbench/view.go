@@ -5,6 +5,7 @@ package workbench
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -26,9 +27,9 @@ type Actions interface {
 	TerminalCurrent(*app.TerminalConn) bool
 }
 
-// View binds one controller to a window. The view's disposal cancels its
-// session; queued deliveries after disposal and obsolete revisions are ignored.
-func View(parent context.Context) func() {
+// View binds one controller to a window. Disposal cancels its session and
+// registers bounded desktop cleanup to drain after the native event loop.
+func View(parent context.Context, cleanup *sync.WaitGroup) func() {
 	return func() {
 		ctx, cancel := context.WithCancel(parent)
 		uictx := ui.Current()
@@ -46,6 +47,7 @@ func View(parent context.Context) func() {
 			alive = false
 			cancel()
 			controller.Close()
+			cleanup.Go(controller.WaitDesktop)
 		})
 		render(state, controller)
 	}
@@ -94,6 +96,7 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 					ui.SidebarItem("workspaces", nil, "工作区")
 					ui.SidebarItem("files", nil, "文件")
 					ui.SidebarItem("tasks", nil, "任务")
+					ui.SidebarItem("desktop", nil, "桌面")
 					ui.SidebarItem("connections", nil, "连接")
 				})
 			}).Label("主导航").Style(s.Width(160), s.Height(s.Fill), s.Shrink(0), s.Background(s.Palette.Surface))
@@ -108,6 +111,8 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 						filesView(workflows)
 					case "tasks":
 						tasksView(workflows)
+					case "desktop":
+						desktopView(workflows)
 					default:
 						machinesView(state, selected, tab, actions, terminal, workflows)
 					}
@@ -243,7 +248,7 @@ func machineDetails(state *ui.Signal[app.Snapshot], selected *ui.Signal[string])
 						ui.Text("机器：" + m.ID)
 						ui.Text("工作区：" + value(m.Workspace) + " · 镜像：" + value(m.Image))
 						ui.Text("系统：" + value(m.OS) + " / " + value(m.Arch) + " · Shell：" + value(m.Shell))
-						ui.Text(fmt.Sprintf("后端能力：终端 %s · 浏览器 %s · 桌面 %s", yesNo(m.Terminal), yesNo(m.Browser), yesNo(m.Desktop))).Style(muted)
+						ui.Text(fmt.Sprintf("终端 %s · 浏览器 %s · 请到“桌面”页查询可协商的策略", yesNo(m.Terminal), yesNo(m.Browser))).Style(muted)
 						return
 					}
 				}

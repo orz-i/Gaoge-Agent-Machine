@@ -58,6 +58,7 @@ type Snapshot struct {
 	MachinesAt          time.Time
 	SelectedMachine     string
 	Terminal            TerminalState
+	Desktop             DesktopState
 	ProfileGeneration   uint64
 	SelectionGeneration uint64
 	MachineAction       ActionState

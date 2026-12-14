@@ -23,13 +23,11 @@ type workflowUI struct {
 func newWorkflowUI(state *ui.Signal[app.Snapshot], actions app.WorkflowActions) *workflowUI {
 	w := &workflowUI{state: state, actions: actions, error: ui.NewSignal(""), open: ui.NewSignal(false), title: ui.NewSignal(""), detail: ui.NewSignal("")}
 	ui.Watch(func() app.Target { return state.Get().Target() }, func(_, _ app.Target) {
-		w.open.Set(false)
-		w.pending = nil
+		w.dismissConfirmation()
 		w.error.Set("")
 	})
 	ui.Watch(func() string { return state.Get().SelectedTask }, func(_, _ string) {
-		w.open.Set(false)
-		w.pending = nil
+		w.dismissConfirmation()
 	})
 	return w
 }
@@ -47,6 +45,11 @@ func (w *workflowUI) confirm(title, detail string, action func() error) {
 	w.detail.Set(detail)
 	w.pending = action
 	w.open.Set(true)
+}
+
+func (w *workflowUI) dismissConfirmation() {
+	w.pending = nil
+	w.open.Set(false)
 }
 
 func (w *workflowUI) dialog() {

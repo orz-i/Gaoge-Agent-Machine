@@ -34,6 +34,19 @@ func (c *Controller) OperateFile(cmd FileCommand) error {
 	return c.files.OperateFile(cmd)
 }
 
+func (c *Controller) ManageDesktop(cmd DesktopCommand, authorization string) error {
+	return c.desktop.submit(cmd, authorization, nil)
+}
+
+func (c *Controller) ApplyDesktop(cmd DesktopCommand, input DesktopInput) error {
+	cmd.Kind = "action"
+	return c.desktop.submit(cmd, "", &input)
+}
+
+func (c *Controller) HideDesktop() {
+	c.desktop.hide()
+}
+
 func (c *Controller) ManageMachine(cmd MachineCommand) error {
 	return c.workflows.ManageMachine(cmd)
 }
