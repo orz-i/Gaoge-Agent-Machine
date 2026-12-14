@@ -210,6 +210,9 @@ func writeDesktopFrame(ws *computerWS, c *computerSession, flow *desktopSocketFl
 	if err != nil {
 		return err
 	}
+	if err := ws.checkAccess(); err != nil {
+		return err
+	}
 	select {
 	case <-ws.ctx.Done():
 		return ws.ctx.Err()

@@ -196,8 +196,14 @@ func (f *mockDesktopController) StartDisplayScreencastWithControl(ctx context.Co
 
 func testDesktopSession(t *testing.T, s *Server, f desktopSurface) *computerSession {
 	t.Helper()
+	s.allowHostDesktop = true
+	s.hostDesktopReady = func() bool { return true }
 	ctx, cancel := context.WithCancel(s.ctx)
 	c := &computerSession{info: v1.ComputerSession{ID: "desktop-test", MachineID: "local", Kind: "desktop", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, ctx: ctx, cancel: cancel, desktop: f, control: v1.DesktopControl{Mode: "agent", Token: "legacy-token"}}
+	if err := s.bindLegacyGuest(c); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
 	s.computerMu.Lock()
 	s.computers[c.info.ID] = c
 	s.computerMu.Unlock()

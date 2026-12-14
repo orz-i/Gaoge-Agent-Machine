@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -271,5 +272,106 @@ func TestTunnelWSCancelBeforeReady(t *testing.T) {
 	writeWSControl(t, conn, controlFrame{Type: "ws_close", StreamID: "waiting", Status: 1000, Error: "untrusted peer text"})
 	if frame := readWSControl(t, conn, "ws_close", 1000); frame.Error != "" {
 		t.Fatalf("peer close reason was echoed: %+v", frame)
+	}
+}
+
+func TestTunnelRequestTargetIntegrity(t *testing.T) {
+	const root = "/v1/machines/local/desktops"
+	const preview = "/v1/machines/local/ports/3000/a%2Fb%20c/?name=x+y%23z%EF%BF%BD&tag=2&tag=1"
+	var calls atomic.Int32
+	conn := wsTransportFixture(t, Config{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.RequestURI != preview || r.URL.RequestURI() != preview {
+			t.Errorf("dispatched %q as %q", r.RequestURI, r.URL.RequestURI())
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})})
+	for i, target := range []string{
+		root + "#/strict", root + "/strict?name=a#b", root + "/strict bad",
+		root + "//strict", root + "/./strict", root + "/strict/..", root + "/%2e%2e/strict",
+	} {
+		id := fmt.Sprintf("invalid-%d", i)
+		writeWSControl(t, conn, controlFrame{Type: "req_start", StreamID: id, Method: "POST", Path: target})
+		writeWSControl(t, conn, controlFrame{Type: "req_end", StreamID: id})
+		readWSControl(t, conn, "res_start", 400)
+		readWSControl(t, conn, "res_end", 0)
+	}
+	const lossy = `{"type":"req_start","streamID":"lossy","method":"GET","path":"/v1/machines/local/desktops/s/snapshot?windowId=\ud800"}`
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(lossy)); err != nil {
+		t.Fatal(err)
+	}
+	writeWSControl(t, conn, controlFrame{Type: "req_end", StreamID: "lossy"})
+	readWSControl(t, conn, "res_start", 400)
+	readWSControl(t, conn, "res_end", 0)
+	writeWSControl(t, conn, controlFrame{Type: "req_start", StreamID: "preview", Method: "GET", Path: preview})
+	writeWSControl(t, conn, controlFrame{Type: "req_end", StreamID: "preview"})
+	readWSControl(t, conn, "res_start", 204)
+	readWSControl(t, conn, "res_end", 0)
+	if calls.Load() != 1 {
+		t.Fatalf("handler called %d times, want only the original preview request", calls.Load())
+	}
+}
+
+func TestTunnelRejectsAmbiguousControlFrames(t *testing.T) {
+	const start = `{"type":"req_start","streamID":"one","method":"POST","path":"/v1/machines/local/desktops/strict",`
+	for name, extra := range map[string]string{
+		"path":     `"path":"/v1/machines/local/desktops"`,
+		"alias":    `"P\u0061th":"/v1/machines/local/desktops"`,
+		"method":   `"Method":"GET"`,
+		"headers":  `"headers":{"Content-Digest":["original"]},"headers":null`,
+		"digest":   `"headers":{"Content-Digest":["original"],"Content-Digest":["replacement"]}`,
+		"encoding": "\"headers\":{\"X-Trace\":[\"\xff\"]}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := wsTransportFixture(t, Config{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("ambiguous request reached the handler")
+				w.WriteHeader(http.StatusNoContent)
+			})})
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(start+extra+"}")); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var closed *websocket.CloseError
+			if _, _, err := conn.ReadMessage(); !errors.As(err, &closed) {
+				t.Fatalf("expected malformed control to terminate the tunnel, got %v", err)
+			}
+		})
+	}
+}
+
+func TestTunnelDesktopReadyAndRefusal(t *testing.T) {
+	const root = "/v1/machines/local/desktops/"
+	const strict, legacy = root + "negotiated/screencast", root + "legacy/screencast"
+	var calls atomic.Int32
+	conn := wsTransportFixture(t, Config{WSHandler: wsHandlerFunc(func(ctx context.Context, path string, _ http.Header, stream TunnelWSConn) error {
+		calls.Add(1)
+		switch path {
+		case strict:
+			return &WSCloseError{Status: websocket.ClosePolicyViolation, Message: "HTTP only"}
+		case legacy:
+			return waitWSHandler(ctx, path, nil, stream)
+		default:
+			return fmt.Errorf("unexpected route %q", path)
+		}
+	})})
+	for _, frame := range []controlFrame{
+		{Type: "ws_open", StreamID: "fragment", Path: legacy + "#ignored"},
+		{Type: "ws_open", StreamID: "method", Path: legacy, Method: "POST"},
+		{Type: "ws_open", StreamID: "strict", Path: strict},
+	} {
+		writeWSControl(t, conn, frame)
+		closed := readWSControl(t, conn, "ws_close", websocket.ClosePolicyViolation)
+		if closed.StreamID != frame.StreamID || frame.Path == strict && closed.Error != "HTTP only" {
+			t.Fatalf("unexpected refusal: %+v", closed)
+		}
+	}
+	writeWSControl(t, conn, controlFrame{Type: "ws_open", StreamID: "legacy", Path: legacy})
+	readWSControl(t, conn, "ws_ready", 101)
+	writeWSControl(t, conn, controlFrame{Type: "ws_close", StreamID: "legacy"})
+	readWSControl(t, conn, "ws_close", websocket.CloseNormalClosure)
+	if calls.Load() != 2 {
+		t.Fatalf("got %d WebSocket dispatches, want one per valid route", calls.Load())
 	}
 }

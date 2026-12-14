@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -25,6 +24,11 @@ const (
 	maxComputerSessions   = 8
 )
 
+var (
+	errComputerLimit  = errors.New("computer session limit reached")
+	errComputerExists = errors.New("machine already has this computer session")
+)
+
 type computerSession struct {
 	info      v1.ComputerSession
 	ctx       context.Context
@@ -34,6 +38,9 @@ type computerSession struct {
 	closeErr  error
 	browser   browserSurface
 	desktop   desktopSurface
+	guest     *machine.LegacyGuestControl
+	strict    *machine.StrictDesktopSession
+	grant     desktopGrant
 	control   v1.DesktopControl
 }
 
@@ -72,16 +79,24 @@ func randomComputerID() string {
 
 func (c *computerSession) close() error {
 	c.closeOnce.Do(func() {
-		// Keep the resource transport live for graceful desktop close.
-		// In-flight actions are bounded by their request deadline.
-		c.mu.Lock()
-		defer c.mu.Unlock()
 		defer c.cancel()
 		if c.browser != nil {
+			c.mu.Lock()
+			defer c.mu.Unlock()
 			c.closeErr = c.browser.Close()
 		}
 		if c.desktop != nil {
-			c.closeErr = c.desktop.Close()
+			if c.guest != nil {
+				// Revoke queued work before the driver drains the active PTY
+				// command. The worker owns its graceful shutdown transport.
+				c.cancel()
+			}
+			if err := c.desktop.Close(); err != nil {
+				c.closeErr = &machine.DesktopCleanupError{Err: err}
+			}
+		}
+		if c.strict != nil {
+			c.closeErr = c.strict.Close()
 		}
 	})
 	return c.closeErr
@@ -99,13 +114,14 @@ func (s *Server) computerRoutes() {
 	h("POST /v1/machines/{machine}/browsers/{session}/control", s.browserControl)
 	h("GET /v1/machines/{machine}/browsers/{session}/screencast", s.computerScreencast("browser"))
 	h("POST /v1/machines/{machine}/desktops", s.openDesktop)
+	h("POST /v1/machines/{machine}/desktops/strict", s.openStrictDesktop)
 	h("GET /v1/machines/{machine}/desktops", s.listDesktops)
 	h("DELETE /v1/machines/{machine}/desktops/{session}", s.closeDesktop)
-	h("GET /v1/machines/{machine}/desktops/{session}/screenshot", s.desktopScreenshot)
-	h("GET /v1/machines/{machine}/desktops/{session}/snapshot", s.desktopSnapshot)
+	h("GET /v1/machines/{machine}/desktops/{session}/screenshot", s.desktopOperation(legacyScreenshot, (*desktopRequest).screenshot))
+	h("GET /v1/machines/{machine}/desktops/{session}/snapshot", s.desktopOperation(legacySnapshot, (*desktopRequest).snapshot))
 	h("GET /v1/machines/{machine}/desktops/{session}/screencast", s.computerScreencast("desktop"))
-	h("POST /v1/machines/{machine}/desktops/{session}/control", s.transferDesktop)
-	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopAction)
+	h("POST /v1/machines/{machine}/desktops/{session}/control", s.desktopOperation(legacyTransfer, (*desktopRequest).transfer))
+	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopOperation(legacyAction, (*desktopRequest).action))
 }
 
 func (s *Server) computerSessions(machineID, kind string) []*computerSession {
@@ -113,12 +129,18 @@ func (s *Server) computerSessions(machineID, kind string) []*computerSession {
 	defer s.computerMu.Unlock()
 	var candidates []*computerSession
 	for _, c := range s.computers {
-		if c.info.MachineID == machineID && c.info.Kind == kind && c.ctx.Err() == nil {
+		if c.info.MachineID == machineID && c.info.Kind == kind && c.live() {
 			candidates = append(candidates, c)
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].info.ID < candidates[j].info.ID })
 	return candidates
+}
+
+func (s *Server) computerByID(id string) *computerSession {
+	s.computerMu.Lock()
+	defer s.computerMu.Unlock()
+	return s.computers[id]
 }
 
 func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
@@ -136,21 +158,38 @@ func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{"browsers": items})
 }
 
+func (c *computerSession) live() bool {
+	return c.ctx.Err() == nil && (c.strict == nil || c.strict.Cause() == nil) && (c.guest == nil || c.guest.Live())
+}
+
 func (s *Server) lookupComputer(ctx context.Context, machineID, sessionID, kind string) (*computerSession, error) {
-	m, err := s.target(ctx, machineID)
+	if kind == "browser" {
+		m, err := s.target(ctx, machineID)
+		if err != nil {
+			return nil, err
+		}
+		if m.Backend != "local" {
+			return nil, errDisabled
+		}
+	}
+	c, err := s.indexedComputer(machineID, sessionID, kind)
 	if err != nil {
 		return nil, err
 	}
-	if kind == "browser" && m.Backend != "local" {
-		return nil, errDisabled
+	if c.desktop != nil {
+		if err := s.checkLegacyTarget(ctx, c); err != nil {
+			return nil, err
+		}
 	}
-	s.computerMu.Lock()
-	defer s.computerMu.Unlock()
-	c := s.computers[sessionID]
-	if c == nil || c.info.MachineID != machineID || c.info.Kind != kind || c.ctx.Err() != nil {
+	return c, nil
+}
+
+func (s *Server) indexedComputer(machineID, sessionID, kind string) (*computerSession, error) {
+	c := s.computerByID(sessionID)
+	if c == nil || c.info.ID != sessionID || c.info.MachineID != machineID || c.info.Kind != kind || !c.live() {
 		return nil, errNotFound
 	}
-	if (kind == "desktop" && c.desktop == nil) || (kind == "browser" && c.browser == nil) {
+	if (kind == "desktop" && c.desktop == nil && c.strict == nil) || (kind == "browser" && c.browser == nil) {
 		return nil, errNotFound
 	}
 	return c, nil
@@ -186,83 +225,123 @@ func browserSessionInfo(c *computerSession) v1.BrowserSession {
 	return info
 }
 
-// openComputer serializes resource admission with service shutdown and
-// Machine stop/remove. Only live session handles, not execution state, reside
-// in this map. A short startup limit and maximum lifetime bound resource use.
-func (s *Server) openComputer(r *http.Request, m v1.Machine, kind string, opts v1.DesktopCreate) (*computerSession, error) {
+func (s *Server) checkComputerLimit(mid, kind string) error {
 	s.computerMu.Lock()
 	defer s.computerMu.Unlock()
-	if s.ctx.Err() != nil {
-		return nil, s.ctx.Err()
-	}
 	if len(s.computers) >= maxComputerSessions {
-		return nil, errors.New("computer session limit reached")
+		return errComputerLimit
 	}
 	for _, c := range s.computers {
-		if c.info.MachineID == m.ID && c.info.Kind == kind {
-			return nil, errors.New("machine already has this computer session")
+		if c.info.MachineID == mid && c.info.Kind == kind {
+			return errComputerExists
 		}
-	}
-	ctx, cancel := context.WithTimeout(s.ctx, computerLifetime)
-	deadline, _ := ctx.Deadline()
-	c := &computerSession{info: v1.ComputerSession{ID: randomComputerID(), MachineID: m.ID, Kind: kind, ExpiresAt: deadline.UTC().Format(time.RFC3339)}, ctx: ctx, cancel: cancel}
-	stopReq := context.AfterFunc(r.Context(), cancel)
-	timer := time.AfterFunc(computerStartTimeout, cancel)
-	err := s.startComputer(c, m, opts)
-	timer.Stop()
-	stopReq()
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		return nil, errors.Join(err, c.close())
-	}
-	s.computers[c.info.ID] = c
-	context.AfterFunc(ctx, func() {
-		s.computerMu.Lock()
-		defer s.computerMu.Unlock()
-		if s.computers[c.info.ID] == c {
-			delete(s.computers, c.info.ID)
-			if err := c.close(); err != nil {
-				log.Printf("GAM: close expired computer session: %v", err)
-			}
-		}
-	})
-	return c, nil
-}
-
-func (s *Server) startComputer(c *computerSession, m v1.Machine, opts v1.DesktopCreate) error {
-	switch c.info.Kind {
-	case "browser":
-		if m.Backend != "local" || s.browserExecutable == "" {
-			return errDisabled
-		}
-		browser, err := s.newBrowser(c.ctx, s.browserExecutable)
-		if err != nil {
-			return err
-		}
-		c.browser = browser
-	case "desktop":
-		return s.startDesktop(c, m, opts)
 	}
 	return nil
 }
 
+// Serialize admission through registration with shutdown and Machine changes.
+// Hold the index lock only for map access so existing owners can interrupt
+// input even while another desktop or browser is starting or closing.
+func (s *Server) openComputer(r *http.Request, mid, kind string, start func(*computerSession) error) (*computerSession, error) {
+	s.computerAdmission.Lock()
+	defer s.computerAdmission.Unlock()
+	if err := errors.Join(s.ctx.Err(), r.Context().Err()); err != nil {
+		return nil, err
+	}
+	if err := s.checkComputerLimit(mid, kind); err != nil {
+		return nil, err
+	}
+	// The public expiry is in whole seconds. Stop accepting input at that
+	// same instant, including on guests that use the parent lifetime directly.
+	deadline := time.Now().Add(computerLifetime)
+	if kind == "desktop" {
+		deadline = deadline.Truncate(time.Second)
+	}
+	ctx, cancel := context.WithDeadline(s.ctx, deadline)
+	c := &computerSession{info: v1.ComputerSession{ID: randomComputerID(), MachineID: mid, Kind: kind, ExpiresAt: deadline.UTC().Format(time.RFC3339)}, ctx: ctx, cancel: cancel}
+	stopReq := context.AfterFunc(r.Context(), cancel)
+	timer := time.AfterFunc(computerStartTimeout, cancel)
+	err := start(c)
+	startedInTime := timer.Stop()
+	if !stopReq() || !startedInTime {
+		cancel()
+	}
+	err = errors.Join(err, ctx.Err(), r.Context().Err())
+	if err == nil && c.desktop != nil {
+		err = s.bindLegacyGuest(c)
+	}
+	if err == nil && !c.live() {
+		err = machine.ErrDesktopEvidenceLost
+	}
+	if err != nil {
+		// The adapter may have already rolled back before handing us a session.
+		var rollback *machine.DesktopCleanupError
+		if errors.As(err, &rollback) {
+			s.recordComputerCloseError(rollback)
+		}
+		cleanup := c.close()
+		s.recordComputerCloseError(cleanup)
+		return nil, errors.Join(err, cleanup)
+	}
+	s.computerMu.Lock()
+	s.computers[c.info.ID] = c
+	s.computerMu.Unlock()
+	if kind == "desktop" {
+		s.trackDesktop(c)
+	}
+	context.AfterFunc(ctx, func() { s.retireComputer(c) })
+	return c, nil
+}
+
+func (s *Server) retireComputer(c *computerSession) {
+	s.computerAdmission.Lock()
+	defer s.computerAdmission.Unlock()
+	if s.computerByID(c.info.ID) == c {
+		s.recordComputerCloseError(s.closeComputerLocked(c))
+	}
+}
+
+func (s *Server) closeComputerLocked(c *computerSession) error {
+	s.computerMu.Lock()
+	if s.computers[c.info.ID] == c {
+		delete(s.computers, c.info.ID)
+	}
+	s.computerMu.Unlock()
+	// Expiry, shutdown or Machine teardown may have already closed this
+	// exact session. The original Close result still belongs to its caller.
+	return c.close()
+}
+
+// Under computerAdmission, keep the first teardown failure for Close without
+// retaining an unbounded history of errors from terminated sessions.
+func (s *Server) recordComputerCloseError(err error) {
+	if err != nil && s.computerCloseErr == nil {
+		s.computerCloseErr = err
+		log.Print("GAM: failed to release computer session resources")
+	}
+}
+
 func (s *Server) closeComputersLocked(mid string) error {
-	var err error
+	var closing []*computerSession
+	s.computerMu.Lock()
 	for id, c := range s.computers {
 		if mid == "" || c.info.MachineID == mid {
 			delete(s.computers, id)
-			err = errors.Join(err, c.close())
+			closing = append(closing, c)
 		}
+	}
+	s.computerMu.Unlock()
+	var err error
+	for _, c := range closing {
+		err = errors.Join(err, c.close())
 	}
 	return err
 }
 
 func (s *Server) closeComputers() error {
-	s.computerMu.Lock()
-	defer s.computerMu.Unlock()
-	return s.closeComputersLocked("")
+	s.computerAdmission.Lock()
+	defer s.computerAdmission.Unlock()
+	return errors.Join(s.computerCloseErr, s.closeComputersLocked(""))
 }
 
 func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
@@ -289,7 +368,17 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err, nil)
 		return
 	}
-	c, err := s.openComputer(r, m, "browser", v1.DesktopCreate{})
+	c, err := s.openComputer(r, m.ID, "browser", func(c *computerSession) error {
+		if m.Backend != "local" || s.browserExecutable == "" {
+			return errDisabled
+		}
+		browser, err := s.newBrowser(c.ctx, s.browserExecutable)
+		if err != nil {
+			return err
+		}
+		c.browser = browser
+		return nil
+	})
 	if err != nil {
 		respondError(w, err, nil)
 		return
@@ -299,12 +388,7 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 		if initialized {
 			return
 		}
-		s.computerMu.Lock()
-		delete(s.computers, c.info.ID)
-		s.computerMu.Unlock()
-		if err := c.close(); err != nil {
-			log.Printf("GAM: close browser after initialization failure: %v", err)
-		}
+		s.retireComputer(c)
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), computerActionTimeout)
 	defer cancel()
@@ -341,21 +425,36 @@ func initializeBrowser(ctx context.Context, browser browserSurface, req v1.Brows
 }
 
 func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.getTarget(w, r)
-	if !ok {
-		return
-	}
-	if !s.canStartDesktop(m) {
-		respondError(w, errDisabled, nil)
-		return
-	}
 	var opts v1.DesktopCreate
-	if !readJSONBody(w, r, &opts, true) {
+	if err := readDesktopBody(w, r, &opts); err != nil {
+		desktopFailure(w, err)
 		return
 	}
-	c, err := s.openComputer(r, m, "desktop", opts)
+	mid := r.PathValue("machine")
+	c, err := s.openComputer(r, mid, "desktop", func(c *computerSession) error {
+		if mid == "local" && !s.allowHostDesktop {
+			return errDisabled
+		}
+		if !s.legacyDesktopAllowed(mid) {
+			return errDenied
+		}
+		m, err := s.target(c.ctx, mid)
+		if err != nil {
+			return err
+		}
+		if m.ID != mid || (mid == "local") != (m.Backend == "local") || !s.legacyDesktopAllowed(mid) {
+			return errDenied
+		}
+		if m.State == machine.Stopped {
+			return errDisabled
+		}
+		if err := s.startDesktop(c, m, opts); err != nil {
+			return err
+		}
+		return s.checkLegacyTarget(c.ctx, c)
+	})
 	if err != nil {
-		respondError(w, err, nil)
+		legacyDesktopFailure(w, err)
 		return
 	}
 	jsonResponse(w, 201, desktopSessionInfo(c))
@@ -366,9 +465,7 @@ func (s *Server) withComputer(w http.ResponseWriter, r *http.Request, kind strin
 	if !ok {
 		return
 	}
-	s.computerMu.Lock()
-	c := s.computers[r.PathValue("session")]
-	s.computerMu.Unlock()
+	c := s.computerByID(r.PathValue("session"))
 	if c == nil || c.info.MachineID != m.ID || c.info.Kind != kind {
 		respondError(w, errNotFound, nil)
 		return
@@ -389,19 +486,37 @@ func (s *Server) withComputer(w http.ResponseWriter, r *http.Request, kind strin
 }
 
 func (s *Server) closeComputer(w http.ResponseWriter, r *http.Request, kind string) {
-	m, ok := s.getTarget(w, r)
-	if !ok {
-		return
+	if kind == "desktop" {
+		if err := desktopReadRequest(r, ""); err != nil || r.URL.RawQuery != "" {
+			desktopFailure(w, errDesktopRequest)
+			return
+		}
+	} else {
+		if _, ok := s.getTarget(w, r); !ok {
+			return
+		}
 	}
-	s.computerMu.Lock()
-	defer s.computerMu.Unlock()
-	c := s.computers[r.PathValue("session")]
-	if c == nil || c.info.MachineID != m.ID || c.info.Kind != kind {
+	id := r.PathValue("session")
+	c := s.computerByID(id)
+	if c == nil || c.info.ID != id || c.info.MachineID != r.PathValue("machine") || c.info.Kind != kind {
 		respondError(w, errNotFound, nil)
 		return
 	}
-	delete(s.computers, c.info.ID)
-	if err := c.close(); err != nil {
+	if kind == "desktop" {
+		// Revoke this session before waiting behind unrelated startups.
+		c.cancel()
+	}
+	s.computerAdmission.Lock()
+	err := s.closeComputerLocked(c)
+	if kind == "desktop" {
+		s.recordComputerCloseError(err)
+	}
+	s.computerAdmission.Unlock()
+	if err != nil {
+		if kind == "desktop" {
+			desktopFailure(w, errors.Join(machine.ErrDesktopOutcomeUnknown, err))
+			return
+		}
 		respondError(w, err, nil)
 		return
 	}
@@ -506,110 +621,112 @@ func (s *Server) browserScreenshot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) desktopScreenshot(w http.ResponseWriter, r *http.Request) {
-	values, err := url.ParseQuery(r.URL.RawQuery)
+func legacyScreenshot(d *desktopRequest) error {
+	if err := d.checkLegacyTarget(d.ctx); err != nil {
+		return err
+	}
+	values, err := url.ParseQuery(d.r.URL.RawQuery)
 	if err != nil {
-		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
-		return
+		return errDesktopRequest
 	}
 	opts, err := parseDesktopScreenshotOptions(values)
 	if err != nil {
-		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
-		return
+		return errDesktopRequest
 	}
-	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		if host, ok := c.desktop.(hostDesktopSurface); ok {
-			result, err := host.ScreenshotWithOptions(ctx, opts)
-			if err != nil {
-				return err
-			}
-			setDesktopScreenshotResultHeaders(w, result)
-			return sendScreenshot(w, result.PNG)
-		}
-		if opts.MaxWidth != 0 || opts.MaxHeight != 0 || opts.Region != nil {
-			return errDisabled
-		}
-		data, err := c.desktop.Screenshot(ctx)
+	if host, ok := d.c.desktop.(hostDesktopSurface); ok {
+		result, err := host.ScreenshotWithOptions(d.ctx, opts)
 		if err != nil {
 			return err
 		}
-		return sendScreenshot(w, data)
-	})
+		if !d.legacyAllowed() {
+			return errDenied
+		}
+		setDesktopScreenshotResultHeaders(d.w, result)
+		return sendScreenshot(d.w, result.PNG)
+	}
+	if opts.MaxWidth != 0 || opts.MaxHeight != 0 || opts.Region != nil {
+		return errDisabled
+	}
+	data, err := d.c.desktop.Screenshot(d.ctx)
+	if err != nil {
+		return err
+	}
+	if !d.legacyAllowed() {
+		return errDenied
+	}
+	return sendScreenshot(d.w, data)
 }
 
-func (s *Server) transferDesktop(w http.ResponseWriter, r *http.Request) {
+func legacyTransfer(d *desktopRequest) error {
 	var req struct {
-		Mode  string `json:"mode"`
-		Owner string `json:"owner"`
+		Mode  string `json:"mode,omitempty"`
+		Owner string `json:"owner,omitempty"`
 	}
-	if !readJSON(w, r, &req) {
-		return
+	if err := readDesktopBody(d.w, d.r, &req); err != nil {
+		return err
 	}
 	if req.Owner != "" {
 		if req.Mode != "" && req.Owner != req.Mode {
-			respondError(w, errors.New("desktop owner and mode must agree"), nil)
-			return
+			return errDesktopRequest
 		}
 		req.Mode = req.Owner
 	}
 	if req.Mode != "manual" && req.Mode != "agent" {
-		respondError(w, errors.New("controller mode must be manual or agent"), nil)
-		return
+		return errDesktopRequest
 	}
-	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		if host, ok := c.desktop.(hostDesktopSurface); ok {
-			if err := host.SetControlOwner(req.Mode); err != nil {
-				return err
-			}
-			info := desktopSessionInfo(c)
-			jsonResponse(w, 200, v1.DesktopControlResult{ID: info.ID, Mode: req.Mode, Token: info.Control.Token, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded})
-			return nil
+	c := d.c
+	if host, ok := c.desktop.(hostDesktopSurface); ok {
+		if err := d.checkLegacyTarget(d.ctx); err != nil {
+			return err
 		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.control = v1.DesktopControl{Mode: req.Mode, Token: randomComputerID()}
-		jsonResponse(w, 200, c.control)
+		if err := host.SetControlOwner(req.Mode); err != nil {
+			return err
+		}
+		info := desktopSessionInfo(c)
+		jsonResponse(d.w, 200, v1.DesktopControlResult{ID: info.ID, Mode: req.Mode, Token: info.Control.Token, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded})
 		return nil
-	})
+	}
+	// Verify the local identity and policy before revocation. A remote
+	// Inspect is only safe after the old writer has lost its eligibility.
+	if !d.legacyAllowed() {
+		return errDenied
+	}
+	lease, err := c.guest.TransferChecked(d.ctx, req.Mode, d.checkLegacyTarget)
+	if err != nil {
+		return err
+	}
+	if lease.Mode == "manual" {
+		d.watchDisconnect(c.guest.ManualDisconnect(lease.Token))
+	}
+	if !d.legacyAllowed() || !c.live() {
+		return errDenied
+	}
+	return d.receipt(lease)
 }
 
-func (s *Server) desktopAction(w http.ResponseWriter, r *http.Request) {
+func legacyAction(d *desktopRequest) error {
 	var req v1.DesktopAction
-	if !readJSON(w, r, &req) {
-		return
+	if err := readDesktopBody(d.w, d.r, &req); err != nil {
+		return err
 	}
-	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		if host, ok := c.desktop.(hostDesktopSurface); ok {
-			result, err := host.ExecuteAction(ctx, req)
-			if err != nil {
-				return err
-			}
-			jsonResponse(w, http.StatusOK, result)
-			return nil
-		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if req.ControlToken == "" || req.ControlToken != c.control.Token {
-			return errDenied
-		}
-		var err error
-		switch req.Kind {
-		case "click":
-			if math.IsNaN(req.X) || math.IsInf(req.X, 0) || math.IsNaN(req.Y) || math.IsInf(req.Y, 0) {
-				return errors.New("desktop click coordinates must be finite")
-			}
-			err = c.desktop.Click(ctx, int(math.Round(req.X)), int(math.Round(req.Y)))
-		case "type":
-			err = c.desktop.Type(ctx, req.Text)
-		case "key":
-			err = c.desktop.Key(ctx, req.Key)
-		default:
-			return errors.New("unsupported desktop action")
-		}
+	c := d.c
+	if c.guest != nil {
+		d.watchDisconnect(c.guest.ManualDisconnect(req.ControlToken))
+	}
+	if err := d.checkLegacyTarget(d.ctx); err != nil {
+		return err
+	}
+	if host, ok := c.desktop.(hostDesktopSurface); ok {
+		result, err := host.ExecuteAction(d.ctx, req)
 		if err != nil {
 			return err
 		}
-		w.WriteHeader(204)
+		jsonResponse(d.w, http.StatusOK, result)
 		return nil
-	})
+	}
+	if err := c.guest.Action(d.ctx, req); err != nil {
+		return err
+	}
+	d.w.WriteHeader(204)
+	return nil
 }

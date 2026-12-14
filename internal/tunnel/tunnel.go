@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -211,9 +211,46 @@ func serveConnection(ctx context.Context, conn *websocket.Conn, cfg Config) erro
 	}
 }
 
+// Unmarshal has already checked the frame's shape, but it merges duplicate
+// members. A second path could silently replace /strict with a legacy route.
+// Struct keys fold case. Header map keys are exact here so differently cased
+// HTTP fields still reach Header.Add and the handler sees all their values.
+func uniqueControlKeys(dec *json.Decoder, headers bool) bool {
+	opening, err := dec.Token()
+	if err != nil || opening == nil {
+		return err == nil && headers // Optional headers may be null.
+	}
+	seen := make(map[string]bool)
+	var skip json.RawMessage
+	for dec.More() {
+		token, err := dec.Token()
+		name, ok := token.(string)
+		if err != nil || !ok {
+			return false
+		}
+		if !headers {
+			name = strings.ToUpper(name)
+		}
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+		if !headers && name == "HEADERS" {
+			if !uniqueControlKeys(dec, true) {
+				return false
+			}
+		} else if dec.Decode(&skip) != nil {
+			return false
+		}
+	}
+	_, err = dec.Token()
+	return err == nil
+}
+
 func (s *connection) handleControl(data []byte) error {
 	var f controlFrame
-	if err := json.Unmarshal(data, &f); err != nil || !validStreamID(f.StreamID) {
+	if !utf8.Valid(data) || json.Unmarshal(data, &f) != nil || !validStreamID(f.StreamID) ||
+		!uniqueControlKeys(json.NewDecoder(bytes.NewReader(data)), false) {
 		return errors.New("invalid tunnel control frame")
 	}
 	switch f.Type {
@@ -461,12 +498,12 @@ func tunnelRequest(ctx context.Context, f controlFrame, body io.ReadCloser, toke
 	default:
 		return nil, errors.New("unsupported tunnel HTTP method")
 	}
-	if !validTunnelPath(f.Method, f.Path) {
-		return nil, errors.New("tunnel request must use a /v1/ or /healthz path")
-	}
 	req, err := http.NewRequestWithContext(ctx, f.Method, "http://gam.internal"+f.Path, body)
 	if err != nil {
 		return nil, err
+	}
+	if !validTunnelPath(req, f.Path) {
+		return nil, errors.New("invalid tunnel request target")
 	}
 	for key, values := range f.Headers {
 		for _, value := range values {
@@ -491,11 +528,23 @@ func tunnelRequest(ctx context.Context, f controlFrame, body io.ReadCloser, toke
 	return req, nil
 }
 
-func validTunnelPath(method, path string) bool {
-	u, err := url.ParseRequestURI(path)
-	if err != nil || u.IsAbs() || u.Host != "" || strings.HasPrefix(path, "//") {
+func validTunnelPath(req *http.Request, target string) bool {
+	if target == "/healthz" {
+		return req.Method == http.MethodGet
+	}
+	// Compare the actual handler URL, including the raw query. A fragment
+	// would otherwise silently turn e.g. desktops#/strict into desktops.
+	// JSON replaces unpaired surrogates with U+FFFD. Require the escaped
+	// form %EF%BF%BD for an intentional replacement character in a query.
+	if !strings.HasPrefix(target, "/v1/") || req.URL.RequestURI() != target || strings.ContainsAny(target, " \ufffd") {
 		return false
 	}
-	isHealth := method == http.MethodGet && u.Path == "/healthz" && u.RawQuery == ""
-	return strings.HasPrefix(u.Path, "/v1/") || isHealth
+	// Reject paths subject to cleaning. Preserve escaped data and trailing
+	// slashes used by preview routes, and never re-encode the query.
+	for segment := range strings.SplitSeq(req.URL.Path, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return !strings.Contains(req.URL.EscapedPath(), "//")
 }

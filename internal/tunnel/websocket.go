@@ -87,6 +87,9 @@ func (s *connection) openWS(f controlFrame) error {
 	}
 	// Reuse HTTP's path validation and private header injection. No HTTP
 	// upgrade, browser Origin check, or external loopback request is involved.
+	if f.Method != "" && f.Method != http.MethodGet {
+		return s.closeWS(f.StreamID, websocket.ClosePolicyViolation, "invalid tunnel WebSocket method")
+	}
 	f.Method = http.MethodGet
 	req, err := tunnelRequest(s.ctx, f, http.NoBody, s.cfg.LocalServerToken)
 	if err != nil || req.URL.Path == "/healthz" {

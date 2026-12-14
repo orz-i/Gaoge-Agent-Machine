@@ -117,7 +117,7 @@ func newDuplexService(t *testing.T) *server.Server {
 	return s
 }
 
-func duplexConfig(hub *mockHub, service *server.Server) tunnel.Config {
+func duplexConfig(hub *mockHub, service http.Handler) tunnel.Config {
 	return tunnel.Config{
 		Credentials: tunnel.Credentials{ServerURL: hub.http.URL, NodePublicID: "machnode_test", TunnelToken: "tunnel-secret", TunnelPath: "/api/v1/machines/tunnel/connect"},
 		Handler:     service, LocalServerToken: strings.Repeat("l", 64),

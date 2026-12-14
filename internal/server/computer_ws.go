@@ -19,6 +19,7 @@ type computerWS struct {
 	writeMu sync.Mutex
 	kind    string
 	state   func() any
+	allowed func() bool
 }
 
 type computerSocketHandler func(context.Context, websocketRelayConn, func())
@@ -31,13 +32,20 @@ func (s *Server) computerSocket(ctx context.Context, mid, id, kind string) (comp
 		return nil, err
 	}
 	var serve func(*computerWS)
+	var allowed func() bool
 	switch kind {
 	case "browser":
 		serve = func(ws *computerWS) { s.serveBrowserScreencast(ws, c) }
 	case "desktop":
+		if c.strict != nil {
+			return nil, errDisabled
+		}
 		host, ok := c.desktop.(hostDesktopSurface)
 		if !ok {
 			return nil, errDisabled
+		}
+		if s.desktopPolicySet {
+			allowed = func() bool { return s.checkLegacySession(c) }
 		}
 		serve = func(ws *computerWS) { serveDesktopScreencast(ws, c, host) }
 	default:
@@ -48,7 +56,7 @@ func (s *Server) computerSocket(ctx context.Context, mid, id, kind string) (comp
 		stopSession := context.AfterFunc(c.ctx, cancel)
 		stopClose := context.AfterFunc(ctx, closeConn)
 		defer func() { stopSession(); stopClose(); cancel(); closeConn() }()
-		serve(&computerWS{ctx: ctx, cancel: cancel, conn: conn, kind: kind})
+		serve(&computerWS{ctx: ctx, cancel: cancel, conn: conn, kind: kind, allowed: allowed})
 	}, nil
 }
 
@@ -127,7 +135,7 @@ func readComputerCommands[C any](ws *computerWS, dispatch func(C) error) {
 			return
 		}
 		var cmd C
-		if !ws.decode(kind, data, &cmd) {
+		if !ws.decode(kind, data, &cmd) || ws.checkAccess() != nil {
 			return
 		}
 		if err := dispatch(cmd); err != nil {
@@ -154,6 +162,14 @@ func (ws *computerWS) decode(kind int, data []byte, cmd any) bool {
 	return false
 }
 
+func (ws *computerWS) checkAccess() error {
+	if ws.allowed != nil && !ws.allowed() {
+		ws.cancel()
+		return errDenied
+	}
+	return ws.ctx.Err()
+}
+
 func (ws *computerWS) send(value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -161,7 +177,7 @@ func (ws *computerWS) send(value any) error {
 	}
 	ws.writeMu.Lock()
 	defer ws.writeMu.Unlock()
-	if err := ws.ctx.Err(); err != nil {
+	if err := ws.checkAccess(); err != nil {
 		return err
 	}
 	if err := ws.conn.WriteMessage(websocket.TextMessage, data); err != nil {

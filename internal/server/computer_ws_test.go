@@ -15,7 +15,8 @@ import (
 func TestComputerSocketInvalidMessagesCloseAfterError(t *testing.T) {
 	s := newLocalTestServer(t)
 	t.Cleanup(testBrowserSession(s, "browser-test", &liveFakeBrowser{}).cancel)
-	testDesktopSession(t, s, newMockDesktop())
+	host := newMockDesktop()
+	testDesktopSession(t, s, host)
 	for _, tc := range []struct {
 		name, kind string
 		frame      int
@@ -26,6 +27,9 @@ func TestComputerSocketInvalidMessagesCloseAfterError(t *testing.T) {
 		{"malformed browser", "browser", websocket.TextMessage, "{", "invalid_json", "browser control message is invalid"},
 		{"binary desktop", "desktop", websocket.BinaryMessage, "{}", "invalid_json", "desktop control requires bounded JSON text messages"},
 		{"oversize desktop", "desktop", websocket.TextMessage, strings.Repeat(" ", 64<<10) + "{}", "invalid_json", "desktop control requires bounded JSON text messages"},
+		{"negotiated control", "desktop", websocket.TextMessage, `{"type":"control","owner":"manual","expectedEpoch":1}`, "invalid_json", "desktop control requires bounded JSON text messages"},
+		{"negotiated input", "desktop", websocket.TextMessage, `{"type":"paste","text":"foo","observationId":"old","control_token":"old"}`, "invalid_json", "desktop control requires bounded JSON text messages"},
+		{"ambiguous control", "desktop", websocket.TextMessage, `{"type":"control","owner":"agent","owner":"manual"}`, "invalid_json", "desktop control requires bounded JSON text messages"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := newMemoryPreviewConn(t)
@@ -46,6 +50,9 @@ func TestComputerSocketInvalidMessagesCloseAfterError(t *testing.T) {
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("socket did not terminate after fatal message")
+			}
+			if state := host.CachedState(); state.ControlOwner != "agent" || state.ControlEpoch != 1 {
+				t.Fatal("invalid message changed control")
 			}
 		})
 	}

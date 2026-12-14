@@ -23,7 +23,7 @@ func (s *Server) Capabilities(ctx context.Context) ([]string, []v1.Machine, erro
 			return nil, nil, err
 		}
 		for _, machine := range list {
-			items = append(items, containerInfo(machine))
+			items = append(items, s.containerInfo(machine))
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })

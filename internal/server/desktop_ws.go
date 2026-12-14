@@ -28,6 +28,11 @@ type desktopSocketCommand struct {
 	Quality    int      `json:"quality,omitempty"`
 }
 
+// Like legacy HTTP, reject negotiated fields before dispatching any command.
+func (c *desktopSocketCommand) UnmarshalJSON(data []byte) error {
+	return v1.DecodeDesktopJSON(data, c)
+}
+
 type desktopSocketState struct {
 	Type              string              `json:"type"`
 	DisplayID         string              `json:"displayId"`

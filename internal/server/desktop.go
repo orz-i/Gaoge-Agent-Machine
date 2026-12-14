@@ -15,10 +15,8 @@ import (
 
 // Container desktops expose only the token-controlled X11 operations.
 type desktopSurface interface {
+	machine.LegacyGuestInput
 	Screenshot(context.Context) ([]byte, error)
-	Click(context.Context, int, int) error
-	Type(context.Context, string) error
-	Key(context.Context, string) error
 	Close() error
 }
 
@@ -59,6 +57,7 @@ func (s *Server) startDesktop(c *computerSession, m v1.Machine, opts v1.DesktopC
 			return err
 		}
 		c.desktop = host
+		c.control = v1.DesktopControl{Mode: "agent", Token: randomComputerID()}
 	} else {
 		guest, err := s.docker.StartDesktop(c.ctx, m.ID, machine.DesktopOptions{Width: opts.Width, Height: opts.Height})
 		if err != nil {
@@ -66,14 +65,30 @@ func (s *Server) startDesktop(c *computerSession, m v1.Machine, opts v1.DesktopC
 		}
 		c.desktop = guest
 	}
-	c.control = v1.DesktopControl{Mode: "agent", Token: randomComputerID()}
 	return nil
 }
 
+func (s *Server) bindLegacyGuest(c *computerSession) error {
+	if _, host := c.desktop.(hostDesktopSurface); host {
+		return nil
+	}
+	token := c.control.Token
+	if token == "" {
+		token = randomComputerID()
+	}
+	guest, err := machine.NewLegacyGuestControl(c.ctx, c.desktop, token, func() bool { return s.checkLegacySession(c) }, c.cancel)
+	c.guest = guest
+	return err
+}
+
 func desktopSessionInfo(c *computerSession) v1.DesktopSession {
-	c.mu.Lock()
+	if c.strict != nil {
+		return c.strict.Info()
+	}
 	info := v1.DesktopSession{ComputerSession: c.info, Control: c.control}
-	c.mu.Unlock()
+	if c.guest != nil {
+		info.Control = c.guest.State()
+	}
 	if reader, ok := c.desktop.(hostDesktopSurface); ok {
 		state := reader.CachedState()
 		info.ControlOwner, info.ControlEpoch, info.ObservationNeeded = state.ControlOwner, state.ControlEpoch, state.ObservationNeeded
@@ -94,54 +109,27 @@ func desktopSessionInfo(c *computerSession) v1.DesktopSession {
 	return info
 }
 
-func (s *Server) listDesktops(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.getTarget(w, r)
-	if !ok {
-		return
+func legacySnapshot(d *desktopRequest) error {
+	if err := d.checkLegacyTarget(d.ctx); err != nil {
+		return err
 	}
-	candidates := s.computerSessions(m.ID, "desktop")
-	items := make([]v1.DesktopSession, 0, len(candidates))
-	for _, c := range candidates {
-		items = append(items, desktopSessionInfo(c))
-	}
-	jsonResponse(w, http.StatusOK, map[string]any{"desktops": items})
-}
-
-// Host ownership changes and observations must not wait behind long AI input.
-// Each controller owns its concurrency; the legacy lease has a separate lock.
-func (s *Server) withDesktop(w http.ResponseWriter, r *http.Request, action func(context.Context, *computerSession) error) {
-	c, err := s.lookupComputer(r.Context(), r.PathValue("machine"), r.PathValue("session"), "desktop")
+	values, err := url.ParseQuery(d.r.URL.RawQuery)
 	if err != nil {
-		respondError(w, err, nil)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), computerActionTimeout)
-	stop := context.AfterFunc(c.ctx, cancel)
-	defer func() { stop(); cancel() }()
-	if err := action(ctx, c); err != nil {
-		respondError(w, err, nil)
-	}
-}
-
-func (s *Server) desktopSnapshot(w http.ResponseWriter, r *http.Request) {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
-		return
+		return errDesktopRequest
 	}
 	query, err := parseDesktopElementQuery(values)
 	if err != nil {
-		fail(w, http.StatusBadRequest, "invalid_request", err, nil)
-		return
+		return errDesktopRequest
 	}
-	s.withDesktop(w, r, func(ctx context.Context, c *computerSession) error {
-		state, err := queryDesktopSnapshot(ctx, c.desktop, query)
-		if err != nil {
-			return err
-		}
-		jsonResponse(w, http.StatusOK, state)
-		return nil
-	})
+	state, err := queryDesktopSnapshot(d.ctx, d.c.desktop, query)
+	if err != nil {
+		return err
+	}
+	if !d.legacyAllowed() {
+		return errDenied
+	}
+	jsonResponse(d.w, http.StatusOK, state)
+	return nil
 }
 
 func queryDesktopSnapshot(ctx context.Context, desktop desktopSurface, query v1.DesktopElementQuery) (v1.DesktopSnapshot, error) {
@@ -254,31 +242,4 @@ func parseDesktopRegionParam(raw string) (*v1.DesktopRect, error) {
 		vals[i] = n
 	}
 	return &v1.DesktopRect{X: vals[0], Y: vals[1], Width: vals[2], Height: vals[3]}, nil
-}
-
-func desktopError(err error) (int, string) {
-	switch {
-	case errors.Is(err, machine.ErrDesktopElementNotFound):
-		return http.StatusNotFound, "element_not_found"
-	case errors.Is(err, machine.ErrDesktopElementStale):
-		return http.StatusConflict, "element_stale"
-	case errors.Is(err, machine.ErrDesktopActionUnsupported):
-		return http.StatusConflict, "action_unsupported"
-	case errors.Is(err, machine.ErrDesktopAccessibilityUnavailable):
-		return http.StatusNotImplemented, "accessibility_unavailable"
-	case errors.Is(err, machine.ErrDesktopLocked):
-		return http.StatusConflict, "desktop_locked"
-	case errors.Is(err, machine.ErrDesktopCapturePermissionRequired):
-		return http.StatusForbidden, "screen_recording_permission_required"
-	case errors.Is(err, machine.ErrDesktopInputPermissionRequired):
-		return http.StatusForbidden, "accessibility_permission_required"
-	case errors.Is(err, machine.ErrDesktopInputBlocked):
-		return http.StatusConflict, "uipi_blocked"
-	case errors.Is(err, machine.ErrDesktopHotkeyBlocked):
-		return http.StatusForbidden, "hotkey_blocked"
-	case errors.Is(err, machine.ErrHostDesktopUnsupported):
-		return http.StatusForbidden, "disabled"
-	default:
-		return 0, ""
-	}
 }

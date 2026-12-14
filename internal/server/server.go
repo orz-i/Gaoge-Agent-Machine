@@ -23,6 +23,7 @@ import (
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/desktopauth"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -50,36 +51,43 @@ type Config struct {
 	AllowedImages     []string
 	AllowBridge       bool
 	AllowHostDesktop  bool
+	DesktopPolicyFile string // Empty preserves legacy access only. A file makes all desktop grants explicit.
 	BrowserExecutable string
 	BrowserOrigins    []string
 	ConnectStatus     func() v1.ConnectStatus // Optional connect runtime snapshot; must support concurrent calls.
 }
 
 type Server struct {
-	token             [32]byte
-	local             *machine.Local
-	ops               *machine.Operations
-	docker            machine.ContainerBackend
-	containerRuntime  string
-	images            map[string]bool
-	allowBridge       bool
-	allowHostDesktop  bool
-	maxUploadBytes    int64
-	ctx               context.Context
-	cancel            context.CancelFunc
-	mux               *http.ServeMux
-	closeOnce         sync.Once
-	closeErr          error
-	duplexMu          sync.Mutex
-	duplex            sync.WaitGroup
-	computerMu        sync.Mutex
-	computers         map[string]*computerSession
-	browserExecutable string
-	browserOrigins    map[string]bool
-	newBrowser        func(context.Context, string) (browserSurface, error)
-	hostDesktopReady  func() bool
-	newHostDesktop    func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error)
-	connectStatus     func() v1.ConnectStatus
+	token                  [32]byte
+	local                  *machine.Local
+	ops                    *machine.Operations
+	docker                 machine.ContainerBackend
+	containerRuntime       string
+	images                 map[string]bool
+	allowBridge            bool
+	allowHostDesktop       bool
+	desktopPolicy          desktopauth.Source
+	desktopPolicySet       bool
+	maxUploadBytes         int64
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	mux                    *http.ServeMux
+	closeOnce              sync.Once
+	closeErr               error
+	duplexMu               sync.Mutex
+	duplex                 sync.WaitGroup
+	computerAdmission      sync.Mutex // startup, teardown and Machine lifecycle
+	computerMu             sync.Mutex // computers only, taken after computerAdmission when both are needed
+	computers              map[string]*computerSession
+	computerCloseErr       error // first teardown failure, protected by computerAdmission
+	browserExecutable      string
+	browserOrigins         map[string]bool
+	newBrowser             func(context.Context, string) (browserSurface, error)
+	hostDesktopReady       func() bool
+	newHostDesktop         func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error)
+	discoverHostDesktops   func(context.Context, func(string) bool) (v1.DesktopDiscovery, error)
+	startStrictHostDesktop func(context.Context, machine.StrictDesktopOptions) (*machine.StrictDesktopSession, v1.DesktopSession, error)
+	connectStatus          func() v1.ConnectStatus
 }
 
 func New(cfg Config) (*Server, error) {
@@ -92,6 +100,8 @@ func New(cfg Config) (*Server, error) {
 	s.connectStatus = cfg.ConnectStatus
 	s.allowHostDesktop = cfg.AllowHostDesktop
 	s.hostDesktopReady = machine.HostDesktopAvailable
+	s.discoverHostDesktops = machine.DiscoverHostDesktops
+	s.startStrictHostDesktop = machine.StartStrictHostDesktop
 	s.newHostDesktop = func(ctx context.Context, opts machine.HostDesktopOptions) (hostDesktopSurface, error) {
 		return machine.StartHostDesktop(ctx, opts)
 	}
@@ -164,6 +174,12 @@ func validateContainerRuntimeConfig(cfg Config) error {
 }
 
 func (s *Server) configurePolicies(cfg Config) error {
+	policy, err := desktopauth.Open(cfg.DesktopPolicyFile, cfg.Workspace)
+	if err != nil {
+		return fmt.Errorf("desktop policy: %w", err)
+	}
+	s.desktopPolicy = policy
+	s.desktopPolicySet = cfg.DesktopPolicyFile != ""
 	for _, raw := range cfg.BrowserOrigins {
 		origin, err := browserOrigin(raw)
 		if err != nil || origin != strings.TrimSuffix(strings.ToLower(raw), "/") {
@@ -399,19 +415,19 @@ func (s *Server) localInfo() v1.Machine {
 	return v1.Machine{
 		ID: "local", Backend: "local", Workspace: "local", State: i.State,
 		Terminal: true, Browser: s.browserExecutable != "",
-		Desktop: s.allowHostDesktop && s.hostDesktopReady(),
+		Desktop: s.legacyDesktopAllowed("local") && s.hostDesktopReady(),
 		OS:      runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: DefaultShellForBackend("local"),
 	}
 }
 
-func containerInfo(i machine.ContainerInfo) v1.Machine {
+func (s *Server) containerInfo(i machine.ContainerInfo) v1.Machine {
 	backend := i.Backend
 	if backend == "" {
 		backend = "container"
 	}
 	return v1.Machine{
 		ID: i.ID, Backend: backend, Workspace: i.Workspace, State: i.State, Image: i.Image,
-		Terminal: i.Guest, Desktop: i.Desktop,
+		Terminal: i.Guest, Desktop: i.Desktop && s.legacyDesktopAllowed(i.ID),
 		OS: "linux", DefaultShell: DefaultShellForBackend(backend),
 	}
 }
@@ -427,7 +443,7 @@ func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {
 	if err != nil {
 		return v1.Machine{}, err
 	}
-	return containerInfo(i), nil
+	return s.containerInfo(i), nil
 }
 
 func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) (v1.Machine, bool) {
@@ -469,13 +485,13 @@ func (s *Server) createMachine(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A known resource ID is retained even when the final inspect fails.
 		if info.ID != "" {
-			jsonResponse(w, 202, containerInfo(info))
+			jsonResponse(w, 202, s.containerInfo(info))
 			return
 		}
 		respondError(w, err, nil)
 		return
 	}
-	jsonResponse(w, 201, containerInfo(info))
+	jsonResponse(w, 201, s.containerInfo(info))
 }
 
 func (s *Server) inspectMachine(w http.ResponseWriter, r *http.Request) {
@@ -493,11 +509,15 @@ func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, action string
 		respondError(w, errDenied, nil)
 		return
 	}
-	s.computerMu.Lock()
-	defer s.computerMu.Unlock()
+	s.computerAdmission.Lock()
+	defer s.computerAdmission.Unlock()
+	if s.ctx.Err() != nil {
+		fail(w, http.StatusServiceUnavailable, "shutdown", errDuplexShutdown, nil)
+		return
+	}
 	if action == "stop" || action == "remove" {
 		if err := s.closeComputersLocked(m.ID); err != nil {
-			log.Printf("GAM: close computer sessions before %s: %v", action, err)
+			s.recordComputerCloseError(err)
 		}
 	}
 	var err error
