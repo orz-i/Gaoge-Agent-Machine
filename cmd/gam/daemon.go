@@ -26,7 +26,7 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 
 func runDaemonWithManager(ctx context.Context, args []string, stdout, stderr io.Writer, manager *daemon.Manager) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(stdout, "usage: gam daemon install [--local-only] [connect options] | <start|stop|restart|uninstall> | status [--json]\nControl and status use the saved service configuration.")
+		_, err := fmt.Fprintln(stdout, "usage: gam daemon install [--local-only] [connect options] | <start|stop|restart|uninstall> | status [--json]\nControl and status use the saved service configuration. Install with --desktop-policy-file= to clear the path and restore legacy rules.")
 		return err
 	}
 	action := args[0]
@@ -83,13 +83,7 @@ func loadDaemonRuntimeOptions(action string, args []string, stderr io.Writer, ma
 	if opts.pair != "" || opts.serverURL != "" || opts.name != "" {
 		return opts, false, errors.New("daemon commands do not pair; use gam connect --pair first")
 	}
-	if *manager == nil {
-		*manager, err = daemon.NewManager(daemon.ManagerOptions{})
-		if err != nil {
-			return opts, false, err
-		}
-	}
-	opts, err = loadSavedDaemonOptions(*manager, action, opts)
+	opts, err = prepareDaemonOptions(manager, action, opts)
 	if err != nil {
 		return opts, false, err
 	}
@@ -97,8 +91,20 @@ func loadDaemonRuntimeOptions(action string, args []string, stderr io.Writer, ma
 	return opts, jsonOutput, err
 }
 
+func prepareDaemonOptions(manager **daemon.Manager, action string, opts connectOptions) (connectOptions, error) {
+	if *manager == nil {
+		var err error
+		*manager, err = daemon.NewManager(daemon.ManagerOptions{})
+		if err != nil {
+			return opts, err
+		}
+	}
+	return loadSavedDaemonOptions(*manager, action, opts)
+}
+
 func loadSavedDaemonOptions(manager *daemon.Manager, action string, requested connectOptions) (connectOptions, error) {
-	if action == "install" && (requested.explicit["workspace"] || requested.explicit["credentials-file"] || requested.explicit["state-dir"]) {
+	replace := action == "install" && (requested.daemon || requested.explicit["workspace"] || requested.explicit["credentials-file"] || requested.explicit["state-dir"])
+	if replace && requested.explicit["desktop-policy-file"] {
 		return requested, nil
 	}
 	saved, err := manager.Config()
@@ -109,6 +115,11 @@ func loadSavedDaemonOptions(manager *daemon.Manager, action string, requested co
 		return requested, err
 	}
 	opts, err := optionsFromDaemonConfig(saved)
+	if replace {
+		// A full reinstall must not silently restore unrestricted legacy access.
+		requested.DesktopPolicyFile = opts.DesktopPolicyFile
+		return requested, err
+	}
 	if action == "install" {
 		opts = mergeDaemonInstallOverrides(opts, requested)
 	}
@@ -124,6 +135,9 @@ func mergeDaemonInstallOverrides(saved, requested connectOptions) connectOptions
 	}
 	if requested.explicit["allow-host-desktop"] {
 		saved.AllowHostDesktop = requested.AllowHostDesktop
+	}
+	if requested.explicit["desktop-policy-file"] {
+		saved.DesktopPolicyFile = requested.DesktopPolicyFile
 	}
 	return saved
 }

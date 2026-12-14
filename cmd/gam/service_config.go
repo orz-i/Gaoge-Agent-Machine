@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
@@ -53,6 +55,19 @@ func (cfg *serviceConfig) bindFlags(flags *flag.FlagSet) {
 	flags.StringVar(&cfg.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.BoolVar(&cfg.DisableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
 	flags.BoolVar(&cfg.AllowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive host desktop (Windows or macOS 14+)")
+	var policySet bool
+	flags.Func("desktop-policy-file", "private desktop policy `file` outside the workspace (explicit grants including legacy)", func(path string) error {
+		if policySet || !utf8.ValidString(path) || strings.ContainsFunc(path, unicode.IsControl) {
+			return errors.New("expected a single valid desktop policy path")
+		}
+		policySet = true
+		if path == "" { // An explicit empty override can clear a saved daemon path.
+			return nil
+		}
+		var err error
+		cfg.DesktopPolicyFile, err = absolutePath(path)
+		return err
+	})
 	flags.Var((*imageFlags)(&cfg.BrowserOrigins), "browser-origin", usage("allowed explicitly requested HTTP(S) navigation origin (repeatable)", "allowed HTTP(S) navigation origin (repeatable or comma-separated)"))
 }
 
@@ -70,10 +85,19 @@ func (cfg *serviceConfig) parse(flags *flag.FlagSet, args []string) error {
 	if cfg.DisableBrowser && (cfg.explicit["browser-executable"] || cfg.explicit["browser-origin"]) {
 		return errBrowserFlags
 	}
+	if flags.Name() == "serve" && cfg.emptyDesktopPolicy() {
+		return errDesktopPolicyPath
+	}
 	return nil
 }
 
 var errBrowserFlags = errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
+
+var errDesktopPolicyPath = errors.New("--desktop-policy-file requires a non-empty path")
+
+func (cfg serviceConfig) emptyDesktopPolicy() bool {
+	return cfg.explicit["desktop-policy-file"] && cfg.DesktopPolicyFile == ""
+}
 
 func (cfg serviceConfig) hasWSLCOptions() bool {
 	return cfg.WSLCSession != "" || cfg.WSLCWorkspaceVHDBytes != 0 || cfg.WSLCAllowUnboundedPids
@@ -84,6 +108,7 @@ func (cfg serviceConfig) serverConfig() (server.Config, error) {
 		Workspace: cfg.workspace, StateDir: cfg.stateDir, MaxUploadBytes: cfg.maxUploadBytes,
 		ContainerRuntime: cfg.ContainerRuntime, DockerScope: cfg.DockerScope, DockerHost: cfg.DockerHost,
 		AllowedImages: cfg.AllowedImages, AllowBridge: cfg.allowBridge,
+		DesktopPolicyFile: cfg.DesktopPolicyFile,
 		WSLCOptions:       machine.WSLCOptions{Session: cfg.WSLCSession, WorkspaceVHDBytes: cfg.WSLCWorkspaceVHDBytes, AllowUnboundedPids: cfg.WSLCAllowUnboundedPids},
 		BrowserExecutable: cfg.BrowserExecutable, BrowserOrigins: cfg.BrowserOrigins, AllowHostDesktop: cfg.AllowHostDesktop,
 	}

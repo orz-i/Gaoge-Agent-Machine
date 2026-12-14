@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/desktopauth"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
@@ -51,7 +52,14 @@ func (c Config) validate() error {
 	}
 	values := c.ExtraArgs
 	if r := c.Runtime; r != nil {
+		if len(c.ExtraArgs) != 0 {
+			return errors.New("daemon configuration cannot mix runtime settings and legacy arguments")
+		}
+		if r.DesktopPolicyFile != "" && !filepath.IsAbs(r.DesktopPolicyFile) {
+			return errors.New("daemon desktop policy path must be absolute")
+		}
 		values = []string{r.LocalListen, r.ContainerRuntime, r.DockerScope, r.DockerHost, r.BrowserExecutable, r.WSLCSession}
+		values = append(values, r.DesktopPolicyFile)
 		values = append(values, r.AllowedImages...)
 		values = append(values, r.BrowserOrigins...)
 	}
@@ -251,6 +259,9 @@ func (m *Manager) Install(ctx context.Context, c Config) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
+	if err := m.checkPolicyPaths(c); err != nil {
+		return err
+	}
 	if m.options.GOOS == "windows" {
 		if err := m.prepareWindowsReplacement(ctx); err != nil {
 			return err
@@ -281,6 +292,25 @@ func (m *Manager) Install(ctx context.Context, c Config) error {
 	}
 	if err != nil {
 		return err
+	}
+	return nil
+}
+
+func (m *Manager) checkPolicyPaths(c Config) error {
+	if c.Runtime == nil || c.Runtime.DesktopPolicyFile == "" {
+		return nil
+	}
+	paths := []string{m.configPath()}
+	switch m.options.GOOS {
+	case "linux":
+		paths = append(paths, m.linuxUnitPath())
+	case "darwin":
+		paths = append(paths, m.launchdPlistPath())
+	}
+	for _, path := range paths {
+		if err := desktopauth.CheckLocation(path, c.Workspace); err != nil {
+			return fmt.Errorf("daemon definition %s: %w", path, err)
+		}
 	}
 	return nil
 }

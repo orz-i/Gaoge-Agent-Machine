@@ -8,6 +8,7 @@ type RuntimeOptions struct {
 	LocalListen            string
 	AllowInsecureHTTP      bool
 	AllowHostDesktop       bool
+	DesktopPolicyFile      string `json:"DesktopPolicyFile,omitempty"`
 	ContainerRuntime       string
 	DockerScope            string
 	DockerHost             string
@@ -26,6 +27,9 @@ func (r RuntimeOptions) appendArgs(args []string) []string {
 	args = append(args, "--local-listen", r.LocalListen)
 	if r.AllowHostDesktop {
 		args = append(args, "--allow-host-desktop")
+	}
+	if r.DesktopPolicyFile != "" {
+		args = append(args, "--desktop-policy-file", r.DesktopPolicyFile)
 	}
 	if r.AllowInsecureHTTP {
 		args = append(args, "--allow-insecure-http")

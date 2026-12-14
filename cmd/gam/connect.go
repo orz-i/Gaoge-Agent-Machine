@@ -58,6 +58,9 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	if err := opts.parse(flags, args); err != nil {
 		return opts, err
 	}
+	if jsonOutput == nil && !opts.daemon && opts.emptyDesktopPolicy() {
+		return opts, errDesktopPolicyPath
+	}
 	if err := validateConnectOptions(&opts); err != nil {
 		return opts, err
 	}
@@ -73,6 +76,9 @@ func (opts *connectOptions) loadLegacyRuntime(extra []string) error {
 	opts.bindRuntimeFlags(flags)
 	if err := opts.parse(flags, extra); err != nil {
 		return err
+	}
+	if opts.emptyDesktopPolicy() {
+		return errDesktopPolicyPath
 	}
 	opts.splitLists()
 	return nil
@@ -169,6 +175,12 @@ func runConnectWithManager(ctx context.Context, args []string, stdout, stderr io
 	opts, err := parseConnectOptions(args, stderr)
 	if err != nil {
 		return err
+	}
+	if opts.daemon {
+		opts, err = prepareDaemonOptions(&manager, "install", opts)
+		if err != nil {
+			return err
+		}
 	}
 	opts, err = resolveConnectPathOptions(opts)
 	if err != nil {
@@ -291,13 +303,6 @@ func tunnelCapabilities(backends []string, machines []v1.Machine) tunnel.Capabil
 }
 
 func installConnectDaemon(ctx context.Context, stdout io.Writer, worker string, opts connectOptions, credentials tunnel.Credentials, config server.Config, manager *daemon.Manager) error {
-	if manager == nil {
-		var err error
-		manager, err = daemon.NewManager(daemon.ManagerOptions{})
-		if err != nil {
-			return err
-		}
-	}
 	statusConfig := opts.daemonConfig(worker, config.BrowserExecutable)
 	if err := manager.Install(ctx, statusConfig); err != nil {
 		return err
@@ -366,4 +371,4 @@ func splitCommaValues(values []string) []string {
 	return result
 }
 
-const connectUsage = "usage: gam connect [--daemon] [--local-only | --server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--disable-browser | --browser-executable PATH] [--browser-origin ORIGIN] [--allow-host-desktop]"
+const connectUsage = "usage: gam connect [--daemon] [--local-only | --server URL --pair TOKEN] --workspace DIR [--state-dir DIR] [--local-listen 127.0.0.1:0] [--docker --docker-scope SCOPE --image IMAGE] [--wslc --docker-scope SCOPE --image IMAGE --wslc-allow-unbounded-pids] [--disable-browser | --browser-executable PATH] [--browser-origin ORIGIN] [--allow-host-desktop] [--desktop-policy-file FILE]"

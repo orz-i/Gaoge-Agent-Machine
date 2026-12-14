@@ -1,9 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
@@ -32,10 +36,50 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	if err := json.Unmarshal(data, &c); err != nil || c.validate() != nil {
-		return Config{}, errors.New("invalid GAM daemon configuration")
+	if !utf8.Valid(data) || !json.Valid(data) || !validConfigKeys(data, false) {
+		return Config{}, errors.New("invalid GAM daemon configuration fields")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return Config{}, fmt.Errorf("invalid GAM daemon configuration: %w", err)
+	}
+	if err := c.validate(); err != nil {
+		return Config{}, fmt.Errorf("invalid GAM daemon configuration: %w", err)
 	}
 	return c, nil
+}
+
+// The saved formats have only two object levels. encoding/json alone would
+// merge duplicate runtime objects or silently clear the policy on a null or
+// empty path. Old typed configurations legitimately contain null list fields.
+func validConfigKeys(data []byte, runtimeOptions bool) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for dec.More() {
+		token, err := dec.Token()
+		name, ok := token.(string)
+		key := strings.ToUpper(name)
+		var value json.RawMessage
+		if err != nil || !ok || seen[key] || dec.Decode(&value) != nil || !validConfigField(name, value, runtimeOptions) {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
+func validConfigField(name string, value json.RawMessage, runtimeOptions bool) bool {
+	if strings.EqualFold(name, "runtime") {
+		return !runtimeOptions && name == "runtime" && validConfigKeys(value, true)
+	}
+	if strings.EqualFold(name, "DesktopPolicyFile") {
+		return runtimeOptions && name == "DesktopPolicyFile" && string(value) != "null" && string(value) != `""`
+	}
+	return true
 }
 
 // ConnectArgs returns the non-secret connect arguments used by service definitions.
