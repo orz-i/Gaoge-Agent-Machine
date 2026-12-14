@@ -3,8 +3,10 @@ package integration
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,8 +27,7 @@ import (
 // TestRemoteDockerNode exercises an actual non-loopback listener inside a
 // disposable Linux Docker node. The host connects via a loopback-only
 // published port. This is cross-network OS validation, not a second physical
-// device. No host directories other than the fixture binary and server
-// credentials are mounted, and no Docker socket is available to the node.
+// device. Only the fixture binary is mounted. The node has no Docker socket.
 func TestRemoteDockerNode(t *testing.T) {
 	image, binary := os.Getenv("GAM_REMOTE_DOCKER_IMAGE"), os.Getenv("GAM_REMOTE_LINUX_BINARY")
 	if image == "" || binary == "" {
@@ -62,6 +63,19 @@ func TestRemoteDockerNode(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(serverDir, "token"), []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Even explicit shared-host permission on this disposable Linux node
+	// cannot establish an exclusive login, display or input domain.
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := json.Marshal(map[string]any{"version": 1, "operatorPublicKey": public, "interactive": []string{"shared"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(serverDir, "desktop.json"), policy, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -73,7 +87,7 @@ func TestRemoteDockerNode(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	name := "gam-remote-node-" + token[:16]
+	name := "gam-remote-node-" + rand.Text()
 	// Cleanup uses the unique test-created container name even on failures.
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
@@ -87,10 +101,21 @@ func TestRemoteDockerNode(t *testing.T) {
 		"--memory", "512m", "--pids-limit", "128", "--label", "org.gaoge.gam.test=remote-node",
 		"--mount", "type=bind,source="+binary+",target=/fixture/gam,readonly",
 		image, "sleep", "infinity")
-	// Copy rather than bind-mount the credentials: a Windows host directory
-	// appears in the Linux node without owner-only modes.
-	docker("cp", serverDir, name+":/fixture/credentials")
-	docker("exec", name, "chmod", "-R", "go-rwx", "/fixture/credentials")
+	// Create the files as the node user. A host bind or docker cp can expose
+	// foreign ownership or modes that the unprivileged node cannot repair.
+	docker("exec", name, "mkdir", "-m", "700", "/fixture/credentials")
+	for _, file := range []string{"node.pem", "node.key", "operator-ca.pem", "token", "desktop.json"} {
+		data, err := os.ReadFile(filepath.Join(serverDir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, "docker", "exec", "-i", name, "/bin/sh", "-c",
+			`umask 077 && exec cat > "$1"`, "gam-node", "/fixture/credentials/"+file)
+		cmd.Stdin = bytes.NewReader(data)
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("install private node %s: %v", file, err)
+		}
+	}
 	ip := docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", name)
 	if parsed := net.ParseIP(ip); parsed == nil || !parsed.IsPrivate() || parsed.IsLoopback() {
 		t.Fatalf("expected a non-loopback private node address, got %q", ip)
@@ -118,6 +143,7 @@ func TestRemoteDockerNode(t *testing.T) {
 			"echo $$ > /tmp/gam-node-server.pid; exec \"$@\"", "gam-node",
 			"/fixture/gam", "serve", "--listen", net.JoinHostPort(ip, "8787"),
 			"--token-file", "/fixture/credentials/token", "--workspace", "/tmp/gam-node-workspace",
+			"--disable-browser", "--allow-host-desktop", "--desktop-policy-file", "/fixture/credentials/desktop.json",
 			"--state-dir", "/tmp/gam-node-state", "--tls-cert", "/fixture/credentials/node.pem",
 			"--tls-key", "/fixture/credentials/node.key", "--client-ca", "/fixture/credentials/operator-ca.pem")
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
@@ -185,6 +211,11 @@ func TestRemoteDockerNode(t *testing.T) {
 	defer badCert.Close()
 	if _, err = badCert.ListMachines(ctx); err == nil {
 		t.Fatal("untrusted client certificate accepted")
+	}
+	if !t.Run("local_rejects_isolated", func(t *testing.T) {
+		checkRemoteNodeDesktop(t, ctx, c, base, token, serverCA, opts)
+	}) {
+		return
 	}
 
 	testFiles(t, ctx, c, "local")

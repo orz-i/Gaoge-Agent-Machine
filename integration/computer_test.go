@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"image/png"
 	"io"
 	"net/http"
@@ -30,11 +31,16 @@ func computerServiceArgs(t *testing.T) ([]string, string) {
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return append([]string{"--token-file", file}, computerWorkspaceArgs(t, root)...), token
+}
+
+func computerWorkspaceArgs(t *testing.T, root string) []string {
+	t.Helper()
 	workspace := filepath.Join(root, "workspace")
 	if err := os.Mkdir(workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"--token-file", file, "--workspace", workspace, "--state-dir", filepath.Join(root, "state")}, token
+	return []string{"--workspace", workspace, "--state-dir", filepath.Join(root, "state")}
 }
 
 func checkPNG(t *testing.T, data []byte, width, height int) {
@@ -120,36 +126,59 @@ func TestBrowserService(t *testing.T) {
 	t.Log("browser service: private profile, local fixture, actions, screenshot, close and restart passed")
 }
 
-func TestDesktopService(t *testing.T) {
-	binary, image := os.Getenv("GAM_SERVER_BINARY"), os.Getenv("GAM_DOCKER_DESKTOP_IMAGE")
-	if binary == "" || image == "" {
-		t.Skip("set GAM_SERVER_BINARY and GAM_DOCKER_DESKTOP_IMAGE")
-	}
-	args, token := computerServiceArgs(t)
-	args = append(args, "--docker-scope", "desktop-test-"+token[:16], "--image", image)
+type desktopTestMachine struct {
+	v1.Machine
+	scope  string
+	volume string
+}
+
+func (m *desktopTestMachine) dockerArgs(image string) []string {
+	m.scope = "desktop-test-" + rand.Text()
+	args := []string{"--docker-scope", m.scope, "--image", image, "--disable-browser"}
 	if host := os.Getenv("GAM_DOCKER_HOST"); host != "" {
 		args = append(args, "--docker-host", host)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-	p := startService(t, binary, token, args)
-	c := p.client
+	return args
+}
+
+func (m *desktopTestMachine) start(t *testing.T, ctx context.Context, c *client.Client, image string) {
+	t.Helper()
 	ws, err := c.CreateWorkspace(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
-		defer stop()
-		if err := c.RemoveWorkspace(cleanup, ws.ID); err != nil {
-			t.Error(err)
-		}
-	}()
-	m, err := c.CreateMachine(ctx, v1.CreateMachine{Image: image, Workspace: ws.ID})
+	m.volume = ws.ID
+	m.Machine, err = c.CreateMachine(ctx, v1.CreateMachine{Image: image, Workspace: ws.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	if len(m.ID) != 64 || m.Backend != "container" || ws.ID == "" || m.Workspace != ws.ID {
+		t.Fatal("invalid desktop test container identity")
+	}
+	if err = c.StartMachine(ctx, m.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *desktopTestMachine) remove(t *testing.T, c *client.Client) {
+	t.Helper()
+	// A startup failure between stopping one service and attaching the next
+	// leaves no HTTP listener. Only clean up this scope's exact resource IDs.
+	if c == nil {
+		d, err := machine.OpenScopedDocker(os.Getenv("GAM_DOCKER_HOST"), m.scope)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeTestResource(t, d)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := errors.Join(d.Stop(ctx, m.ID), d.Remove(ctx, m.ID), d.RemoveWorkspace(ctx, m.volume)); err != nil {
+			t.Error(err)
+		}
+		return
+	}
+	if m.ID != "" && m.ID != "local" && m.Workspace == m.volume {
 		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
 		defer stop()
 		if err := c.StopMachine(cleanup, m.ID); err != nil {
@@ -158,10 +187,30 @@ func TestDesktopService(t *testing.T) {
 		if err := c.RemoveMachine(cleanup, m.ID); err != nil {
 			t.Error(err)
 		}
-	}()
-	if err = c.StartMachine(ctx, m.ID); err != nil {
-		t.Fatal(err)
 	}
+	if m.volume != "" {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := c.RemoveWorkspace(cleanup, m.volume); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestDesktopService(t *testing.T) {
+	binary, image := os.Getenv("GAM_SERVER_BINARY"), os.Getenv("GAM_DOCKER_DESKTOP_IMAGE")
+	if binary == "" || image == "" {
+		t.Skip("set GAM_SERVER_BINARY and GAM_DOCKER_DESKTOP_IMAGE")
+	}
+	args, token := computerServiceArgs(t)
+	var m desktopTestMachine
+	args = append(args, m.dockerArgs(image)...)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	p := startService(t, binary, token, args)
+	c := p.client
+	defer func() { m.remove(t, c) }()
+	m.start(t, ctx, c, image)
 	if !m.Desktop {
 		t.Fatal("desktop capability missing")
 	}
@@ -205,6 +254,7 @@ func TestDesktopService(t *testing.T) {
 	// Server shutdown must reclaim the graphical session even when the
 	// underlying Machine is left running.
 	p.stop(t)
+	c = nil
 	p = startService(t, binary, token, args)
 	c = p.client
 	_, err = c.DesktopScreenshot(ctx, m.ID, next.ID)

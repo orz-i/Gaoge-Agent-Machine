@@ -53,7 +53,13 @@ func startService(t *testing.T, binary, token string, args []string) *servicePro
 
 func startServiceWith(t *testing.T, binary string, args []string, scheme string, factory func(string) (*client.Client, error)) *serviceProcess {
 	t.Helper()
-	cmd := exec.Command(binary, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
+	return startServiceCommand(t, binary, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...), scheme, "", factory)
+}
+
+// serve prints the URL on the first line. connect prints it after the node banner.
+func startServiceCommand(t *testing.T, binary string, args []string, scheme, prefix string, factory func(string) (*client.Client, error)) *serviceProcess {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
 	cmd.Stderr = os.Stderr
 	prepareInterrupt(cmd)
 	out, err := cmd.StdoutPipe()
@@ -67,10 +73,12 @@ func startServiceWith(t *testing.T, binary string, args []string, scheme string,
 	ready := make(chan string, 1)
 	go func() {
 		scan := bufio.NewScanner(out)
-		if scan.Scan() {
-			ready <- scan.Text()
-		} else {
-			ready <- ""
+		defer close(ready)
+		for scan.Scan() {
+			if address, ok := strings.CutPrefix(scan.Text(), prefix); ok {
+				ready <- address
+				break
+			}
 		}
 		for scan.Scan() {
 		}
