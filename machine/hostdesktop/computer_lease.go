@@ -94,8 +94,8 @@ func (l *controlLease) acknowledgeLocked(epoch uint64) bool {
 	return true
 }
 
-// The operation inherits the surface context (including the CDP executor),
-// while either the caller or the surface can interrupt the wait and the work.
+// Keep the request's deadline and synchronous cancellation through dispatch.
+// Closing the desktop also interrupts both the queue and the active operation.
 func computerOperation(ctx, lifetime context.Context, gate chan struct{}) (context.Context, func(), error) {
 	select {
 	case <-ctx.Done():
@@ -112,7 +112,7 @@ func computerOperation(ctx, lifetime context.Context, gate chan struct{}) (conte
 		gate <- struct{}{}
 		return nil, nil, ErrClosed
 	}
-	op, cancel := context.WithCancel(lifetime)
-	stop := context.AfterFunc(ctx, cancel)
+	op, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(lifetime, cancel)
 	return op, func() { stop(); cancel(); gate <- struct{}{} }, nil
 }

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -127,10 +128,14 @@ func (f *hostTestDriver) windows([]v1.DesktopDisplay) (*v1.DesktopWindow, []v1.D
 	return &v1.DesktopWindow{ID: "0x123", Title: "Fixture", Active: true}, []v1.DesktopWindow{}, f.err
 }
 
-func (f *hostTestDriver) capture(display v1.DesktopDisplay, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
+func (f *hostTestDriver) capture(ctx context.Context, display v1.DesktopDisplay, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
 	if f.observeStarted != nil {
 		close(f.observeStarted)
-		<-f.observeContinue
+		select {
+		case <-ctx.Done():
+			return hostDesktopFrame{}, ctx.Err()
+		case <-f.observeContinue:
+		}
 	}
 	f.captures.Add(1)
 	f.mu.Lock()
@@ -253,6 +258,325 @@ func TestHostDesktopCaptureErrorsAndClose(t *testing.T) {
 	}
 }
 
+func TestHostDesktopCancelQueuedAndActiveScreenshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &hostTestDriver{observeStarted: make(chan struct{})}
+		d := newHostTestDesktop(t, f)
+		start := func() (context.CancelFunc, <-chan error) {
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				_, err := d.Screenshot(ctx)
+				done <- err
+			}()
+			return cancel, done
+		}
+		cancel, active := start()
+		defer cancel()
+		<-f.observeStarted
+		unqueue, queued := start()
+		synctest.Wait()
+		unqueue()
+		if err := <-queued; !errors.Is(err, context.Canceled) {
+			t.Fatalf("queued capture: %v", err)
+		}
+		cancel()
+		if err := <-active; !errors.Is(err, context.Canceled) {
+			t.Fatalf("active capture: %v", err)
+		}
+		f.observeStarted = make(chan struct{})
+		stop, closing := start()
+		defer stop()
+		<-f.observeStarted
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-closing; !errors.Is(err, context.Canceled) || f.captures.Load() != 0 {
+			t.Fatalf("capture at close: %v, completed %d", err, f.captures.Load())
+		}
+	})
+}
+
+func TestHostDesktopCaptureRevocation(t *testing.T) {
+	for _, failure := range []error{ErrDesktopCapturePermissionRequired, ErrDesktopLocked} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d, f := newHostAccessibilityTestDesktop(t, &hostAccessibilityTestEngine{})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if _, err := d.SnapshotWithQuery(ctx, DesktopElementQuery{IncludeTree: true}); err != nil {
+					t.Fatal(err)
+				}
+				var control *DesktopScreencastControl
+				frames := make(chan (<-chan struct{}), 4)
+				done := make(chan error, 1)
+				go func() {
+					done <- d.StartDisplayScreencastWithControl(ctx, 60, 1280, 720,
+						func(c *DesktopScreencastControl) { control = c },
+						func([]byte, int, int, string) error { frames <- control.FrameInvalidated(); return nil })
+				}()
+				synctest.Wait()
+				if len(frames) != 1 {
+					t.Fatal("no initial frame")
+				}
+				expired := <-frames
+				pref := normalizeDesktopViewerPref(60, 1280, 720)
+				slow, _ := d.addViewer(&pref)
+				defer d.removeViewer(slow)
+				if len(slow) != 1 {
+					t.Fatal("missing queued frame")
+				}
+				f.mu.Lock()
+				f.err = errors.Join(errors.New("capture"), failure)
+				f.mu.Unlock()
+				if _, err := d.Screenshot(ctx); !errors.Is(err, failure) {
+					t.Fatalf("denied capture: %v", err)
+				}
+				select {
+				case <-expired:
+				default:
+					t.Fatal("buffered frame still valid")
+				}
+				late, _ := d.addViewer(&pref)
+				defer d.removeViewer(late)
+				if len(slow) != 0 || len(late) != 0 {
+					t.Fatal("old frame remained queued or cached")
+				}
+				if _, err := d.resolveDesktopElement("e1"); !errors.Is(err, ErrDesktopElementStale) {
+					t.Fatalf("revoked ref: %v", err)
+				}
+				if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "wait"}); !errors.Is(err, failure) {
+					t.Fatalf("unavailable: %v", err)
+				}
+				f.mu.Lock()
+				f.err = nil
+				f.mu.Unlock()
+				d.refreshDesktopWindows()
+				if s := d.CachedState(); !s.DesktopLocked || !s.ObservationNeeded || s.ActiveWindow != nil || s.ObservationID != "" {
+					t.Fatalf("metadata restored revoked observation: %+v", s)
+				}
+				// The hash is identical. No unsuccessful cast tick intervenes.
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				if len(frames) != 1 || len(slow) != 1 || len(late) != 1 || f.encodes.Load() != 2 {
+					t.Fatal("first recovered frame was deduplicated or lost")
+				}
+				if s := d.CachedState(); s.DesktopLocked || !s.ObservationNeeded {
+					t.Fatalf("viewer recovery cleared observation fence: %+v", s)
+				}
+				if s, err := d.Snapshot(ctx); err != nil || s.ObservationNeeded || s.ActiveWindow == nil {
+					t.Fatalf("new observation: %+v, %v", s, err)
+				}
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestHostDesktopObservationFailuresStayUnavailable(t *testing.T) {
+	f := &hostTestDriver{}
+	d := newHostTestDesktop(t, f)
+	f.mu.Lock()
+	f.displaysErr = ErrDesktopLocked
+	f.mu.Unlock()
+	if _, err := d.Snapshot(t.Context()); !errors.Is(err, ErrDesktopLocked) {
+		t.Fatalf("topology lock ignored: %v", err)
+	}
+	f.mu.Lock()
+	f.displaysErr = nil
+	f.err = errors.New("transient")
+	f.mu.Unlock()
+	d.refreshDesktopWindows()
+	if _, err := d.Screenshot(t.Context()); err == nil || !d.CachedState().DesktopLocked {
+		t.Fatalf("transient capture failure unlocked session: %v", err)
+	}
+	f.mu.Lock()
+	f.err = ErrDesktopCapturePermissionRequired
+	f.mu.Unlock()
+	if _, err := d.Snapshot(t.Context()); !errors.Is(err, ErrDesktopCapturePermissionRequired) || !d.CachedState().DesktopLocked {
+		t.Fatalf("permission failure unlocked session: %v", err)
+	}
+	f.mu.Lock()
+	f.err = nil
+	f.mu.Unlock()
+	if _, err := d.Screenshot(t.Context()); err != nil || d.CachedState().ObservationNeeded || d.CachedState().DesktopLocked {
+		t.Fatalf("new full observation failed: %v", err)
+	}
+}
+
+func TestHostDesktopStaleCaptureAfterDenial(t *testing.T) {
+	f := &hostTestDriver{observeStarted: make(chan struct{}), observeContinue: make(chan struct{})}
+	d := newHostTestDesktop(t, f)
+	done := make(chan error, 1)
+	go func() {
+		data, err := d.Screenshot(t.Context())
+		if len(data) != 0 {
+			t.Error("returned screenshot after revocation")
+		}
+		done <- err
+	}()
+	<-f.observeStarted
+	f.mu.Lock()
+	f.err = ErrDesktopCapturePermissionRequired
+	f.mu.Unlock()
+	d.refreshDesktopWindows()
+	f.mu.Lock()
+	f.err = nil
+	f.mu.Unlock()
+	close(f.observeContinue)
+	if err := <-done; !errors.Is(err, ErrDesktopCapturePermissionRequired) || !d.CachedState().DesktopLocked {
+		t.Fatalf("late screenshot crossed revocation: %v", err)
+	}
+}
+
+func TestHostDesktopStaleQueryAfterRecovery(t *testing.T) {
+	engine := &hostAccessibilityTestEngine{queryStarted: make(chan struct{}), queryContinue: make(chan struct{})}
+	d, f := newHostAccessibilityTestDesktop(t, engine)
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.SnapshotWithQuery(t.Context(), DesktopElementQuery{IncludeTree: true})
+		done <- err
+	}()
+	<-engine.queryStarted
+	f.mu.Lock()
+	f.err = ErrDesktopCapturePermissionRequired
+	f.mu.Unlock()
+	if _, err := d.Screenshot(t.Context()); !errors.Is(err, ErrDesktopCapturePermissionRequired) {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.err = nil
+	f.mu.Unlock()
+	if _, _, _, _, err := d.ScreenshotDisplay(t.Context(), "display-2"); err != nil {
+		t.Fatal(err)
+	}
+	close(engine.queryContinue)
+	if err := <-done; !errors.Is(err, ErrDesktopElementStale) || !d.CachedState().ObservationNeeded {
+		t.Fatalf("late query cleared fence: %v", err)
+	}
+	if _, err := d.resolveDesktopElement("e1"); !errors.Is(err, ErrDesktopElementStale) {
+		t.Fatalf("late query restored reference: %v", err)
+	}
+}
+
+func TestHostDesktopStaleScreencastAfterDenial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &hostTestDriver{observeStarted: make(chan struct{}), observeContinue: make(chan struct{})}
+		d := newHostTestDesktop(t, f)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- d.StartScreencast(ctx, 60, 1280, 720, func([]byte, int, int) error {
+				t.Error("published an in-flight frame after revocation")
+				return nil
+			})
+		}()
+		<-f.observeStarted
+		f.mu.Lock()
+		f.err = ErrDesktopCapturePermissionRequired
+		f.mu.Unlock()
+		d.refreshDesktopWindows()
+		f.mu.Lock()
+		f.err = nil
+		f.mu.Unlock()
+		close(f.observeContinue)
+		synctest.Wait()
+		if !d.CachedState().DesktopLocked || d.castLast != nil {
+			t.Error("stale stream restored the desktop")
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestHostDesktopSnapshotDuringFirstRecoveredFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &hostTestDriver{observeStarted: make(chan struct{}), observeContinue: make(chan struct{})}
+		d := newHostTestDesktop(t, f)
+		d.setDesktopLocked(true)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		frames := make(chan struct{}, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- d.StartScreencast(ctx, 60, 1280, 720, func([]byte, int, int) error {
+				frames <- struct{}{}
+				return nil
+			})
+		}()
+		<-f.observeStarted
+		_, err := d.Snapshot(ctx)
+		close(f.observeContinue)
+		synctest.Wait()
+		if err != nil || len(frames) != 1 || d.CachedState().ObservationNeeded {
+			t.Errorf("concurrent recovery lost the first frame or observation: %v", err)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+}
+
+type changingCapability struct {
+	hostAccessibilityTestEngine
+	supported bool
+	reading   chan struct{}
+	resume    chan struct{}
+	closed    atomic.Bool
+}
+
+func (a *changingCapability) info() v1.DesktopAccessibilityInfo {
+	if a.reading != nil {
+		close(a.reading)
+		<-a.resume
+	}
+	return v1.DesktopAccessibilityInfo{Engine: "fixture", Supported: a.supported}
+}
+
+func (a *changingCapability) close() error { a.closed.Store(true); return nil }
+
+func TestHostDesktopCapabilityRefreshAndClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newHostTestDesktop(t, &hostTestDriver{})
+		a := &changingCapability{supported: true}
+		d.a11y = a
+		s, err := d.SnapshotWithQuery(t.Context(), DesktopElementQuery{IncludeTree: true})
+		if err != nil || !s.Accessibility.Supported || !d.CachedState().Accessibility.Supported {
+			t.Fatalf("grant missing: %+v, %v", s.Accessibility, err)
+		}
+		a.supported = false
+		s, err = d.Snapshot(t.Context())
+		if err != nil || s.Accessibility.Supported || d.CachedState().Accessibility.Supported {
+			t.Fatalf("revocation missing: %+v, %v", s.Accessibility, err)
+		}
+		a.reading, a.resume = make(chan struct{}), make(chan struct{})
+		a.supported = true
+		result := make(chan error, 1)
+		go func() { _, err := d.Snapshot(t.Context()); result <- err }()
+		<-a.reading
+		closed := make(chan error, 1)
+		go func() { closed <- d.Close() }()
+		<-d.ctx.Done()
+		if a.closed.Load() {
+			t.Error("driver closed during info read")
+		}
+		close(a.resume)
+		if err := <-result; err == nil || d.CachedState().Accessibility.Supported {
+			t.Fatalf("snapshot committed after close: %v", err)
+		}
+		if err := <-closed; err != nil || !a.closed.Load() {
+			t.Fatalf("close: %v", err)
+		}
+	})
+}
+
 func TestHostDesktopStreamPreservesCapturedDisplayID(t *testing.T) {
 	d := newHostTestDesktop(t, &hostTestDriver{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -308,6 +632,16 @@ func (f *hostTestDriver) execute(ctx context.Context, _ v1.DesktopAction, _ v1.D
 }
 func (f *hostTestDriver) release() error { f.releases.Add(1); return nil }
 func (*hostTestDriver) close() error     { return nil }
+
+func (d *HostDesktop) setDesktopLocked(locked bool) {
+	if locked {
+		d.setDesktopUnavailableAtRevision(ErrDesktopLocked, d.desktopObservationFence().revision)
+		return
+	}
+	d.ownerMu.Lock()
+	d.clearDesktopUnavailableLocked()
+	d.ownerMu.Unlock()
+}
 
 func newHostTestDesktop(t *testing.T, f *hostTestDriver) *HostDesktop {
 	t.Helper()
@@ -484,7 +818,7 @@ type hostRegionTestDriver struct {
 	lastCrop *v1.DesktopRect
 }
 
-func (f *hostRegionTestDriver) captureRegion(display v1.DesktopDisplay, crop *v1.DesktopRect, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
+func (f *hostRegionTestDriver) captureRegion(ctx context.Context, display v1.DesktopDisplay, crop *v1.DesktopRect, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
 	f.mu.Lock()
 	if crop != nil {
 		c := *crop
@@ -495,7 +829,7 @@ func (f *hostRegionTestDriver) captureRegion(display v1.DesktopDisplay, crop *v1
 	f.lastCapW, f.lastCapH, f.lastCapQuality = w, h, quality
 	f.mu.Unlock()
 	if crop == nil {
-		return f.capture(display, w, h, format, quality, previous)
+		return f.capture(ctx, display, w, h, format, quality, previous)
 	}
 	outW, outH := hostFrameSize(crop.Width, crop.Height, w, h)
 	return hostDesktopFrame{data: encodeTestPNG(outW, outH), width: outW, height: outH, hash: f.version.Load()}, nil
@@ -603,7 +937,6 @@ func TestHostDesktopDynamicTopologyRefresh(t *testing.T) {
 		{ID: "display-3", X: 1920, Width: 3840, Height: 2160, DPI: 192, ScaleFactor: 2.0},
 	}
 	physical.mu.Unlock()
-	d.setDesktopLocked(false)
 	if _, err := d.Snapshot(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -746,10 +1079,10 @@ func TestHostDesktopViewportNegotiationDoesNotDisruptAI(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	if _, err := d.SnapshotWithQuery(ctx, DesktopElementQuery{IncludeTree: true}); err != nil {
+	beforeState, err := d.SnapshotWithQuery(ctx, DesktopElementQuery{IncludeTree: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	beforeState := d.CachedState()
 	d.ownerMu.RLock()
 	beforeRev := d.displayRevision
 	d.ownerMu.RUnlock()
@@ -808,7 +1141,7 @@ func TestHostDesktopViewportNegotiationDoesNotDisruptAI(t *testing.T) {
 	<-v1Done
 	waitFrame(v2Frames, 640, 360)
 
-	// Verify AI session frame size, displayRevision, observationNeeded, and UIA ref remain untouched!
+	// Viewer settings are independent of session geometry and accessibility refs.
 	afterState := d.CachedState()
 	d.ownerMu.RLock()
 	afterRev := d.displayRevision
@@ -816,8 +1149,8 @@ func TestHostDesktopViewportNegotiationDoesNotDisruptAI(t *testing.T) {
 	if afterState.ObservationNeeded || afterState.Width != beforeState.Width || afterState.Height != beforeState.Height || afterRev != beforeRev {
 		t.Fatalf("viewport negotiation disrupted AI state: before=%+v (rev %d) after=%+v (rev %d)", beforeState, beforeRev, afterState, afterRev)
 	}
-	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "invoke", Ref: "e1"}); err != nil {
-		t.Fatalf("UIA ref invalidated by viewport change: %v", err)
+	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "invoke", Ref: beforeState.Elements[0].Ref}); err != nil {
+		t.Fatalf("element ref invalidated by viewport change: %v", err)
 	}
 
 	// Decoupled AI screenshot ignores the narrow 640x360 viewer!

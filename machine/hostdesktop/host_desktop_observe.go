@@ -16,6 +16,20 @@ type DesktopScreenshotOptions = v1.DesktopScreenshotOptions
 
 type DesktopScreenshotResult = v1.DesktopScreenshotResult
 
+// Some drivers report display geometry in logical units. Others already use
+// physical pixels, even when the desktop has a non-unit UI scale.
+type hostDesktopCaptureSizer interface {
+	capturePixels(v1.DesktopDisplay) (int, int)
+}
+
+func (d *HostDesktop) sessionFrameSize(display v1.DesktopDisplay) (int, int) {
+	w, h := display.Width, display.Height
+	if sizer, ok := d.driver.(hostDesktopCaptureSizer); ok {
+		w, h = sizer.capturePixels(display)
+	}
+	return hostFrameSize(w, h, d.maxWidth, d.maxHeight)
+}
+
 func sameDesktopDisplays(left, right []v1.DesktopDisplay) bool {
 	if len(left) != len(right) {
 		return false
@@ -29,24 +43,36 @@ func sameDesktopDisplays(left, right []v1.DesktopDisplay) bool {
 }
 
 func (d *HostDesktop) refreshDesktopTopology() bool {
-	return d.refreshDesktopTopologyWithCancel(true)
+	changed, err := d.refreshDesktopTopologyWithCancel(true)
+	return err == nil && changed
 }
 
-func (d *HostDesktop) refreshDesktopTopologyWithCancel(cancelActive bool) bool {
+func (d *HostDesktop) refreshDesktopTopologyWithCancel(cancelActive bool) (bool, error) {
+	d.snapshotMu.RLock()
+	defer d.snapshotMu.RUnlock()
+	if d.ctx.Err() != nil {
+		return false, ErrClosed
+	}
+	d.ownerMu.RLock()
+	revision := d.displayRevision
+	d.ownerMu.RUnlock()
 	displays, err := d.driver.displays()
 	if err != nil {
-		if errors.Is(err, ErrDesktopLocked) {
-			d.setDesktopLocked(true)
-		}
-		return false
+		d.setDesktopUnavailableAtRevision(err, revision)
+		return false, err
 	}
 	if len(displays) == 0 {
-		return false
+		return false, nil
 	}
 	d.ownerMu.Lock()
+	if d.displayRevision != revision {
+		err := d.staleObservationLocked(false)
+		d.ownerMu.Unlock()
+		return false, err
+	}
 	if sameDesktopDisplays(d.state.Displays, displays) {
 		d.ownerMu.Unlock()
-		return false
+		return false, nil
 	}
 	d.state.Displays = displays
 	selected, findErr := findHostDisplay(displays, d.state.DisplayID)
@@ -54,29 +80,48 @@ func (d *HostDesktop) refreshDesktopTopologyWithCancel(cancelActive bool) bool {
 		selected = displays[0]
 		d.state.DisplayID = selected.ID
 	}
-	d.state.Width, d.state.Height = hostFrameSize(selected.Width, selected.Height, d.maxWidth, d.maxHeight)
+	d.state.Width, d.state.Height = d.sessionFrameSize(selected)
 	d.invalidateDisplayLocked(cancelActive)
 	d.ownerMu.Unlock()
 	d.notifyState()
 	offerLatest(d.castWake, struct{}{})
-	return true
+	return true, nil
 }
 
 func (d *HostDesktop) invalidateDisplayLocked(cancelActive bool) {
 	d.displayRevision++
+	d.state.ObservationID = ""
 	d.invalidateDesktopElements()
 	d.requireObservationLocked(cancelActive)
 	d.castMu.Lock()
+	d.discardFramesLocked()
+	d.castMu.Unlock()
+	if input, ok := d.driver.(interface{ displayInvalidated() }); ok {
+		input.displayInvalidated()
+	}
+}
+
+func (d *HostDesktop) discardFramesLocked() {
 	d.castLast = nil
 	d.castRevision++
-	d.castMu.Unlock()
+	close(d.castInvalidated)
+	d.castInvalidated = make(chan struct{})
+	for frames := range d.castSubscribers {
+		select {
+		case <-frames:
+		default:
+		}
+	}
 }
 
 func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string, epoch, revision uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	refreshed := d.refreshDesktopTopologyWithCancel(false)
+	refreshed, refreshErr := d.refreshDesktopTopologyWithCancel(false)
+	if refreshErr != nil {
+		return refreshErr
+	}
 	d.ownerMu.Lock()
 	expectedRevision := revision
 	if refreshed {
@@ -100,7 +145,7 @@ func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string
 		return err
 	}
 	d.state.DisplayID = display.ID
-	d.state.Width, d.state.Height = hostFrameSize(display.Width, display.Height, d.maxWidth, d.maxHeight)
+	d.state.Width, d.state.Height = d.sessionFrameSize(display)
 	d.invalidateDisplayLocked(false)
 	d.ownerMu.Unlock()
 	d.notifyState()
@@ -139,59 +184,99 @@ func (d *HostDesktop) SnapshotWithQuery(ctx context.Context, query DesktopElemen
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(d.ctx, cancel)
 	defer func() { stop(); cancel() }()
-	d.refreshDesktopTopology()
-	before, revision := d.desktopObservationFence()
-	active, windows, err := d.driver.windows(before.Displays)
-	if err != nil {
-		d.setDesktopLocked(errors.Is(err, ErrDesktopLocked))
+	if _, err := d.refreshDesktopTopologyWithCancel(true); err != nil {
 		return v1.DesktopSnapshot{}, err
 	}
-	var elements DesktopAccessibilityResult
-	if query.WantsElements() {
-		display, findErr := findHostDisplay(before.Displays, before.DisplayID)
-		if findErr != nil {
-			return v1.DesktopSnapshot{}, findErr
-		}
-		elements, err = d.a11y.queryElements(ctx, query.WithDefaults(), active, windows, display, before.Width, before.Height)
-		if err != nil {
-			if errors.Is(err, ErrDesktopLocked) {
-				d.setDesktopLocked(true)
-			}
-			return v1.DesktopSnapshot{}, err
-		}
-	}
+	before := d.desktopObservationFence()
+	d.snapshotMu.RLock()
+	defer d.snapshotMu.RUnlock()
 	if err := d.observationContext(ctx); err != nil {
 		return v1.DesktopSnapshot{}, err
 	}
-	d.ownerMu.Lock()
-	if query.WantsElements() && (before.ControlEpoch != d.epochLocked() || revision != d.displayRevision) {
-		d.ownerMu.Unlock()
-		return v1.DesktopSnapshot{}, ErrDesktopElementStale
+	active, windows, err := d.driver.windows(before.Displays)
+	if err != nil {
+		d.setDesktopUnavailableAtRevision(err, before.revision)
+		return v1.DesktopSnapshot{}, err
 	}
+	before.ActiveWindow, before.Windows = active, windows
+	elements, err := d.queryDesktopElements(ctx, query, before.DesktopSnapshot)
+	if err != nil {
+		d.setDesktopUnavailableAtRevision(err, before.revision)
+	}
+	return d.commitDesktopSnapshot(ctx, before, query.WantsElements(), elements, err)
+}
+
+func (d *HostDesktop) commitDesktopSnapshot(ctx context.Context, before desktopObservation, wantsElements bool, elements DesktopAccessibilityResult, queryErr error) (v1.DesktopSnapshot, error) {
+	accessibility := d.a11y.info()
+	d.ownerMu.Lock()
+	defer d.ownerMu.Unlock()
+	if err := d.observationContext(ctx); err != nil {
+		return v1.DesktopSnapshot{}, err
+	}
+	if before.revision != d.displayRevision || (wantsElements && before.generation != d.elementsGeneration) {
+		return v1.DesktopSnapshot{}, d.staleObservationLocked(wantsElements)
+	}
+	if wantsElements && !accessibility.Supported {
+		queryErr = ErrDesktopAccessibilityUnavailable
+	}
+	if queryErr != nil {
+		// A failed tree read cannot acknowledge handback or restore capture.
+		d.invalidateDesktopElements()
+		d.state.Accessibility = &accessibility
+		d.notifyState()
+		return v1.DesktopSnapshot{}, queryErr
+	}
+	d.clearDesktopUnavailableLocked()
 	var snapshotElements []v1.DesktopUIElement
-	if query.WantsElements() {
+	if wantsElements {
 		snapshotElements = d.storeDesktopElements(elements)
 	}
-	d.state.ActiveWindow, d.state.Windows, d.state.DesktopLocked = active, windows, false
-	if d.displayRevision == revision {
-		d.acknowledgeLocked(before.ControlEpoch)
+	if wantsElements || before.generation == d.elementsGeneration {
+		d.updateDesktopAccessibilityLocked(accessibility)
 	}
+	d.state.ActiveWindow, d.state.Windows = before.ActiveWindow, before.Windows
+	d.acknowledgeLocked(before.ControlEpoch)
 	d.state.ObservationID = fmt.Sprintf("desktop-observation-%d", d.actionID.Add(1))
 	result := d.stateLocked()
-	if query.WantsElements() {
+	if wantsElements {
 		result.Elements = snapshotElements
 		result.ElementsWindowID = elements.WindowID
 		result.ElementsTruncated = elements.Truncated
 	}
-	d.ownerMu.Unlock()
 	d.notifyState()
 	return result, nil
 }
 
-func (d *HostDesktop) desktopObservationFence() (v1.DesktopSnapshot, uint64) {
+func (d *HostDesktop) queryDesktopElements(ctx context.Context, query DesktopElementQuery, state v1.DesktopSnapshot) (DesktopAccessibilityResult, error) {
+	if !query.WantsElements() {
+		return DesktopAccessibilityResult{}, nil
+	}
+	display, err := findHostDisplay(state.Displays, state.DisplayID)
+	if err != nil {
+		return DesktopAccessibilityResult{}, err
+	}
+	return d.a11y.queryElements(ctx, query.WithDefaults(), state.ActiveWindow, state.Windows, display, state.Width, state.Height)
+}
+
+type desktopObservation struct {
+	v1.DesktopSnapshot
+	revision, generation uint64
+}
+
+func (d *HostDesktop) desktopObservationFence() desktopObservation {
 	d.ownerMu.RLock()
 	defer d.ownerMu.RUnlock()
-	return d.stateLocked(), d.displayRevision
+	return desktopObservation{d.stateLocked(), d.displayRevision, d.elementsGeneration}
+}
+
+func (d *HostDesktop) staleObservationLocked(elements bool) error {
+	if d.captureErr != nil {
+		return d.captureErr
+	}
+	if elements {
+		return ErrDesktopElementStale
+	}
+	return ErrDesktopObservationRequired
 }
 
 func (d *HostDesktop) Screenshot(ctx context.Context) ([]byte, error) {
@@ -216,8 +301,16 @@ func (d *HostDesktop) ScreenshotWithOptions(ctx context.Context, opts DesktopScr
 	if err := d.observationContext(ctx); err != nil {
 		return DesktopScreenshotResult{}, err
 	}
-	d.refreshDesktopTopology()
-	before, revision := d.desktopObservationFence()
+	if _, err := d.refreshDesktopTopologyWithCancel(true); err != nil {
+		return DesktopScreenshotResult{}, err
+	}
+	// Take the fence after queued captures have published their results.
+	op, done, err := computerOperation(ctx, d.ctx, d.captureGate)
+	if err != nil {
+		return DesktopScreenshotResult{}, err
+	}
+	defer done()
+	before := d.desktopObservationFence()
 	id := opts.DisplayID
 	if id == "" {
 		id = before.DisplayID
@@ -226,20 +319,26 @@ func (d *HostDesktop) ScreenshotWithOptions(ctx context.Context, opts DesktopScr
 	if err != nil {
 		return DesktopScreenshotResult{}, err
 	}
-	frame, err := d.captureDesktopScreenshot(display, opts)
+	frame, err := d.captureDesktopScreenshot(op, display, opts)
 	if err != nil {
-		d.setDesktopLocked(errors.Is(err, ErrDesktopLocked))
-		return DesktopScreenshotResult{}, err
-	}
-	if err := d.observationContext(ctx); err != nil {
+		d.setDesktopUnavailableAtRevision(err, before.revision)
 		return DesktopScreenshotResult{}, err
 	}
 	d.ownerMu.Lock()
-	if opts.Region == nil && display.ID == before.DisplayID && revision == d.displayRevision {
+	if err := d.observationContext(ctx); err != nil {
+		d.ownerMu.Unlock()
+		return DesktopScreenshotResult{}, err
+	}
+	if before.revision != d.displayRevision {
+		err := d.staleObservationLocked(false)
+		d.ownerMu.Unlock()
+		return DesktopScreenshotResult{}, err
+	}
+	if opts.Region == nil && display.ID == before.DisplayID {
 		d.updateDesktopFrameSize(frame.width, frame.height)
 		d.acknowledgeLocked(before.ControlEpoch)
 	}
-	d.state.DesktopLocked = false
+	d.clearDesktopUnavailableLocked()
 	d.ownerMu.Unlock()
 	d.notifyState()
 	var regionCopy *v1.DesktopRect
@@ -259,7 +358,7 @@ func (d *HostDesktop) ScreenshotWithOptions(ctx context.Context, opts DesktopScr
 	}, nil
 }
 
-func (d *HostDesktop) captureDesktopScreenshot(display v1.DesktopDisplay, opts DesktopScreenshotOptions) (hostDesktopFrame, error) {
+func (d *HostDesktop) captureDesktopScreenshot(ctx context.Context, display v1.DesktopDisplay, opts DesktopScreenshotOptions) (hostDesktopFrame, error) {
 	w, h := opts.MaxWidth, opts.MaxHeight
 	if w == 0 {
 		w = d.maxWidth
@@ -267,16 +366,14 @@ func (d *HostDesktop) captureDesktopScreenshot(display v1.DesktopDisplay, opts D
 	if h == 0 {
 		h = d.maxHeight
 	}
-	d.captureMu.Lock()
-	defer d.captureMu.Unlock()
 	if opts.Region == nil {
-		return d.driver.capture(display, w, h, "png", 60, nil)
+		return d.driver.capture(ctx, display, w, h, "png", 60, nil)
 	}
 	physCrop := desktopPhysicalRegion(*opts.Region, display)
 	if regionCapturer, ok := d.driver.(hostDesktopRegionCapturer); ok {
-		return regionCapturer.captureRegion(display, &physCrop, w, h, "png", 60, nil)
+		return regionCapturer.captureRegion(ctx, display, &physCrop, w, h, "png", 60, nil)
 	}
-	full, err := d.driver.capture(display, w, h, "png", 60, nil)
+	full, err := d.driver.capture(ctx, display, w, h, "png", 60, nil)
 	if err != nil {
 		return hostDesktopFrame{}, err
 	}
@@ -320,31 +417,84 @@ func cropDesktopPNG(data []byte, region, physCrop v1.DesktopRect, maxW, maxH int
 	return hostDesktopFrame{data: buf.Bytes(), width: dstW, height: dstH}, nil
 }
 
-func (d *HostDesktop) setDesktopLocked(locked bool) {
+// Only a fresh successful observation or a live frame may restore capture.
+// An unrelated error is never evidence that the desktop was unlocked.
+func (d *HostDesktop) setDesktopUnavailableAtRevision(err error, revision uint64) {
+	switch {
+	case errors.Is(err, ErrDesktopCapturePermissionRequired):
+		err = ErrDesktopCapturePermissionRequired
+	case errors.Is(err, ErrDesktopLocked):
+		err = ErrDesktopLocked
+	case errors.Is(err, errDesktopDisplayChanged):
+		// The native driver detected a moved or removed display between
+		// periodic refreshes. Discard the old image without reporting a lock.
+		d.ownerMu.Lock()
+		if d.displayRevision == revision && d.ctx.Err() == nil && d.captureErr == nil {
+			d.invalidateDisplayLocked(true)
+			d.notifyState()
+		}
+		d.ownerMu.Unlock()
+		return
+	default:
+		return
+	}
 	d.ownerMu.Lock()
-	changed := d.state.DesktopLocked != locked
-	d.state.DesktopLocked = locked
-	if changed {
-		d.requireObservationLocked(true)
+	if d.displayRevision != revision || d.ctx.Err() != nil {
+		d.ownerMu.Unlock()
+		return
+	}
+	if errors.Is(d.captureErr, err) {
+		// Fence concurrent recovery attempts without repeating notifications.
 		d.displayRevision++
-		d.invalidateDesktopElements()
+		d.castMu.Lock()
+		d.castRevision++
+		d.castMu.Unlock()
+		d.ownerMu.Unlock()
+		return
 	}
+	d.captureErr = err
+	d.state.DesktopLocked = true
+	d.state.ActiveWindow, d.state.Windows = nil, nil
+	d.invalidateDisplayLocked(true)
 	d.ownerMu.Unlock()
-	if changed {
-		d.notifyState()
+	d.notifyState()
+}
+
+func (d *HostDesktop) clearDesktopUnavailableLocked() bool {
+	if d.captureErr == nil {
+		return false
 	}
+	// Fence errors that were already in flight before this recovery. The
+	// cast revision advanced on denial, so the first new JPEG stays valid.
+	d.displayRevision++
+	d.state.DesktopLocked = false
+	d.captureErr = nil
+	return true
 }
 
 // Refreshing metadata never acknowledges the agent's observation requirement.
 func (d *HostDesktop) refreshDesktopWindows() {
-	before := d.CachedState()
-	active, windows, err := d.driver.windows(before.Displays)
-	if err != nil {
-		d.setDesktopLocked(errors.Is(err, ErrDesktopLocked))
+	d.snapshotMu.RLock()
+	defer d.snapshotMu.RUnlock()
+	if d.ctx.Err() != nil {
 		return
 	}
+	before := d.desktopObservationFence()
+	active, windows, err := d.driver.windows(before.Displays)
+	if err != nil {
+		d.setDesktopUnavailableAtRevision(err, before.revision)
+		return
+	}
+	accessibility := d.a11y.info()
 	d.ownerMu.Lock()
+	if before.revision != d.displayRevision || d.captureErr != nil || d.ctx.Err() != nil {
+		d.ownerMu.Unlock()
+		return
+	}
 	changed := !sameDesktopWindow(d.state.ActiveWindow, active)
+	if before.generation == d.elementsGeneration && d.updateDesktopAccessibilityLocked(accessibility) {
+		changed = true
+	}
 	d.state.ActiveWindow, d.state.Windows = active, windows
 	d.ownerMu.Unlock()
 	if changed {

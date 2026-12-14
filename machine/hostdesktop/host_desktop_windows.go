@@ -121,7 +121,7 @@ func (*hostWindowsDriver) windows(displays []v1.DesktopDisplay) (*v1.DesktopWind
 	return ListVisibleWindows(displays)
 }
 
-func (*hostWindowsDriver) capture(display v1.DesktopDisplay, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
+func (*hostWindowsDriver) capture(_ context.Context, display v1.DesktopDisplay, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
 	if previous == nil {
 		data, width, height, hash, err := captureDisplay(display, w, h, format, quality)
 		return hostDesktopFrame{data: data, width: width, height: height, hash: hash}, err
@@ -129,7 +129,7 @@ func (*hostWindowsDriver) capture(display v1.DesktopDisplay, w, h int, format st
 	return captureHostDisplay(display, w, h, format, quality, previous)
 }
 
-func (*hostWindowsDriver) captureRegion(display v1.DesktopDisplay, crop *v1.DesktopRect, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
+func (*hostWindowsDriver) captureRegion(_ context.Context, display v1.DesktopDisplay, crop *v1.DesktopRect, w, h int, format string, quality int, previous *uint64) (hostDesktopFrame, error) {
 	return captureHostDisplayRegion(display, crop, w, h, format, quality, previous)
 }
 

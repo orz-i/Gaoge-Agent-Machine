@@ -12,10 +12,12 @@ import (
 )
 
 var (
-	ErrDesktopLocked          = errors.New("desktop session is locked or unavailable")
-	ErrDesktopInputBlocked    = errors.New("desktop input blocked by Windows privilege isolation (UIPI)")
-	ErrDesktopHotkeyBlocked   = errors.New("system hotkey is blocked by safety policy")
-	ErrHostDesktopUnsupported = errors.New("host desktop is only supported on Windows")
+	ErrDesktopLocked                    = errors.New("desktop session is locked or unavailable")
+	ErrDesktopInputBlocked              = errors.New("desktop input blocked by Windows privilege isolation (UIPI)")
+	ErrDesktopCapturePermissionRequired = errors.New("screen recording permission is required to capture the desktop")
+	ErrDesktopInputPermissionRequired   = errors.New("desktop control requires Accessibility and Input Monitoring permissions")
+	ErrDesktopHotkeyBlocked             = errors.New("system hotkey is blocked by safety policy")
+	ErrHostDesktopUnsupported           = errors.New("host desktop is not supported on this platform")
 )
 
 // HostDesktopOptions bounds images, without changing the physical display mode.
@@ -29,18 +31,18 @@ type HostDesktopOptions struct {
 type hostDesktopDriver interface {
 	displays() ([]v1.DesktopDisplay, error)
 	windows([]v1.DesktopDisplay) (*v1.DesktopWindow, []v1.DesktopWindow, error)
-	capture(v1.DesktopDisplay, int, int, string, int, *uint64) (hostDesktopFrame, error)
+	capture(context.Context, v1.DesktopDisplay, int, int, string, int, *uint64) (hostDesktopFrame, error)
 	execute(context.Context, v1.DesktopAction, v1.DesktopDisplay, int, int, func(func() error) error) error
 	release() error
 	close() error
 }
 
 type hostDesktopRegionCapturer interface {
-	captureRegion(v1.DesktopDisplay, *v1.DesktopRect, int, int, string, int, *uint64) (hostDesktopFrame, error)
+	captureRegion(context.Context, v1.DesktopDisplay, *v1.DesktopRect, int, int, string, int, *uint64) (hostDesktopFrame, error)
 }
 
 // HostDesktop owns input state, never the user's applications or display mode.
-// Capture has its own lock and never consumes the action gate.
+// Capture and actions have separate gates so both queues are cancellable.
 type HostDesktop struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -56,19 +58,23 @@ type HostDesktop struct {
 	agentActive        bool
 	lastAgentActionAt  time.Time
 	displayRevision    uint64
+	captureErr         error // lock or screen capture permission failure, guarded by ownerMu
 	elements           map[string]DesktopResolvedElement
 	elementsEpoch      uint64
 	elementsRevision   uint64
 	elementsGeneration uint64
+	elementsIssued     uint64
 	state              v1.DesktopSnapshot
 	maxWidth           int
 	maxHeight          int
 	actionID           atomic.Uint64
 
-	captureMu sync.Mutex
+	snapshotMu  sync.RWMutex // keep the window and accessibility drivers alive through a snapshot
+	captureGate chan struct{}
 	eventHub[v1.DesktopGesture]
 	screencastHub
-	castWake chan struct{}
+	castWake        chan struct{}
+	castInvalidated chan struct{} // guarded by castMu, closed when buffered frames expire
 }
 
 func newHostDesktop(ctx context.Context, opts HostDesktopOptions, driver hostDesktopDriver) (*HostDesktop, error) {
@@ -93,16 +99,22 @@ func newHostDesktop(ctx context.Context, opts HostDesktopOptions, driver hostDes
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	lifetime, cancel := context.WithCancel(ctx)
 	w, h := hostImageBounds(opts.Width, opts.Height)
 	d := &HostDesktop{ctx: lifetime, cancel: cancel, driver: driver, gate: make(chan struct{}, 1), done: make(chan struct{}), maxWidth: w, maxHeight: h, castWake: make(chan struct{}, 1)}
 	d.state = v1.DesktopSnapshot{DisplayID: display.ID, Displays: displays, Windows: []v1.DesktopWindow{}}
+	d.castInvalidated = make(chan struct{})
 	d.a11y = desktopAccessibility(driver)
 	info := d.a11y.info()
 	d.state.Accessibility = &info
 	d.state.ActiveWindow, d.state.Windows = active, windows
-	d.state.Width, d.state.Height = hostFrameSize(display.Width, display.Height, w, h)
+	d.state.Width, d.state.Height = d.sessionFrameSize(display)
 	d.gate <- struct{}{}
+	d.captureGate = make(chan struct{}, 1)
+	d.captureGate <- struct{}{}
 	d.workers.Go(d.captureLoop)
 	return d, nil
 }
@@ -165,9 +177,15 @@ func (d *HostDesktop) Close() error {
 		d.cancel()
 		<-d.gate
 		d.workers.Wait()
-		d.captureMu.Lock()
-		d.closeErr = errors.Join(d.ReleaseTrackedInputs(), d.a11y.close(), d.driver.close())
-		d.captureMu.Unlock()
+		d.snapshotMu.Lock()
+		<-d.captureGate
+		d.ownerMu.Lock()
+		d.invalidateDesktopElements()
+		d.state.ActiveWindow, d.state.Windows, d.state.ObservationID = nil, nil, ""
+		releaseErr := d.driver.release()
+		d.ownerMu.Unlock()
+		d.closeErr = errors.Join(releaseErr, d.a11y.close(), d.driver.close())
+		d.snapshotMu.Unlock()
 		close(d.done)
 	})
 	<-d.done

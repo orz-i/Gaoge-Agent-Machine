@@ -42,6 +42,9 @@ func (d *HostDesktop) routeDesktopAction(ctx context.Context, action v1.DesktopA
 }
 
 func (d *HostDesktop) dispatchDesktopElement(ctx context.Context, target DesktopResolvedElement, action v1.DesktopAction, dispatch func(func() error) error) (string, error) {
+	if fenced, ok := d.a11y.(hostDesktopFencedElementAction); ok {
+		return "accessibility", fenced.performElementActionFenced(ctx, target, action, dispatch)
+	}
 	err := dispatch(func() error {
 		_, err := d.a11y.performElementAction(ctx, target, action)
 		return err
@@ -85,10 +88,24 @@ func (d *HostDesktop) dispatchDesktopInput(ctx context.Context, target *DesktopR
 	if hostSemanticAction(action.Kind) {
 		return "", ErrDesktopActionUnsupported
 	}
-	if target != nil && action.Mode == "input" && ((action.X == 0 && action.Y == 0 && action.CoordSpace == "") || hostPointerAction(action.Kind)) {
+	if target != nil && hostPointerInput(action) {
 		bounds := target.Element.Bounds
 		if bounds.Width <= 0 || bounds.Height <= 0 {
 			return "", ErrDesktopActionUnsupported
+		}
+		if validator, ok := d.a11y.(interface {
+			validatePointerTarget(context.Context, DesktopResolvedElement) error
+		}); ok {
+			if err := validator.validatePointerTarget(ctx, *target); err != nil {
+				return "input", err
+			}
+		}
+		if action.Kind == "drag" {
+			x, y, err := resolveDesktopPoint(action.EndX, action.EndY, action.CoordSpace, state.Width, state.Height, display)
+			if err != nil {
+				return "", err
+			}
+			action.EndX, action.EndY = float64(x), float64(y)
 		}
 		action.X, action.Y = float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
 		action.CoordSpace = "screen"

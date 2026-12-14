@@ -151,6 +151,22 @@ func TestHostDesktopQueuedElementCannotCrossNewQuery(t *testing.T) {
 	}
 }
 
+func TestHostDesktopElementDragEndpoint(t *testing.T) {
+	engine := &hostAccessibilityTestEngine{}
+	d, _ := newHostAccessibilityTestDesktop(t, engine)
+	s, err := d.SnapshotWithQuery(t.Context(), DesktopElementQuery{IncludeTree: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drag := v1.DesktopAction{Kind: "drag", Ref: s.Elements[0].Ref, Mode: "input", CoordSpace: "normalized", EndX: 1, EndY: 1}
+	if _, err := d.ExecuteAction(t.Context(), drag); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.lastAction; got.CoordSpace != "screen" || got.X != 80 || got.Y != 100 || got.EndX != 2559 || got.EndY != 1439 {
+		t.Fatalf("element drag changed coordinate space without converting the endpoint: %+v", got)
+	}
+}
+
 func TestHostDesktopAccessibilityUnavailable(t *testing.T) {
 	d := newHostTestDesktop(t, &hostTestDriver{})
 	snapshot, err := d.Snapshot(context.Background())
@@ -200,6 +216,9 @@ func TestHostDesktopElementInvalidation(t *testing.T) {
 				}
 				if _, err := d.resolveDesktopElement("old"); !errors.Is(err, ErrDesktopElementNotFound) {
 					t.Fatal(err)
+				}
+				if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "invoke", Ref: "e1"}); !errors.Is(err, ErrDesktopElementStale) {
+					t.Fatalf("new query accepted its previous ref: %v", err)
 				}
 				return
 			}
@@ -253,7 +272,8 @@ func TestHostDesktopElementGestureAndBounds(t *testing.T) {
 	}
 	snapshot.Elements[0].FrameBounds.X = 999
 	snapshot.Elements[0].NormBounds.X = 999
-	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "invoke", Ref: "e1"}); err != nil {
+	ref := snapshot.Elements[0].Ref
+	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "invoke", Ref: ref}); err != nil {
 		t.Fatal(err)
 	}
 	gesture := <-gestures
@@ -265,11 +285,11 @@ func TestHostDesktopElementGestureAndBounds(t *testing.T) {
 		t.Fatalf("gesture: %+v (bbox=%+v point=%+v)", gesture, gesture.BBox, gesture.Point)
 	}
 	d.ownerMu.Lock()
-	target := d.elements["e1"]
+	target := d.elements[ref]
 	target.Element.Bounds = v1.DesktopRect{}
-	d.elements["e1"] = target
+	d.elements[ref] = target
 	d.ownerMu.Unlock()
-	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click", Ref: "e1", Mode: "input"}); !errors.Is(err, ErrDesktopActionUnsupported) {
+	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click", Ref: ref, Mode: "input"}); !errors.Is(err, ErrDesktopActionUnsupported) {
 		t.Fatal(err)
 	}
 }

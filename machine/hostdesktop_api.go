@@ -52,16 +52,18 @@ const (
 )
 
 var (
-	ErrDesktopLocked                   = hostdesktop.ErrDesktopLocked
-	ErrDesktopInputBlocked             = hostdesktop.ErrDesktopInputBlocked
-	ErrDesktopHotkeyBlocked            = hostdesktop.ErrDesktopHotkeyBlocked
-	ErrHostDesktopUnsupported          = hostdesktop.ErrHostDesktopUnsupported
-	ErrDesktopElementNotFound          = hostdesktop.ErrDesktopElementNotFound
-	ErrDesktopElementStale             = hostdesktop.ErrDesktopElementStale
-	ErrDesktopActionUnsupported        = hostdesktop.ErrDesktopActionUnsupported
-	ErrDesktopAccessibilityUnavailable = hostdesktop.ErrDesktopAccessibilityUnavailable
-	ErrDesktopManualControl            = hostdesktop.ErrDesktopManualControl
-	ErrDesktopObservationRequired      = hostdesktop.ErrDesktopObservationRequired
+	ErrDesktopLocked                    = hostdesktop.ErrDesktopLocked
+	ErrDesktopInputBlocked              = hostdesktop.ErrDesktopInputBlocked
+	ErrDesktopCapturePermissionRequired = hostdesktop.ErrDesktopCapturePermissionRequired
+	ErrDesktopInputPermissionRequired   = hostdesktop.ErrDesktopInputPermissionRequired
+	ErrDesktopHotkeyBlocked             = hostdesktop.ErrDesktopHotkeyBlocked
+	ErrHostDesktopUnsupported           = hostdesktop.ErrHostDesktopUnsupported
+	ErrDesktopElementNotFound           = hostdesktop.ErrDesktopElementNotFound
+	ErrDesktopElementStale              = hostdesktop.ErrDesktopElementStale
+	ErrDesktopActionUnsupported         = hostdesktop.ErrDesktopActionUnsupported
+	ErrDesktopAccessibilityUnavailable  = hostdesktop.ErrDesktopAccessibilityUnavailable
+	ErrDesktopManualControl             = hostdesktop.ErrDesktopManualControl
+	ErrDesktopObservationRequired       = hostdesktop.ErrDesktopObservationRequired
 )
 
 func HostDesktopAvailable() bool { return hostdesktop.HostDesktopAvailable() }

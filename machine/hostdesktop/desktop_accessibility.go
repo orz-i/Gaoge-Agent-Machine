@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -81,6 +82,12 @@ type hostDesktopAccessibilityProvider interface {
 	accessibility() hostDesktopAccessibilityDriver
 }
 
+// Drivers with slow element lookup can prepare outside the ownership fence.
+// Each native mutation must run through dispatch before this method returns.
+type hostDesktopFencedElementAction interface {
+	performElementActionFenced(context.Context, DesktopResolvedElement, v1.DesktopAction, func(func() error) error) error
+}
+
 type unsupportedDesktopAccessibility struct{}
 
 func (unsupportedDesktopAccessibility) info() v1.DesktopAccessibilityInfo {
@@ -137,13 +144,33 @@ func (d *HostDesktop) invalidateDesktopElements() {
 	d.elements = nil
 }
 
+func (d *HostDesktop) updateDesktopAccessibilityLocked(info v1.DesktopAccessibilityInfo) bool {
+	if *d.state.Accessibility == info {
+		return false
+	}
+	if !info.Supported {
+		d.invalidateDesktopElements()
+	}
+	d.state.Accessibility = &info
+	return true
+}
+
 func (d *HostDesktop) storeDesktopElements(result DesktopAccessibilityResult) []v1.DesktopUIElement {
 	d.invalidateDesktopElements()
 	d.elements = make(map[string]DesktopResolvedElement, len(result.Elements))
 	d.elementsEpoch, d.elementsRevision = d.epochLocked(), d.displayRevision
 	display, hasDisplay := findHostDisplay(d.state.Displays, d.state.DisplayID)
+	// Driver refs are local to a single traversal. Never reuse an issued ref
+	// for a different control, even when the next query has the same shape.
+	refs := make(map[string]string, len(result.Elements))
+	for _, target := range result.Elements {
+		d.elementsIssued++
+		refs[target.Element.Ref] = "e" + strconv.FormatUint(d.elementsIssued, 10)
+	}
 	elements := make([]v1.DesktopUIElement, 0, len(result.Elements))
 	for _, target := range result.Elements {
+		target.Element.Ref = refs[target.Element.Ref]
+		target.Element.ParentRef = refs[target.Element.ParentRef]
 		// Apply privacy at the shared boundary as well as inside each OS engine.
 		if target.Element.Password {
 			target.Element.Value = ""
@@ -165,6 +192,11 @@ func (d *HostDesktop) resolveDesktopElement(ref string) (*DesktopResolvedElement
 	}
 	target, ok := d.elements[ref]
 	if !ok {
+		if number, found := strings.CutPrefix(ref, "e"); found {
+			if n, err := strconv.ParseUint(number, 10, 64); err == nil && n > 0 && n <= d.elementsIssued {
+				return nil, ErrDesktopElementStale
+			}
+		}
 		return nil, fmt.Errorf("%w: %s", ErrDesktopElementNotFound, ref)
 	}
 	return &target, nil

@@ -28,9 +28,12 @@ func (d *HostDesktop) StartScreencast(ctx context.Context, quality, maxWidth, ma
 }
 
 // DesktopScreencastControl dynamically updates an active viewer's stream bounds
-// without affecting AI observation state or UIA element references.
+// without affecting agent observation state or accessibility references.
 type DesktopScreencastControl struct {
 	Update func(quality, maxWidth, maxHeight int)
+	// Call inside onFrame. The returned channel closes if the captured
+	// display or its availability changes while the viewer buffers the image.
+	FrameInvalidated func() <-chan struct{}
 }
 
 func (c *DesktopScreencastControl) SetViewport(quality, maxWidth, maxHeight int) {
@@ -61,19 +64,53 @@ func (d *HostDesktop) StartDisplayScreencastWithControl(
 		return err
 	}
 	pref := normalizeDesktopViewerPref(quality, maxWidth, maxHeight)
+	d.ownerMu.RLock()
 	frames, _ := d.addViewer(&pref)
+	d.ownerMu.RUnlock()
 	offerLatest(d.castWake, struct{}{})
-	defer func() {
-		if _, changed := d.removeViewer(frames); changed {
-			offerLatest(d.castWake, struct{}{})
-		}
-	}()
+	defer d.detachDesktopViewer(frames)
+	var invalidated <-chan struct{}
 	if onControl != nil {
-		onControl(&DesktopScreencastControl{Update: func(q, w, h int) {
-			d.updateDesktopViewerPref(frames, q, w, h)
-		}})
+		onControl(&DesktopScreencastControl{
+			Update: func(q, w, h int) { d.updateDesktopViewerPref(frames, q, w, h) },
+			FrameInvalidated: func() <-chan struct{} {
+				d.castMu.Lock()
+				defer d.castMu.Unlock()
+				return invalidated
+			},
+		})
 	}
-	return consumeFrames(ctx, d.ctx, frames, onFrame)
+	return consumeFrames(ctx, d.ctx, frames, func(data []byte, width, height int, id string) error {
+		// The receiver may have dequeued a frame just before invalidation.
+		// broadcastFrame shares the same immutable JPEG with all viewers.
+		d.castMu.Lock()
+		last := d.castLast
+		valid := last != nil && len(data) > 0 && len(last.data) == len(data) && &last.data[0] == &data[0]
+		invalidated = d.castInvalidated
+		d.castMu.Unlock()
+		if !valid {
+			return nil
+		}
+		if err := d.observationContext(ctx); err != nil {
+			return err
+		}
+		return onFrame(data, width, height, id)
+	})
+}
+
+func (d *HostDesktop) detachDesktopViewer(frames chan hostDesktopFrame) {
+	// Serialize the last viewer's cache eviction with attachment and broadcast.
+	// Access can change while there are no viewers and no active capture.
+	d.ownerMu.Lock()
+	defer d.ownerMu.Unlock()
+	last, changed := d.removeViewer(frames)
+	if last {
+		d.castMu.Lock()
+		d.discardFramesLocked()
+		d.castMu.Unlock()
+	} else if changed {
+		offerLatest(d.castWake, struct{}{})
+	}
 }
 
 func normalizeDesktopViewerPref(quality, width, height int) castBounds {
@@ -120,6 +157,9 @@ func (d *HostDesktop) captureLoop() {
 	for {
 		select {
 		case <-d.ctx.Done():
+			d.castMu.Lock()
+			d.discardFramesLocked()
+			d.castMu.Unlock()
 			return
 		case <-ticker.C:
 		case <-d.castWake:
@@ -137,38 +177,51 @@ func (d *HostDesktop) captureLoop() {
 }
 
 func (d *HostDesktop) captureDesktopFrame(previous *hostDesktopFrame) *hostDesktopFrame {
-	state := d.CachedState()
-	display, err := findHostDisplay(state.Displays, state.DisplayID)
-	if err != nil {
+	<-d.captureGate
+	defer func() { d.captureGate <- struct{}{} }()
+	if d.ctx.Err() != nil {
+		return nil
+	}
+	// Read the monitor and cast revision together. A successful concurrent
+	// snapshot can recover the same monitor without expiring its first JPEG.
+	d.ownerMu.RLock()
+	display, err := findHostDisplay(d.state.Displays, d.state.DisplayID)
+	stateRevision := d.displayRevision
+	d.castMu.Lock()
+	viewing := len(d.castSubscribers) != 0
+	bounds, revision := d.bounds, d.castRevision
+	d.castMu.Unlock()
+	d.ownerMu.RUnlock()
+	if err != nil || !viewing {
 		return nil
 	}
 	var hash *uint64
-	d.castMu.Lock()
-	bounds, revision := d.bounds, d.castRevision
-	d.castMu.Unlock()
 	if previous != nil && previous.displayID == display.ID && previous.revision == revision {
 		hash = &previous.hash
 	}
-	d.captureMu.Lock()
-	frame, err := d.driver.capture(display, bounds.width, bounds.height, "jpeg", bounds.quality, hash)
-	d.captureMu.Unlock()
+	frame, err := d.driver.capture(d.ctx, display, bounds.width, bounds.height, "jpeg", bounds.quality, hash)
 	if err != nil {
-		d.setDesktopLocked(errors.Is(err, ErrDesktopLocked))
+		d.setDesktopUnavailableAtRevision(err, stateRevision)
 		d.castMu.Lock()
-		d.castLast = nil
+		if d.castLast != nil && d.castRevision == revision {
+			d.discardFramesLocked()
+		}
 		d.castMu.Unlock()
 		return nil // A locked desktop can recover without disconnecting viewers.
 	}
-	d.setDesktopLocked(false)
 	if len(frame.data) == 0 {
 		return previous
 	}
 	frame.displayID, frame.revision = display.ID, revision
 	d.ownerMu.Lock()
 	defer d.ownerMu.Unlock()
-	if d.state.DisplayID != display.ID || !d.broadcastFrame(frame) {
+	if d.ctx.Err() != nil || !d.broadcastFrame(frame) {
 		return nil
 	}
+	if d.clearDesktopUnavailableLocked() {
+		d.notifyState()
+	}
+	frame.data = nil // only the hash and capture settings are needed on the next tick
 	return &frame
 }
 

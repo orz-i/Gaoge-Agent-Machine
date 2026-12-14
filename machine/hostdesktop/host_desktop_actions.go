@@ -23,12 +23,13 @@ func (e *desktopControlError) Is(target error) bool { return target == e.kind }
 var (
 	ErrDesktopManualControl       = &desktopControlError{ErrManualControl, "desktop is under manual control"}
 	ErrDesktopObservationRequired = &desktopControlError{ErrObservationRequired, "desktop view changed; capture a fresh snapshot or screenshot first"}
+	errDesktopDisplayChanged      = fmt.Errorf("%w: display geometry changed", ErrDesktopObservationRequired)
 	desktopControlErrors          = controlErrors{ErrDesktopManualControl, ErrDesktopObservationRequired, "desktop is not under manual control"}
 )
 
 func (d *HostDesktop) checkDesktopOwner(owner string, observe bool) error {
-	var unavailable error
-	if d.state.DesktopLocked {
+	unavailable := d.captureErr
+	if unavailable == nil && d.state.DesktopLocked {
 		unavailable = ErrDesktopLocked
 	}
 	return d.checkLocked(owner, observe, unavailable, desktopControlErrors)
@@ -90,10 +91,33 @@ func (d *HostDesktop) runDesktopAction(ctx context.Context, owner string, action
 	if action.Kind == "select_display" {
 		return method, err
 	}
-	if fenceErr := dispatch(func() error { return nil }); fenceErr != nil {
+	// A concurrent takeover takes precedence in the response, but cannot
+	// hide a lock or recording denial from the next owner.
+	d.setDesktopUnavailableAtRevision(err, revision)
+	fenceErr := dispatch(func() error { return nil })
+	if errors.Is(err, ErrDesktopInputPermissionRequired) {
+		d.refreshDesktopAccessibility(revision, generation)
+	}
+	if fenceErr != nil {
 		return method, fenceErr
 	}
 	return method, err
+}
+
+// A denied post or missing listener can still leave AX tree access intact.
+// Check after the dispatch fence so revocation doesn't mask the permission error.
+func (d *HostDesktop) refreshDesktopAccessibility(revision, generation uint64) {
+	info := d.a11y.info()
+	d.ownerMu.Lock()
+	if d.displayRevision != revision || d.elementsGeneration != generation || d.ctx.Err() != nil {
+		d.ownerMu.Unlock()
+		return
+	}
+	changed := d.updateDesktopAccessibilityLocked(info)
+	d.ownerMu.Unlock()
+	if changed {
+		d.notifyState()
+	}
 }
 
 func (d *HostDesktop) dispatchDesktopAction(ctx context.Context, owner string, action v1.DesktopAction, state v1.DesktopSnapshot, display v1.DesktopDisplay, epoch, revision uint64, dispatch func(func() error) error) (string, error) {
@@ -113,6 +137,9 @@ func (d *HostDesktop) desktopDispatch(ctx context.Context, owner string, epoch, 
 	return func(input func() error) error {
 		d.ownerMu.RLock()
 		defer d.ownerMu.RUnlock()
+		if d.ctx.Err() != nil {
+			return ErrClosed
+		}
 		if err := d.checkDesktopOwner(owner, owner == "agent"); err != nil {
 			return err
 		}
@@ -213,7 +240,7 @@ func (d *HostDesktop) desktopActionGesture(action v1.DesktopAction) v1.DesktopGe
 	if err != nil {
 		return gesture
 	}
-	if hostPointerAction(action.Kind) {
+	if hostPointerInput(action) {
 		if point, ok := desktopPointNormalized(action.X, action.Y, action.CoordSpace, state.Width, state.Height, display); ok {
 			gesture.Point = point
 		}
@@ -252,8 +279,14 @@ func (d *HostDesktop) ExecuteAction(ctx context.Context, action v1.DesktopAction
 	return result, err
 }
 
-func hostPointerAction(kind string) bool {
-	return kind == "click" || kind == "double_click" || kind == "right_click" || kind == "move" || kind == "drag" || kind == "scroll"
+func hostPointerInput(action v1.DesktopAction) bool {
+	switch action.Kind {
+	case "click", "double_click", "right_click", "move", "drag", "scroll":
+		return true
+	case "down", "up":
+		return action.Button != ""
+	}
+	return false
 }
 
 func activeWindowDisplayLabel(win *v1.DesktopWindow) string {
