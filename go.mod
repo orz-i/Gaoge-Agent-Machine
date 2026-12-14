@@ -11,7 +11,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.3
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
-	github.com/moby/moby/api v1.53.0
+	github.com/moby/moby/api v1.57.1
 	github.com/moby/moby/client v0.2.2
 	github.com/orz-i/Gaoge-Agent-Machine/api v0.0.0
 	golang.org/x/sys v0.49.0
