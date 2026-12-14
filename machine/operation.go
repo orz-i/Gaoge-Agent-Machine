@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -164,58 +163,12 @@ func OpenOperations(cfg OperationConfig) (*Operations, error) {
 	return &Operations{root: root, workspace: workspace, worker: cfg.WorkerPath, machineID: mid, generation: gen, workspaceID: wsID}, nil
 }
 
-// resolveOperationStateDir resolves existing ancestors without creating state
-// beneath a workspace symlink. missing counts the directories still to create.
-func resolveOperationStateDir(stateDir string) (root string, missing int, err error) {
-	if stateDir == "" {
-		return "", 0, errors.New("operation state directory required")
-	}
-	// Resolve the existing ancestor before creating anything; refuse state
-	// nested in the workspace even if a parent is a symlink.
-	root, err = filepath.Abs(stateDir)
-	if err != nil {
-		return "", 0, err
-	}
-	parent := root
-	var components []string
-	for {
-		resolved, e := filepath.EvalSymlinks(parent)
-		if e == nil {
-			root = resolved
-			for i := len(components) - 1; i >= 0; i-- {
-				root = filepath.Join(root, components[i])
-			}
-			return root, len(components), nil
-		}
-		if !errors.Is(e, os.ErrNotExist) {
-			return "", 0, e
-		}
-		next := filepath.Dir(parent)
-		if next == parent {
-			return "", 0, e
-		}
-		components = append(components, filepath.Base(parent))
-		parent = next
-	}
-}
-
-func pathInsideDir(base, target string) (bool, error) {
-	if !strings.EqualFold(filepath.VolumeName(base), filepath.VolumeName(target)) {
-		return false, nil
-	}
-	rel, err := filepath.Rel(base, target)
-	if err != nil {
-		return false, err
-	}
-	return filepath.IsLocal(rel), nil
-}
-
 func prepareOperationStateDir(workspace, stateDir string) (string, error) {
-	root, missing, err := resolveOperationStateDir(stateDir)
+	root, missing, err := platform.ResolveStateDir(stateDir)
 	if err != nil {
 		return "", err
 	}
-	inside, err := pathInsideDir(workspace, root)
+	inside, err := platform.PathInsideDir(workspace, root)
 	if err != nil {
 		return "", err
 	}

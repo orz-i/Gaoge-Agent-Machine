@@ -6,15 +6,16 @@ import (
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/control"
 )
 
 func (d *HostDesktop) SubscribeEvents(ctx context.Context) (<-chan v1.DesktopGesture, <-chan struct{}) {
-	return d.subscribe(ctx, d.ctx)
+	return d.events.Subscribe(ctx, d.ctx)
 }
 
 func (d *HostDesktop) emitDesktopGesture(gesture v1.DesktopGesture) {
 	gesture.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
-	d.publish(gesture)
+	d.events.Publish(gesture)
 }
 
 type hostDesktopFrame = screencastFrame
@@ -64,10 +65,10 @@ func (d *HostDesktop) StartDisplayScreencastWithControl(
 		return err
 	}
 	pref := normalizeDesktopViewerPref(quality, maxWidth, maxHeight)
-	d.ownerMu.RLock()
+	d.lease.RLock()
 	frames, _ := d.addViewer(&pref)
-	d.ownerMu.RUnlock()
-	offerLatest(d.castWake, struct{}{})
+	d.lease.RUnlock()
+	control.OfferLatest(d.castWake, struct{}{})
 	defer d.detachDesktopViewer(frames)
 	var invalidated <-chan struct{}
 	if onControl != nil {
@@ -101,15 +102,15 @@ func (d *HostDesktop) StartDisplayScreencastWithControl(
 func (d *HostDesktop) detachDesktopViewer(frames chan hostDesktopFrame) {
 	// Serialize the last viewer's cache eviction with attachment and broadcast.
 	// Access can change while there are no viewers and no active capture.
-	d.ownerMu.Lock()
-	defer d.ownerMu.Unlock()
+	d.lease.Lock()
+	defer d.lease.Unlock()
 	last, changed := d.removeViewer(frames)
 	if last {
 		d.castMu.Lock()
 		d.discardFramesLocked()
 		d.castMu.Unlock()
 	} else if changed {
-		offerLatest(d.castWake, struct{}{})
+		control.OfferLatest(d.castWake, struct{}{})
 	}
 }
 
@@ -144,7 +145,7 @@ func (d *HostDesktop) updateDesktopViewerPref(frames chan hostDesktopFrame, qual
 	changed := d.recomputeBoundsLocked()
 	d.castMu.Unlock()
 	if changed {
-		offerLatest(d.castWake, struct{}{})
+		control.OfferLatest(d.castWake, struct{}{})
 	}
 }
 
@@ -184,14 +185,14 @@ func (d *HostDesktop) captureDesktopFrame(previous *hostDesktopFrame) *hostDeskt
 	}
 	// Read the monitor and cast revision together. A successful concurrent
 	// snapshot can recover the same monitor without expiring its first JPEG.
-	d.ownerMu.RLock()
+	d.lease.RLock()
 	display, err := findHostDisplay(d.state.Displays, d.state.DisplayID)
 	stateRevision := d.displayRevision
 	d.castMu.Lock()
 	viewing := len(d.castSubscribers) != 0
 	bounds, revision := d.bounds, d.castRevision
 	d.castMu.Unlock()
-	d.ownerMu.RUnlock()
+	d.lease.RUnlock()
 	if err != nil || !viewing {
 		return nil
 	}
@@ -213,13 +214,13 @@ func (d *HostDesktop) captureDesktopFrame(previous *hostDesktopFrame) *hostDeskt
 		return previous
 	}
 	frame.displayID, frame.revision = display.ID, revision
-	d.ownerMu.Lock()
-	defer d.ownerMu.Unlock()
+	d.lease.Lock()
+	defer d.lease.Unlock()
 	if d.ctx.Err() != nil || !d.broadcastFrame(frame) {
 		return nil
 	}
 	if d.clearDesktopUnavailableLocked() {
-		d.notifyState()
+		d.events.NotifyState()
 	}
 	frame.data = nil // only the hash and capture settings are needed on the next tick
 	return &frame
@@ -232,6 +233,6 @@ func (d *HostDesktop) updateDesktopFrameSize(width, height int) {
 	d.state.Width, d.state.Height = width, height
 	d.displayRevision++
 	d.invalidateDesktopElements()
-	d.requireObservationLocked(true)
-	d.notifyState()
+	d.lease.RequireObservationLocked(true)
+	d.events.NotifyState()
 }

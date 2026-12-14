@@ -683,21 +683,28 @@ func TestConnectRejectsInvalidWorkspaceBeforePairing(t *testing.T) {
 
 func TestResolveConnectPathOptionsFallsBackFromHomeContainingStateDir(t *testing.T) {
 	home := t.TempDir()
+	t.Chdir(home)
+	checkConnectWorkspaceFallback(t, home)
+}
+
+func TestResolveConnectPathOptionsWithSymlinkedHome(t *testing.T) {
+	realHome := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(realHome, home); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("creating a symlink requires Windows privileges: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Chdir(realHome)
+	checkConnectWorkspaceFallback(t, home)
+}
+
+func checkConnectWorkspaceFallback(t *testing.T, home string) {
+	t.Helper()
 	stateDir := filepath.Join(home, "AppData", "Roaming", "gam")
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOME", home)
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(home); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chdir(cwd); err != nil {
-			t.Errorf("restore working directory: %v", err)
-		}
-	})
 
 	opts, err := parseConnectOptions([]string{"--state-dir", stateDir}, io.Discard)
 	if err != nil {
@@ -719,6 +726,9 @@ func TestResolveConnectPathOptionsFallsBackFromHomeContainingStateDir(t *testing
 	}
 	if info, err := os.Stat(resolved.workspace); err != nil || !info.IsDir() {
 		t.Fatalf("fallback workspace was not created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "AppData")); !os.IsNotExist(err) {
+		t.Fatalf("resolving the workspace should not create state directories: %v", err)
 	}
 
 	explicit, err := parseConnectOptions([]string{"--state-dir", stateDir, "--workspace", home}, io.Discard)

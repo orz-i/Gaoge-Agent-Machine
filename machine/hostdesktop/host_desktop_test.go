@@ -638,9 +638,9 @@ func (d *HostDesktop) setDesktopLocked(locked bool) {
 		d.setDesktopUnavailableAtRevision(ErrDesktopLocked, d.desktopObservationFence().revision)
 		return
 	}
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	d.clearDesktopUnavailableLocked()
-	d.ownerMu.Unlock()
+	d.lease.Unlock()
 }
 
 func newHostTestDesktop(t *testing.T, f *hostTestDriver) *HostDesktop {
@@ -655,6 +655,25 @@ func newHostTestDesktop(t *testing.T, f *hostTestDriver) *HostDesktop {
 		}
 	})
 	return d
+}
+
+func TestHostDesktopOperationKeepsCallerDeadlineAndCancellation(t *testing.T) {
+	d := newHostTestDesktop(t, &hostTestDriver{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	op, done, err := d.desktopOperation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	want, _ := ctx.Deadline()
+	if got, ok := op.Deadline(); !ok || !got.Equal(want) {
+		t.Fatalf("operation deadline = %v, want %v", got, want)
+	}
+	cancel()
+	if !errors.Is(op.Err(), context.Canceled) {
+		t.Fatal("desktop dispatch did not see caller cancellation synchronously")
+	}
 }
 
 func TestHostDesktopOwnershipObservationAndSafeGestures(t *testing.T) {
@@ -1083,9 +1102,9 @@ func TestHostDesktopViewportNegotiationDoesNotDisruptAI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.ownerMu.RLock()
+	d.lease.RLock()
 	beforeRev := d.displayRevision
-	d.ownerMu.RUnlock()
+	d.lease.RUnlock()
 
 	type frameSize struct{ w, h int }
 	v1Ctx, v1Cancel := context.WithCancel(ctx)
@@ -1143,9 +1162,9 @@ func TestHostDesktopViewportNegotiationDoesNotDisruptAI(t *testing.T) {
 
 	// Viewer settings are independent of session geometry and accessibility refs.
 	afterState := d.CachedState()
-	d.ownerMu.RLock()
+	d.lease.RLock()
 	afterRev := d.displayRevision
-	d.ownerMu.RUnlock()
+	d.lease.RUnlock()
 	if afterState.ObservationNeeded || afterState.Width != beforeState.Width || afterState.Height != beforeState.Height || afterRev != beforeRev {
 		t.Fatalf("viewport negotiation disrupted AI state: before=%+v (rev %d) after=%+v (rev %d)", beforeState, beforeRev, afterState, afterRev)
 	}

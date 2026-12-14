@@ -28,10 +28,10 @@ func (b *Browser) Snapshot(ctx context.Context) (v1.BrowserSnapshot, error) {
 	id := browserObservationID()
 	var epoch, document uint64
 	start := chromedp.ActionFunc(func(context.Context) error {
-		b.ownerMu.Lock()
-		epoch, document = b.epochLocked(), b.documentEpoch
+		b.lease.Lock()
+		epoch, document = b.lease.EpochLocked(), b.documentEpoch
 		b.refs = nil
-		b.ownerMu.Unlock()
+		b.lease.Unlock()
 		return nil
 	})
 	script := `(() => {
@@ -52,20 +52,20 @@ for (const el of document.querySelectorAll('a,button,input,textarea,select,[role
 return {url:location.href,title:document.title,viewport:{width:innerWidth,height:innerHeight},textPreview:(document.body?.innerText || '').slice(0,8000),elements};
 })()`
 	finish := chromedp.ActionFunc(func(context.Context) error {
-		b.ownerMu.Lock()
-		defer b.ownerMu.Unlock()
-		if epoch != b.epochLocked() || document != b.documentEpoch {
+		b.lease.Lock()
+		defer b.lease.Unlock()
+		if epoch != b.lease.EpochLocked() || document != b.documentEpoch {
 			return errors.New("browser changed during snapshot; capture another observation")
 		}
 		b.cachedURL, b.cachedTitle = snapshot.URL, snapshot.Title
-		if b.acknowledgeLocked(epoch) {
+		if b.lease.AcknowledgeLocked(epoch) {
 			b.refs = make(map[string]browserElementRef, len(snapshot.Elements))
 			for _, el := range snapshot.Elements {
 				b.refs[el.Ref] = browserElementRef{observationID: id}
 			}
 		}
 		snapshot.ObservationID = id
-		snapshot.ControlOwner, snapshot.ControlEpoch, snapshot.ObservationNeeded = b.ownerLocked(), b.epochLocked(), b.observationNeeded
+		snapshot.ControlOwner, snapshot.ControlEpoch, snapshot.ObservationNeeded = b.lease.StateLocked()
 		if snapshot.Elements == nil {
 			snapshot.Elements = []v1.BrowserSnapshotElement{}
 		}
@@ -73,7 +73,7 @@ return {url:location.href,title:document.title,viewport:{width:innerWidth,height
 	})
 	err := b.run(ctx, start, chromedp.Evaluate(script, &snapshot), finish)
 	if err == nil {
-		b.notifyState()
+		b.events.NotifyState()
 	}
 	return snapshot, err
 }

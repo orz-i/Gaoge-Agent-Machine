@@ -142,6 +142,30 @@ func newControlledBrowser(t *testing.T) (*Browser, *browserCDPStub) {
 	return b, stub
 }
 
+func TestBrowserOperationKeepsExecutorAndHonorsCallerCancellation(t *testing.T) {
+	b, executor := newControlledBrowser(t)
+	b.ctx = cdp.WithExecutor(b.ctx, executor)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	op, done, err := b.operation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if cdp.ExecutorFromContext(op) != executor {
+		t.Fatal("operation lost the browser executor")
+	}
+	cancel()
+	select {
+	case <-op.Done():
+	case <-time.After(time.Second):
+		t.Fatal("caller cancellation did not interrupt the operation")
+	}
+	if b.ctx.Err() != nil {
+		t.Fatal("caller cancellation closed the browser")
+	}
+}
+
 func TestBrowserControlEpochAndFreshObservations(t *testing.T) {
 	b, _ := newControlledBrowser(t)
 	owner, epoch, needed, viewport := b.ControlState()

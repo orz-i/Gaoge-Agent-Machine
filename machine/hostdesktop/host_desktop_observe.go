@@ -10,6 +10,7 @@ import (
 	"math"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/control"
 )
 
 type DesktopScreenshotOptions = v1.DesktopScreenshotOptions
@@ -53,9 +54,9 @@ func (d *HostDesktop) refreshDesktopTopologyWithCancel(cancelActive bool) (bool,
 	if d.ctx.Err() != nil {
 		return false, ErrClosed
 	}
-	d.ownerMu.RLock()
+	d.lease.RLock()
 	revision := d.displayRevision
-	d.ownerMu.RUnlock()
+	d.lease.RUnlock()
 	displays, err := d.driver.displays()
 	if err != nil {
 		d.setDesktopUnavailableAtRevision(err, revision)
@@ -64,14 +65,14 @@ func (d *HostDesktop) refreshDesktopTopologyWithCancel(cancelActive bool) (bool,
 	if len(displays) == 0 {
 		return false, nil
 	}
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	if d.displayRevision != revision {
 		err := d.staleObservationLocked(false)
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return false, err
 	}
 	if sameDesktopDisplays(d.state.Displays, displays) {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return false, nil
 	}
 	d.state.Displays = displays
@@ -82,9 +83,9 @@ func (d *HostDesktop) refreshDesktopTopologyWithCancel(cancelActive bool) (bool,
 	}
 	d.state.Width, d.state.Height = d.sessionFrameSize(selected)
 	d.invalidateDisplayLocked(cancelActive)
-	d.ownerMu.Unlock()
-	d.notifyState()
-	offerLatest(d.castWake, struct{}{})
+	d.lease.Unlock()
+	d.events.NotifyState()
+	control.OfferLatest(d.castWake, struct{}{})
 	return true, nil
 }
 
@@ -92,7 +93,7 @@ func (d *HostDesktop) invalidateDisplayLocked(cancelActive bool) {
 	d.displayRevision++
 	d.state.ObservationID = ""
 	d.invalidateDesktopElements()
-	d.requireObservationLocked(cancelActive)
+	d.lease.RequireObservationLocked(cancelActive)
 	d.castMu.Lock()
 	d.discardFramesLocked()
 	d.castMu.Unlock()
@@ -122,34 +123,34 @@ func (d *HostDesktop) selectDesktopDisplay(ctx context.Context, owner, id string
 	if refreshErr != nil {
 		return refreshErr
 	}
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	expectedRevision := revision
 	if refreshed {
 		expectedRevision++
 	}
 	if err := d.checkDesktopOwner(owner, owner == "agent" && !refreshed); err != nil {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return err
 	}
-	if epoch != d.epochLocked() || d.displayRevision != expectedRevision {
-		d.ownerMu.Unlock()
+	if epoch != d.lease.EpochLocked() || d.displayRevision != expectedRevision {
+		d.lease.Unlock()
 		return ErrDesktopObservationRequired
 	}
 	if err := ctx.Err(); err != nil {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return err
 	}
 	display, err := findHostDisplay(d.state.Displays, id)
 	if err != nil {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return err
 	}
 	d.state.DisplayID = display.ID
 	d.state.Width, d.state.Height = d.sessionFrameSize(display)
 	d.invalidateDisplayLocked(false)
-	d.ownerMu.Unlock()
-	d.notifyState()
-	offerLatest(d.castWake, struct{}{})
+	d.lease.Unlock()
+	d.events.NotifyState()
+	control.OfferLatest(d.castWake, struct{}{})
 	return nil
 }
 
@@ -208,8 +209,8 @@ func (d *HostDesktop) SnapshotWithQuery(ctx context.Context, query DesktopElemen
 
 func (d *HostDesktop) commitDesktopSnapshot(ctx context.Context, before desktopObservation, wantsElements bool, elements DesktopAccessibilityResult, queryErr error) (v1.DesktopSnapshot, error) {
 	accessibility := d.a11y.info()
-	d.ownerMu.Lock()
-	defer d.ownerMu.Unlock()
+	d.lease.Lock()
+	defer d.lease.Unlock()
 	if err := d.observationContext(ctx); err != nil {
 		return v1.DesktopSnapshot{}, err
 	}
@@ -223,7 +224,7 @@ func (d *HostDesktop) commitDesktopSnapshot(ctx context.Context, before desktopO
 		// A failed tree read cannot acknowledge handback or restore capture.
 		d.invalidateDesktopElements()
 		d.state.Accessibility = &accessibility
-		d.notifyState()
+		d.events.NotifyState()
 		return v1.DesktopSnapshot{}, queryErr
 	}
 	d.clearDesktopUnavailableLocked()
@@ -235,7 +236,7 @@ func (d *HostDesktop) commitDesktopSnapshot(ctx context.Context, before desktopO
 		d.updateDesktopAccessibilityLocked(accessibility)
 	}
 	d.state.ActiveWindow, d.state.Windows = before.ActiveWindow, before.Windows
-	d.acknowledgeLocked(before.ControlEpoch)
+	d.lease.AcknowledgeLocked(before.ControlEpoch)
 	d.state.ObservationID = fmt.Sprintf("desktop-observation-%d", d.actionID.Add(1))
 	result := d.stateLocked()
 	if wantsElements {
@@ -243,7 +244,7 @@ func (d *HostDesktop) commitDesktopSnapshot(ctx context.Context, before desktopO
 		result.ElementsWindowID = elements.WindowID
 		result.ElementsTruncated = elements.Truncated
 	}
-	d.notifyState()
+	d.events.NotifyState()
 	return result, nil
 }
 
@@ -264,8 +265,8 @@ type desktopObservation struct {
 }
 
 func (d *HostDesktop) desktopObservationFence() desktopObservation {
-	d.ownerMu.RLock()
-	defer d.ownerMu.RUnlock()
+	d.lease.RLock()
+	defer d.lease.RUnlock()
 	return desktopObservation{d.stateLocked(), d.displayRevision, d.elementsGeneration}
 }
 
@@ -305,7 +306,7 @@ func (d *HostDesktop) ScreenshotWithOptions(ctx context.Context, opts DesktopScr
 		return DesktopScreenshotResult{}, err
 	}
 	// Take the fence after queued captures have published their results.
-	op, done, err := computerOperation(ctx, d.ctx, d.captureGate)
+	op, done, err := control.Operation(ctx, d.ctx, d.captureGate, control.InheritRequest)
 	if err != nil {
 		return DesktopScreenshotResult{}, err
 	}
@@ -324,23 +325,23 @@ func (d *HostDesktop) ScreenshotWithOptions(ctx context.Context, opts DesktopScr
 		d.setDesktopUnavailableAtRevision(err, before.revision)
 		return DesktopScreenshotResult{}, err
 	}
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	if err := d.observationContext(ctx); err != nil {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return DesktopScreenshotResult{}, err
 	}
 	if before.revision != d.displayRevision {
 		err := d.staleObservationLocked(false)
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return DesktopScreenshotResult{}, err
 	}
 	if opts.Region == nil && display.ID == before.DisplayID {
 		d.updateDesktopFrameSize(frame.width, frame.height)
-		d.acknowledgeLocked(before.ControlEpoch)
+		d.lease.AcknowledgeLocked(before.ControlEpoch)
 	}
 	d.clearDesktopUnavailableLocked()
-	d.ownerMu.Unlock()
-	d.notifyState()
+	d.lease.Unlock()
+	d.events.NotifyState()
 	var regionCopy *v1.DesktopRect
 	if opts.Region != nil {
 		region := *opts.Region
@@ -428,19 +429,19 @@ func (d *HostDesktop) setDesktopUnavailableAtRevision(err error, revision uint64
 	case errors.Is(err, errDesktopDisplayChanged):
 		// The native driver detected a moved or removed display between
 		// periodic refreshes. Discard the old image without reporting a lock.
-		d.ownerMu.Lock()
+		d.lease.Lock()
 		if d.displayRevision == revision && d.ctx.Err() == nil && d.captureErr == nil {
 			d.invalidateDisplayLocked(true)
-			d.notifyState()
+			d.events.NotifyState()
 		}
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return
 	default:
 		return
 	}
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	if d.displayRevision != revision || d.ctx.Err() != nil {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return
 	}
 	if errors.Is(d.captureErr, err) {
@@ -449,15 +450,15 @@ func (d *HostDesktop) setDesktopUnavailableAtRevision(err error, revision uint64
 		d.castMu.Lock()
 		d.castRevision++
 		d.castMu.Unlock()
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return
 	}
 	d.captureErr = err
 	d.state.DesktopLocked = true
 	d.state.ActiveWindow, d.state.Windows = nil, nil
 	d.invalidateDisplayLocked(true)
-	d.ownerMu.Unlock()
-	d.notifyState()
+	d.lease.Unlock()
+	d.events.NotifyState()
 }
 
 func (d *HostDesktop) clearDesktopUnavailableLocked() bool {
@@ -486,9 +487,9 @@ func (d *HostDesktop) refreshDesktopWindows() {
 		return
 	}
 	accessibility := d.a11y.info()
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	if before.revision != d.displayRevision || d.captureErr != nil || d.ctx.Err() != nil {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return
 	}
 	changed := !sameDesktopWindow(d.state.ActiveWindow, active)
@@ -496,9 +497,9 @@ func (d *HostDesktop) refreshDesktopWindows() {
 		changed = true
 	}
 	d.state.ActiveWindow, d.state.Windows = active, windows
-	d.ownerMu.Unlock()
+	d.lease.Unlock()
 	if changed {
-		d.notifyState()
+		d.events.NotifyState()
 	}
 }
 

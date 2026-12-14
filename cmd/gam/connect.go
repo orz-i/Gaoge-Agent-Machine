@@ -16,6 +16,7 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/server"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
@@ -315,25 +316,42 @@ func resolveConnectPathOptions(opts connectOptions) (connectOptions, error) {
 	if opts.stateDir, err = absolutePath(opts.stateDir); err != nil {
 		return opts, fmt.Errorf("resolve state directory: %w", err)
 	}
-	if !opts.explicit["workspace"] && pathContainsPath(opts.workspace, opts.stateDir) {
-		home, homeErr := os.UserHomeDir()
-		if homeErr == nil && home != "" {
-			fallback := filepath.Join(home, "gam-workspace")
-			if mkErr := os.MkdirAll(fallback, 0o700); mkErr != nil {
-				return opts, fmt.Errorf("create default workspace %s: %w", fallback, mkErr)
-			}
-			opts.workspace = fallback
+	if opts.explicit["workspace"] {
+		return opts, nil
+	}
+	inside, err := defaultWorkspaceContainsState(opts.workspace, opts.stateDir)
+	if err != nil {
+		return opts, fmt.Errorf("check default workspace: %w", err)
+	}
+	if !inside {
+		return opts, nil
+	}
+	home, homeErr := os.UserHomeDir()
+	if homeErr == nil && home != "" {
+		fallback := filepath.Join(home, "gam-workspace")
+		if mkErr := os.MkdirAll(fallback, 0o700); mkErr != nil {
+			return opts, fmt.Errorf("create default workspace %s: %w", fallback, mkErr)
 		}
+		opts.workspace = fallback
 	}
 	return opts, nil
 }
 
-func pathContainsPath(base, target string) bool {
-	if !strings.EqualFold(filepath.VolumeName(base), filepath.VolumeName(target)) {
-		return false
+func defaultWorkspaceContainsState(workspace, stateDir string) (bool, error) {
+	if inside, err := platform.PathInsideDir(workspace, stateDir); err != nil || inside {
+		return inside, err
 	}
-	rel, err := filepath.Rel(base, target)
-	return err == nil && filepath.IsLocal(rel)
+	// The working directory and HOME can name the same directory through
+	// different symlinks. Resolve them only for comparison, preserving user paths.
+	workspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return false, err
+	}
+	stateDir, _, err = platform.ResolveStateDir(stateDir)
+	if err != nil {
+		return false, err
+	}
+	return platform.PathInsideDir(workspace, stateDir)
 }
 
 func splitCommaValues(values []string) []string {

@@ -3,6 +3,8 @@ package hostdesktop
 import (
 	"context"
 	"sync"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/control"
 )
 
 type screencastFrame struct {
@@ -79,7 +81,7 @@ func (h *screencastHub) broadcastFrame(frame screencastFrame) bool {
 	}
 	h.castLast = &frame
 	for viewer := range h.castSubscribers {
-		offerLatest(viewer, frame)
+		control.OfferLatest(viewer, frame)
 	}
 	return true
 }

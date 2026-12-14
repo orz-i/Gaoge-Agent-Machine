@@ -1,4 +1,4 @@
-package browser
+package control
 
 import (
 	"context"
@@ -10,13 +10,14 @@ type eventSubscription[T any] struct {
 	state    chan struct{}
 }
 
+// EventHub delivers gestures and coalesced state changes to independent viewers.
 // Delivery and removal share one lock. Subscribers never run code under it.
-type eventHub[T any] struct {
+type EventHub[T any] struct {
 	mu   sync.Mutex
 	subs map[*eventSubscription[T]]struct{}
 }
 
-func (h *eventHub[T]) subscribe(ctx, lifetime context.Context) (<-chan T, <-chan struct{}) {
+func (h *EventHub[T]) Subscribe(ctx, lifetime context.Context) (<-chan T, <-chan struct{}) {
 	sub := &eventSubscription[T]{gestures: make(chan T, 64), state: make(chan struct{}, 1)}
 	h.mu.Lock()
 	if h.subs == nil {
@@ -42,7 +43,7 @@ func (h *eventHub[T]) subscribe(ctx, lifetime context.Context) (<-chan T, <-chan
 	return sub.gestures, sub.state
 }
 
-func (h *eventHub[T]) notifyState() {
+func (h *EventHub[T]) NotifyState() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for sub := range h.subs {
@@ -53,16 +54,16 @@ func (h *eventHub[T]) notifyState() {
 	}
 }
 
-func (h *eventHub[T]) publish(gesture T) {
+func (h *EventHub[T]) Publish(gesture T) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for sub := range h.subs {
-		offerLatest(sub.gestures, gesture)
+		OfferLatest(sub.gestures, gesture)
 	}
 }
 
-// Drop the oldest queued value on overflow without waiting on a slow viewer.
-func offerLatest[T any](queue chan T, value T) {
+// OfferLatest drops the oldest queued value on overflow without waiting on a slow viewer.
+func OfferLatest[T any](queue chan T, value T) {
 	select {
 	case queue <- value:
 		return

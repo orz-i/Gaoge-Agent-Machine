@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/control"
 )
 
 // Keep the shared errors.Is classification while returning desktop-specific text.
@@ -24,7 +25,11 @@ var (
 	ErrDesktopManualControl       = &desktopControlError{ErrManualControl, "desktop is under manual control"}
 	ErrDesktopObservationRequired = &desktopControlError{ErrObservationRequired, "desktop view changed; capture a fresh snapshot or screenshot first"}
 	errDesktopDisplayChanged      = fmt.Errorf("%w: display geometry changed", ErrDesktopObservationRequired)
-	desktopControlErrors          = controlErrors{ErrDesktopManualControl, ErrDesktopObservationRequired, "desktop is not under manual control"}
+	desktopControlErrors          = control.Errors{
+		Manual:      ErrDesktopManualControl,
+		Observation: ErrDesktopObservationRequired,
+		NotManual:   "desktop is not under manual control",
+	}
 )
 
 func (d *HostDesktop) checkDesktopOwner(owner string, observe bool) error {
@@ -32,22 +37,22 @@ func (d *HostDesktop) checkDesktopOwner(owner string, observe bool) error {
 	if unavailable == nil && d.state.DesktopLocked {
 		unavailable = ErrDesktopLocked
 	}
-	return d.checkLocked(owner, observe, unavailable, desktopControlErrors)
+	return d.lease.CheckLocked(owner, observe, unavailable, desktopControlErrors)
 }
 
 func (d *HostDesktop) desktopOperation(ctx context.Context) (context.Context, func(), error) {
 	if ctx == nil {
 		return nil, nil, errors.New("desktop operation context is required")
 	}
-	return computerOperation(ctx, d.ctx, d.gate)
+	return control.Operation(ctx, d.ctx, d.gate, control.InheritRequest)
 }
 
 func (d *HostDesktop) runDesktopAction(ctx context.Context, owner string, action v1.DesktopAction) (string, error) {
-	d.ownerMu.RLock()
-	epoch, revision := d.epochLocked(), d.displayRevision
+	d.lease.RLock()
+	epoch, revision := d.lease.EpochLocked(), d.displayRevision
 	generation := d.elementsGeneration
 	err := d.checkDesktopOwner(owner, owner == "agent")
-	d.ownerMu.RUnlock()
+	d.lease.RUnlock()
 	if err != nil {
 		return "", err
 	}
@@ -58,21 +63,21 @@ func (d *HostDesktop) runDesktopAction(ctx context.Context, owner string, action
 	defer done()
 	op, cancel := context.WithCancel(op)
 	defer cancel()
-	d.ownerMu.Lock()
-	d.activeCancel = cancel
+	d.lease.Lock()
+	d.lease.SetActiveLocked(cancel)
 	if owner == "agent" {
 		d.agentActive = true
 	}
 	state := d.stateLocked()
-	d.ownerMu.Unlock()
+	d.lease.Unlock()
 	defer func() {
-		d.ownerMu.Lock()
-		d.activeCancel = nil
+		d.lease.Lock()
+		d.lease.SetActiveLocked(nil)
 		if owner == "agent" {
 			d.agentActive = false
 			d.lastAgentActionAt = time.Now()
 		}
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 	}()
 	if action.DisplayID != "" && action.Kind != "select_display" && action.DisplayID != state.DisplayID {
 		return "", errors.New("select the requested desktop display before sending input")
@@ -108,15 +113,15 @@ func (d *HostDesktop) runDesktopAction(ctx context.Context, owner string, action
 // Check after the dispatch fence so revocation doesn't mask the permission error.
 func (d *HostDesktop) refreshDesktopAccessibility(revision, generation uint64) {
 	info := d.a11y.info()
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	if d.displayRevision != revision || d.elementsGeneration != generation || d.ctx.Err() != nil {
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return
 	}
 	changed := d.updateDesktopAccessibilityLocked(info)
-	d.ownerMu.Unlock()
+	d.lease.Unlock()
 	if changed {
-		d.notifyState()
+		d.events.NotifyState()
 	}
 }
 
@@ -135,15 +140,15 @@ func (d *HostDesktop) dispatchDesktopAction(ctx context.Context, owner string, a
 
 func (d *HostDesktop) desktopDispatch(ctx context.Context, owner string, epoch, revision, generation uint64, elementAction bool) func(func() error) error {
 	return func(input func() error) error {
-		d.ownerMu.RLock()
-		defer d.ownerMu.RUnlock()
+		d.lease.RLock()
+		defer d.lease.RUnlock()
 		if d.ctx.Err() != nil {
 			return ErrClosed
 		}
 		if err := d.checkDesktopOwner(owner, owner == "agent"); err != nil {
 			return err
 		}
-		if d.epochLocked() != epoch || d.displayRevision != revision {
+		if d.lease.EpochLocked() != epoch || d.displayRevision != revision {
 			return ErrDesktopObservationRequired
 		}
 		if elementAction && d.elementsGeneration != generation {

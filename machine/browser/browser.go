@@ -23,7 +23,11 @@ import (
 var (
 	ErrManualControl       = control.ErrManualControl
 	ErrObservationRequired = control.ErrObservationRequired
-	browserControlErrors   = controlErrors{ErrManualControl, ErrObservationRequired, "browser is not under manual control"}
+	browserControlErrors   = control.Errors{
+		Manual:      ErrManualControl,
+		Observation: ErrObservationRequired,
+		NotManual:   "browser is not under manual control",
+	}
 )
 
 // BrowserPage describes the current document in an owned browser.
@@ -41,7 +45,8 @@ type Browser struct {
 	done        chan struct{}
 	shutdown    sync.Once
 	closeErr    error
-	controlLease
+
+	lease                         control.Lease
 	viewportWidth, viewportHeight int
 	cachedURL, cachedTitle        string
 	frameID                       cdp.FrameID
@@ -49,7 +54,7 @@ type Browser struct {
 	refs                          map[string]browserElementRef
 	// execute is nil in production; tests may supply a deterministic CDP runner.
 	execute func(context.Context, ...chromedp.Action) error
-	eventHub[v1.BrowserGesture]
+	events  control.EventHub[v1.BrowserGesture]
 	screencastHub
 	castLifecycle sync.Mutex
 	castCancel    context.CancelFunc
@@ -129,7 +134,7 @@ func (b *Browser) operation(ctx context.Context) (context.Context, func(), error
 	if b.ctx == nil {
 		return nil, nil, ErrClosed
 	}
-	return computerOperation(ctx, b.ctx, b.gate)
+	return control.Operation(ctx, b.ctx, b.gate, control.InheritLifetime)
 }
 
 func (b *Browser) run(ctx context.Context, actions ...chromedp.Action) error {
@@ -159,10 +164,10 @@ func (b *Browser) runActions(ctx context.Context, actions ...chromedp.Action) er
 // Explicit navigation may start a fresh page after handback. Other agent
 // mutations require an observation; all agent input is fenced by the epoch.
 func (b *Browser) runControlled(ctx context.Context, owner string, needsObservation bool, actions ...chromedp.Action) error {
-	b.ownerMu.RLock()
-	epoch := b.epochLocked()
+	b.lease.RLock()
+	epoch := b.lease.EpochLocked()
 	err := b.checkOwnerLocked(owner, needsObservation)
-	b.ownerMu.RUnlock()
+	b.lease.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -171,9 +176,9 @@ func (b *Browser) runControlled(ctx context.Context, owner string, needsObservat
 		return err
 	}
 	defer done()
-	b.ownerMu.Lock()
+	b.lease.Lock()
 	err = b.checkOwnerLocked(owner, needsObservation)
-	if err == nil && epoch != b.epochLocked() {
+	if err == nil && epoch != b.lease.EpochLocked() {
 		err = errors.New("browser control changed while input was queued")
 		if owner == "agent" {
 			err = ErrObservationRequired
@@ -181,36 +186,36 @@ func (b *Browser) runControlled(ctx context.Context, owner string, needsObservat
 	}
 	ownedCtx, cancel := context.WithCancel(op)
 	if err == nil {
-		b.activeCancel = cancel
+		b.lease.SetActiveLocked(cancel)
 	}
-	b.ownerMu.Unlock()
+	b.lease.Unlock()
 	if err != nil {
 		cancel()
 		return err
 	}
 	defer func() {
 		cancel()
-		b.ownerMu.Lock()
-		b.activeCancel = nil
-		b.ownerMu.Unlock()
+		b.lease.Lock()
+		b.lease.SetActiveLocked(nil)
+		b.lease.Unlock()
 	}()
 	err = b.runActions(ownedCtx, actions...)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	b.ownerMu.RLock()
-	defer b.ownerMu.RUnlock()
+	b.lease.RLock()
+	defer b.lease.RUnlock()
 	if ownerErr := b.checkOwnerLocked(owner, false); ownerErr != nil {
 		return ownerErr
 	}
-	if epoch != b.epochLocked() && owner == "agent" {
+	if epoch != b.lease.EpochLocked() && owner == "agent" {
 		return ErrObservationRequired
 	}
 	return err
 }
 
 func (b *Browser) checkOwnerLocked(owner string, observation bool) error {
-	return b.checkLocked(owner, owner == "agent" && observation, nil, browserControlErrors)
+	return b.lease.CheckLocked(owner, owner == "agent" && observation, nil, browserControlErrors)
 }
 
 func (b *Browser) viewportLocked() v1.BrowserViewport {
@@ -224,24 +229,29 @@ func (b *Browser) viewportLocked() v1.BrowserViewport {
 	return v1.BrowserViewport{Width: w, Height: h}
 }
 
+// ControlOwner reports which operator currently owns input.
+func (b *Browser) ControlOwner() string { return b.lease.Owner() }
+
 func (b *Browser) ControlState() (string, uint64, bool, v1.BrowserViewport) {
-	b.ownerMu.RLock()
-	defer b.ownerMu.RUnlock()
-	return b.ownerLocked(), b.epochLocked(), b.observationNeeded, b.viewportLocked()
+	b.lease.RLock()
+	defer b.lease.RUnlock()
+	owner, epoch, needed := b.lease.StateLocked()
+	return owner, epoch, needed, b.viewportLocked()
 }
 
 func (b *Browser) CachedState() (string, string, string, uint64, bool, v1.BrowserViewport) {
-	b.ownerMu.RLock()
-	defer b.ownerMu.RUnlock()
-	return b.cachedURL, b.cachedTitle, b.ownerLocked(), b.epochLocked(), b.observationNeeded, b.viewportLocked()
+	b.lease.RLock()
+	defer b.lease.RUnlock()
+	owner, epoch, needed := b.lease.StateLocked()
+	return b.cachedURL, b.cachedTitle, owner, epoch, needed, b.viewportLocked()
 }
 
 // SetControlOwner transfers browser input between the agent and manual operator.
 func (b *Browser) SetControlOwner(owner string) error {
-	return b.transfer(b.ctx, "browser", owner, func() error {
+	return b.lease.Transfer(b.ctx, "browser", owner, func() error {
 		b.refs = nil
 		return nil
-	}, b.notifyState)
+	}, b.events.NotifyState)
 }
 
 func (b *Browser) Navigate(ctx context.Context, raw string) error {
@@ -303,10 +313,10 @@ func (b *Browser) ManualNavigate(ctx context.Context, rawURL string) error {
 
 func (b *Browser) cachePageAction(p *BrowserPage) chromedp.Action {
 	return chromedp.ActionFunc(func(context.Context) error {
-		b.ownerMu.Lock()
+		b.lease.Lock()
 		b.cachedURL, b.cachedTitle = p.URL, p.Title
-		b.ownerMu.Unlock()
-		b.notifyState()
+		b.lease.Unlock()
+		b.events.NotifyState()
 		return nil
 	})
 }
@@ -317,22 +327,22 @@ func (b *Browser) refreshPageAction() chromedp.Action {
 }
 
 func (b *Browser) handlePageEvent(event any) {
-	b.ownerMu.Lock()
+	b.lease.Lock()
 	switch e := event.(type) {
 	case *page.EventFrameNavigated:
 		if e.Frame == nil || e.Frame.ParentID != "" {
-			b.ownerMu.Unlock()
+			b.lease.Unlock()
 			return
 		}
 		b.frameID, b.cachedURL, b.cachedTitle = e.Frame.ID, e.Frame.URL, ""
 	case *page.EventNavigatedWithinDocument:
 		if e.FrameID != b.frameID {
-			b.ownerMu.Unlock()
+			b.lease.Unlock()
 			return
 		}
 		b.cachedURL = e.URL
 	case *page.EventDomContentEventFired:
-		b.ownerMu.Unlock()
+		b.lease.Unlock()
 		// Manual clicks can navigate without a Navigate/Page call. Refresh
 		// metadata once per loaded document, outside the synchronous listener.
 		go func() {
@@ -342,13 +352,13 @@ func (b *Browser) handlePageEvent(event any) {
 		}()
 		return
 	default:
-		b.ownerMu.Unlock()
+		b.lease.Unlock()
 		return
 	}
 	b.documentEpoch++
 	b.refs = nil
-	b.ownerMu.Unlock()
-	b.notifyState()
+	b.lease.Unlock()
+	b.events.NotifyState()
 }
 
 // observe acknowledges only an observation captured in the same control and
@@ -356,18 +366,18 @@ func (b *Browser) handlePageEvent(event any) {
 func (b *Browser) observe(ctx context.Context, actions ...chromedp.Action) error {
 	var epoch, document uint64
 	start := chromedp.ActionFunc(func(context.Context) error {
-		b.ownerMu.RLock()
-		epoch, document = b.epochLocked(), b.documentEpoch
-		b.ownerMu.RUnlock()
+		b.lease.RLock()
+		epoch, document = b.lease.EpochLocked(), b.documentEpoch
+		b.lease.RUnlock()
 		return nil
 	})
 	finish := chromedp.ActionFunc(func(context.Context) error {
-		b.ownerMu.Lock()
+		b.lease.Lock()
 		if b.documentEpoch == document {
-			b.acknowledgeLocked(epoch)
+			b.lease.AcknowledgeLocked(epoch)
 		}
-		b.ownerMu.Unlock()
-		b.notifyState()
+		b.lease.Unlock()
+		b.events.NotifyState()
 		return nil
 	})
 	return b.run(ctx, append(append([]chromedp.Action{start}, actions...), finish)...)
@@ -378,11 +388,11 @@ func (b *Browser) ResizeViewport(ctx context.Context, width, height int) error {
 		return errors.New("browser viewport must be 320..2560 wide and 240..1600 high")
 	}
 	return b.run(ctx, emulation.SetDeviceMetricsOverride(int64(width), int64(height), 1, false), chromedp.ActionFunc(func(context.Context) error {
-		b.ownerMu.Lock()
+		b.lease.Lock()
 		b.viewportWidth, b.viewportHeight = width, height
 		b.refs = nil
-		b.ownerMu.Unlock()
-		b.notifyState()
+		b.lease.Unlock()
+		b.events.NotifyState()
 		return nil
 	}))
 }

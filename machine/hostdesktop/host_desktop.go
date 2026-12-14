@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/control"
 )
 
 var (
@@ -54,11 +55,11 @@ type HostDesktop struct {
 	closeErr error
 	workers  sync.WaitGroup
 
-	controlLease
+	lease              control.Lease
 	agentActive        bool
 	lastAgentActionAt  time.Time
 	displayRevision    uint64
-	captureErr         error // lock or screen capture permission failure, guarded by ownerMu
+	captureErr         error // lock or screen capture permission failure, guarded by lease
 	elements           map[string]DesktopResolvedElement
 	elementsEpoch      uint64
 	elementsRevision   uint64
@@ -71,7 +72,7 @@ type HostDesktop struct {
 
 	snapshotMu  sync.RWMutex // keep the window and accessibility drivers alive through a snapshot
 	captureGate chan struct{}
-	eventHub[v1.DesktopGesture]
+	events      control.EventHub[v1.DesktopGesture]
 	screencastHub
 	castWake        chan struct{}
 	castInvalidated chan struct{} // guarded by castMu, closed when buffered frames expire
@@ -128,31 +129,25 @@ func findHostDisplay(displays []v1.DesktopDisplay, id string) (v1.DesktopDisplay
 	return v1.DesktopDisplay{}, fmt.Errorf("desktop display %q is unavailable", id)
 }
 
-func (d *HostDesktop) isAgentActivelyControlling() bool {
-	d.ownerMu.RLock()
-	defer d.ownerMu.RUnlock()
-	if d.ownerLocked() != "agent" {
-		return false
-	}
-	return d.agentActive || (!d.lastAgentActionAt.IsZero() && time.Since(d.lastAgentActionAt) <= 1500*time.Millisecond)
-}
+// ControlOwner reports which operator currently owns input.
+func (d *HostDesktop) ControlOwner() string { return d.lease.Owner() }
 
 func (d *HostDesktop) SetControlOwner(owner string) error {
-	return d.transfer(d.ctx, "desktop", owner, func() error {
+	return d.lease.Transfer(d.ctx, "desktop", owner, func() error {
 		d.invalidateDesktopElements()
 		return d.driver.release()
-	}, d.notifyState)
+	}, d.events.NotifyState)
 }
 
 func (d *HostDesktop) CachedState() v1.DesktopSnapshot {
-	d.ownerMu.RLock()
-	defer d.ownerMu.RUnlock()
+	d.lease.RLock()
+	defer d.lease.RUnlock()
 	return d.stateLocked()
 }
 
 func (d *HostDesktop) stateLocked() v1.DesktopSnapshot {
 	state := d.state
-	state.ControlOwner, state.ControlEpoch, state.ObservationNeeded = d.ownerLocked(), d.epochLocked(), d.observationNeeded
+	state.ControlOwner, state.ControlEpoch, state.ObservationNeeded = d.lease.StateLocked()
 	state.Displays = append([]v1.DesktopDisplay{}, state.Displays...)
 	state.Windows = append([]v1.DesktopWindow{}, state.Windows...)
 	if state.Accessibility != nil {
@@ -167,8 +162,8 @@ func (d *HostDesktop) stateLocked() v1.DesktopSnapshot {
 }
 
 func (d *HostDesktop) ReleaseTrackedInputs() error {
-	d.ownerMu.Lock()
-	defer d.ownerMu.Unlock()
+	d.lease.Lock()
+	defer d.lease.Unlock()
 	return d.driver.release()
 }
 
@@ -179,11 +174,11 @@ func (d *HostDesktop) Close() error {
 		d.workers.Wait()
 		d.snapshotMu.Lock()
 		<-d.captureGate
-		d.ownerMu.Lock()
+		d.lease.Lock()
 		d.invalidateDesktopElements()
 		d.state.ActiveWindow, d.state.Windows, d.state.ObservationID = nil, nil, ""
 		releaseErr := d.driver.release()
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		d.closeErr = errors.Join(releaseErr, d.a11y.close(), d.driver.close())
 		d.snapshotMu.Unlock()
 		close(d.done)

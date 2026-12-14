@@ -1,4 +1,4 @@
-// Package control defines ownership and observation errors shared by computer surfaces.
+// Package control coordinates input ownership, observations and events for computer surfaces.
 package control
 
 import "errors"

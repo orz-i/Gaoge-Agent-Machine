@@ -50,7 +50,14 @@ func testConfig(root string) Config {
 }
 
 func TestRenderSystemdUnitQuotesPathsAndKeepsDetachedWorkers(t *testing.T) {
-	c := testConfig(`C:\Users\A %service`)
+	// Render literal unit arguments independently of the test host's path separator.
+	c := Config{
+		Executable:      `/home/A %service/bin/gam & tools`,
+		Workspace:       `/home/A %service/trusted workspace`,
+		StateDir:        `/home/A %service/private state`,
+		CredentialsFile: `/home/A %service/secret/tunnel-credentials.json`,
+		ExtraArgs:       []string{"--browser-executable", `/opt/$apps/browser\test`},
+	}
 	data, err := RenderSystemdUnit(c)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +68,8 @@ func TestRenderSystemdUnitQuotesPathsAndKeepsDetachedWorkers(t *testing.T) {
 			t.Errorf("unit missing %q:\n%s", value, unit)
 		}
 	}
-	if !strings.Contains(unit, `"C:\\Users\\A %%service\\bin\\gam & tools.exe"`) || !strings.Contains(unit, `"C:\\Users\\A %%service\\trusted workspace"`) {
+	if !strings.Contains(unit, `ExecStart="/home/A %%service/bin/gam & tools" "connect" "--workspace" "/home/A %%service/trusted workspace"`) ||
+		!strings.Contains(unit, `"--browser-executable" "/opt/$$apps/browser\\test"`) {
 		t.Fatalf("systemd path with spaces/metacharacters was not quoted:\n%s", unit)
 	}
 }

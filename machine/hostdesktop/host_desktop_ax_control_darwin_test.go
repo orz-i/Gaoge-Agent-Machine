@@ -232,11 +232,11 @@ func TestDarwinAXPointerRequiresCurrentBounds(t *testing.T) {
 	edit := darwinTestAXEditor(t, d)
 	// The editor's automation ID and identity still match, but its previous
 	// center is outside the control. A semantic lookup alone would succeed.
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	old := d.elements[edit.Ref]
 	old.Element.Bounds.X += 300
 	d.elements[edit.Ref] = old
-	d.ownerMu.Unlock()
+	d.lease.Unlock()
 	click := v1.DesktopAction{Kind: "click", Ref: edit.Ref, Mode: "input"}
 	if _, err := d.ExecuteAction(t.Context(), click); !errors.Is(err, ErrDesktopElementStale) {
 		t.Fatalf("used stale pointer coordinates: %v", err)

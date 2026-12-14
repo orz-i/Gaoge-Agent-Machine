@@ -206,6 +206,10 @@ func readTerminalInput(ctx context.Context, readMsg func(*v1.TerminalMessage) er
 	for {
 		var msg v1.TerminalMessage
 		if err := readMsg(&msg); err != nil {
+			// Cancellation closes the socket to unblock the reader.
+			if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
+				return ctx.Err()
+			}
 			return err
 		}
 		if ctx.Err() != nil {

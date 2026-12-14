@@ -16,6 +16,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
 // GAM-17: Windows ports of operation_test.go, plus detached worker checks.
@@ -1086,12 +1088,12 @@ func TestWindowsPathInsideDirHandlesCrossVolumeAndCaseInsensitiveVolumes(t *test
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := pathInsideDir(tc.base, tc.target)
+			got, err := platform.PathInsideDir(tc.base, tc.target)
 			if err != nil {
-				t.Fatalf("pathInsideDir(%q, %q) unexpected error: %v", tc.base, tc.target, err)
+				t.Fatalf("PathInsideDir(%q, %q) unexpected error: %v", tc.base, tc.target, err)
 			}
 			if got != tc.want {
-				t.Fatalf("pathInsideDir(%q, %q) = %v, want %v", tc.base, tc.target, got, tc.want)
+				t.Fatalf("PathInsideDir(%q, %q) = %v, want %v", tc.base, tc.target, got, tc.want)
 			}
 		})
 	}

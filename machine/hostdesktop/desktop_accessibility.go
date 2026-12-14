@@ -118,14 +118,12 @@ func desktopAccessibility(driver hostDesktopDriver) hostDesktopAccessibilityDriv
 
 // desktopFrameBounds clips a screen rectangle to the selected captured display.
 func desktopFrameBounds(bounds v1.DesktopRect, display v1.DesktopDisplay, fw, fh int) *v1.DesktopRect {
-	if display.Width <= 0 || display.Height <= 0 || fw <= 0 || fh <= 0 || bounds.Width <= 0 || bounds.Height <= 0 {
+	clipped, ok := clipDesktopRectToDisplay(bounds, display)
+	if !ok || fw <= 0 || fh <= 0 {
 		return nil
 	}
-	x, y := max(bounds.X, display.X), max(bounds.Y, display.Y)
-	right, bottom := min(bounds.X+bounds.Width, display.X+display.Width), min(bounds.Y+bounds.Height, display.Y+display.Height)
-	if right <= x || bottom <= y {
-		return nil
-	}
+	x, y := clipped.X, clipped.Y
+	right, bottom := x+clipped.Width, y+clipped.Height
 	fx := int(math.Floor(float64(x-display.X) * float64(fw) / float64(display.Width)))
 	fy := int(math.Floor(float64(y-display.Y) * float64(fh) / float64(display.Height)))
 	fr := min(fw, int(math.Ceil(float64(right-display.X)*float64(fw)/float64(display.Width))))
@@ -158,7 +156,7 @@ func (d *HostDesktop) updateDesktopAccessibilityLocked(info v1.DesktopAccessibil
 func (d *HostDesktop) storeDesktopElements(result DesktopAccessibilityResult) []v1.DesktopUIElement {
 	d.invalidateDesktopElements()
 	d.elements = make(map[string]DesktopResolvedElement, len(result.Elements))
-	d.elementsEpoch, d.elementsRevision = d.epochLocked(), d.displayRevision
+	d.elementsEpoch, d.elementsRevision = d.lease.EpochLocked(), d.displayRevision
 	display, hasDisplay := findHostDisplay(d.state.Displays, d.state.DisplayID)
 	// Driver refs are local to a single traversal. Never reuse an issued ref
 	// for a different control, even when the next query has the same shape.
@@ -185,9 +183,9 @@ func (d *HostDesktop) storeDesktopElements(result DesktopAccessibilityResult) []
 }
 
 func (d *HostDesktop) resolveDesktopElement(ref string) (*DesktopResolvedElement, error) {
-	d.ownerMu.RLock()
-	defer d.ownerMu.RUnlock()
-	if d.elementsEpoch != d.epochLocked() || d.elementsRevision != d.displayRevision {
+	d.lease.RLock()
+	defer d.lease.RUnlock()
+	if d.elementsEpoch != d.lease.EpochLocked() || d.elementsRevision != d.displayRevision {
 		return nil, ErrDesktopElementStale
 	}
 	target, ok := d.elements[ref]

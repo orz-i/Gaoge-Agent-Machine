@@ -15,12 +15,12 @@ import (
 // SubscribeEvents gives each viewer independent bounded queues. Slow viewers
 // cannot stall input, state transitions, other viewers, or CDP acknowledgements.
 func (b *Browser) SubscribeEvents(ctx context.Context) (<-chan v1.BrowserGesture, <-chan struct{}) {
-	return b.subscribe(ctx, b.ctx)
+	return b.events.Subscribe(ctx, b.ctx)
 }
 
 func (b *Browser) emitGesture(gesture v1.BrowserGesture) {
 	gesture.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
-	b.publish(gesture)
+	b.events.Publish(gesture)
 }
 
 // StartScreencast subscribes to the single CDP stream. Each callback runs on its

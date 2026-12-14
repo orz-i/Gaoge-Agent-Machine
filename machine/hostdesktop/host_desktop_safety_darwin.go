@@ -131,9 +131,9 @@ func (d *HostDesktop) monitorDarwinOverride() {
 }
 
 func (d *HostDesktop) darwinInputAuthorized(api *darwinInputAPI) bool {
-	d.ownerMu.RLock()
+	d.lease.RLock()
 	revision, generation := d.displayRevision, d.elementsGeneration
-	d.ownerMu.RUnlock()
+	d.lease.RUnlock()
 	err := api.authorized()
 	if err == nil {
 		return true
@@ -148,16 +148,14 @@ func (d *HostDesktop) darwinInputAuthorized(api *darwinInputAPI) bool {
 // A temporary tap outage also interrupts a manual drag or paste. Transferring
 // to the current owner alone would leave the active operation running.
 func (d *HostDesktop) suspendDarwinInput() {
-	d.ownerMu.Lock()
-	if d.ownerLocked() == "manual" {
-		if d.activeCancel != nil {
-			d.activeCancel()
-		}
+	d.lease.Lock()
+	if d.lease.OwnerLocked() == "manual" {
+		d.lease.CancelActiveLocked()
 		d.driver.release() //nolint:errcheck // Denied ups are tracked and retried by the listener.
-		d.ownerMu.Unlock()
+		d.lease.Unlock()
 		return
 	}
-	d.ownerMu.Unlock()
+	d.lease.Unlock()
 	d.takeDarwinControl(true)
 }
 

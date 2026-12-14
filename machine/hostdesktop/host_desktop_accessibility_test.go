@@ -201,16 +201,16 @@ func TestHostDesktopElementInvalidation(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "frame":
-				d.ownerMu.Lock()
+				d.lease.Lock()
 				d.updateDesktopFrameSize(900, 500)
-				d.ownerMu.Unlock()
+				d.lease.Unlock()
 			case "lock":
 				d.setDesktopLocked(true)
 				d.setDesktopLocked(false)
 			case "new query":
-				d.ownerMu.Lock()
+				d.lease.Lock()
 				d.elements["old"] = d.elements["e1"]
-				d.ownerMu.Unlock()
+				d.lease.Unlock()
 				if _, err := d.SnapshotWithQuery(ctx, DesktopElementQuery{IncludeTree: true}); err != nil {
 					t.Fatal(err)
 				}
@@ -284,11 +284,11 @@ func TestHostDesktopElementGestureAndBounds(t *testing.T) {
 		gesture.Point.X != wantX+wantW/2 || gesture.Point.Y != wantY+wantH/2 {
 		t.Fatalf("gesture: %+v (bbox=%+v point=%+v)", gesture, gesture.BBox, gesture.Point)
 	}
-	d.ownerMu.Lock()
+	d.lease.Lock()
 	target := d.elements[ref]
 	target.Element.Bounds = v1.DesktopRect{}
 	d.elements[ref] = target
-	d.ownerMu.Unlock()
+	d.lease.Unlock()
 	if _, err := d.ExecuteAction(ctx, v1.DesktopAction{Kind: "click", Ref: ref, Mode: "input"}); !errors.Is(err, ErrDesktopActionUnsupported) {
 		t.Fatal(err)
 	}

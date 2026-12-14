@@ -59,9 +59,9 @@ func (b *Browser) ExecuteAction(ctx context.Context, req v1.BrowserAction) (v1.B
 		}
 		emit("target")
 		targetSent = true
-		b.ownerMu.RLock()
+		b.lease.RLock()
 		err = b.checkOwnerLocked("agent", req.Kind != "navigate" && req.Kind != "wait")
-		b.ownerMu.RUnlock()
+		b.lease.RUnlock()
 		if err != nil {
 			return err
 		}
@@ -193,9 +193,9 @@ func (b *Browser) actionTargetExpression(req v1.BrowserAction) (browserActionTar
 	var target browserActionTarget
 	switch {
 	case req.Ref != "":
-		b.ownerMu.RLock()
+		b.lease.RLock()
 		ref, ok := b.refs[req.Ref]
-		b.ownerMu.RUnlock()
+		b.lease.RUnlock()
 		if !ok {
 			return target, fmt.Errorf("%w: unknown or stale browser ref", ErrObservationRequired)
 		}

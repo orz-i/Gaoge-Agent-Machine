@@ -133,19 +133,15 @@ func desktopNormBounds(bounds v1.DesktopRect, display v1.DesktopDisplay) *v1.Des
 }
 
 func desktopGestureNormBBox(bounds v1.DesktopRect, display v1.DesktopDisplay) *v1.BrowserRect {
-	if display.Width <= 0 || display.Height <= 0 || bounds.Width <= 0 || bounds.Height <= 0 {
-		return nil
-	}
-	x, y := max(bounds.X, display.X), max(bounds.Y, display.Y)
-	right, bottom := min(bounds.X+bounds.Width, display.X+display.Width), min(bounds.Y+bounds.Height, display.Y+display.Height)
-	if right <= x || bottom <= y {
+	clipped, ok := clipDesktopRectToDisplay(bounds, display)
+	if !ok {
 		return nil
 	}
 	return &v1.BrowserRect{
-		X:      float64(x-display.X) / float64(display.Width),
-		Y:      float64(y-display.Y) / float64(display.Height),
-		Width:  float64(right-x) / float64(display.Width),
-		Height: float64(bottom-y) / float64(display.Height),
+		X:      float64(clipped.X-display.X) / float64(display.Width),
+		Y:      float64(clipped.Y-display.Y) / float64(display.Height),
+		Width:  float64(clipped.Width) / float64(display.Width),
+		Height: float64(clipped.Height) / float64(display.Height),
 	}
 }
 

@@ -211,9 +211,11 @@ func TestOperationBatchExecution(t *testing.T) {
 					t.Fatalf("command %d result: %+v", i, result)
 				}
 			}
-			firstDone, err := os.Stat(filepath.Join(workspace, "sub", "first-done"))
-			if err != nil || receipt.StartedAt.After(firstDone.ModTime()) {
-				t.Fatalf("receipt lost first command start: %+v, %v", receipt, err)
+			if _, err := os.Stat(filepath.Join(workspace, "sub", "first-done")); err != nil {
+				t.Fatal(err)
+			}
+			if !receipt.StartedAt.Equal(receipt.Results[0].StartedAt) {
+				t.Fatalf("receipt lost first command start: %+v", receipt)
 			}
 			out, err := os.ReadFile(filepath.Join(dir, "stdout"))
 			if err != nil || string(out) != tc.want {
