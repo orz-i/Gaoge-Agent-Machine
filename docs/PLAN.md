@@ -1,12 +1,16 @@
 # Gaoge Agent Machine (GAM) 建设规划
 
-状态：M0～M4 已在既定能力范围内收口；GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～20 主体功能及单机验收已完成；GAM-21 评估、TLS 私钥私有性校验和 Operation 边界补测已完成。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞 GAM-20 或 v0.4 收口。v0.4.0 本地发布准备见[发布说明](releases/v0.4.0.md)；当前 `main` 上 `cmd/gam` 版本号仍为 `0.4.0`（尚无 `v0.4.0` Git tag，已打标预发布为 `v0.1.0-rc.1`～`v0.3.0-rc.3`），并已追加两项增量能力：Go `api/v1` 纯协议解耦与 JSON Schema 导出，以及 Windows WSLC 容器后端（第 12 节，`backend = "wslc"`，Windows 11 `wslc 3.0.5.0` 零 Docker Desktop `-race` 真机验收与独立复核修复已完成）。`web/` 独立 TypeScript 浏览器 WASM 包已于 2026-12-06 依 Gaoge ADR-0129 永久退役（第 11 节）。M7 语义计算能力（v0.5，第 10 节）尚未实施。
+M0～M4 已在既定能力范围内收口。GAM-12 已完成 Windows / WSL2 → macOS 真实双物理设备 A～F 验收，含专用服务重启后的 Operation 恢复。M5 GAS / GAR 集成尚未实施，不属于本轮范围。M6 Windows 原生支持（v0.4，第 9 节）的 GAM-14～20 主体功能及单机验收已完成。GAM-21 评估、TLS 私钥私有性校验和 Operation 边界补测已完成。2026-12-02 用户确认没有第二台设备，Windows 作为 Server 的双物理设备验证调整为后续补充，不阻塞 GAM-20 或 v0.4 收口。
+
+v0.4.0 本地发布准备见[发布说明](releases/v0.4.0.md)。`cmd/gam` 版本号仍为 `0.4.0`，尚无 `v0.4.0` Git tag，已打标预发布为 `v0.1.0-rc.1`～`v0.3.0-rc.3`。后续增量包括 Go `api/v1` 纯协议解耦与 JSON Schema 导出、Windows WSLC 容器后端（第 12 节，`backend = "wslc"`，Windows 11 `wslc 3.0.5.0` 零 Docker Desktop `-race` 真机验收与独立复核修复已完成）以及按需启用的宿主桌面。`web/` 独立 TypeScript 浏览器 WASM 包已于 2026-12-06 依 Gaoge ADR-0129 永久退役（第 11 节）。
+
+**桌面隔离进度。** `a60289a` 之后的工作树已实现[统一桌面协商和控制](#13-统一桌面会话与隔离)，当前私有输入限获准的 Docker Linux 应用。M7 原规划的部分目标已有实现，其余仍在规划中，尚未发布 v0.5。现行调用见[部署与 Go 示例](COMPUTER.md#run-a-private-desktop)。
 规划起始：2026-11-29。
 目标：独立交付可编程计算环境，不依赖 Gaoge、GAS、GAR 的版本、服务或数据库。
 
 ## 1. 目标与边界
 
-GAM 是计算环境基础设施，而非 Agent 执行框架。对外提供 Machine 生命周期、Workspace、文件、进程、终端及后续浏览器/桌面能力。GAS 负责选择 Machine、业务授权和 Agent Tool 接线；GAR 负责推理、Agent 执行与恢复。GAM 负责物理操作的实际结果、资源隔离、取消和查询，不能凭上层请求断开推断操作已取消，也不自行重放结果不明的操作。
+GAM 提供计算环境基础设施，包括 Machine 生命周期、Workspace、文件、进程、终端、浏览器和桌面能力。GAS 负责选择 Machine、业务授权和 Agent Tool 接线。GAR 负责推理、Agent 执行与恢复。GAM 负责物理操作的实际结果、资源隔离、取消和查询，不能凭上层请求断开推断操作已取消，也不自行重放结果不明的操作。
 
 首期部署：单机个人/自托管服务。Linux 容器为默认隔离环境，macOS/Linux/Windows 原生执行为显式信任模式（Windows 由 M6 补齐，见第 9 节）。暂不承诺公共多租户、Windows 容器、微虚拟机、分布式调度或透明迁移。不同部署形式消费同一 Core，不增加 Agent Loop、Tool Schema、模型路由、业务记忆、审批工作流或 Agent Session。
 
@@ -49,6 +53,8 @@ Operation：accepted / running / succeeded / failed / cancelled / unknown。进�
 不要为了理论上的 exactly-once 制造 Agent 级状态机。
 
 ## 4. 结构与消费方式
+
+以下为初期目录设想。当前 `machine/` 承载本机和容器后端，`machine/browser`、`machine/hostdesktop` 负责平台实现，`machine/internal` 复用控制与会话逻辑。`api/` 和 `workbench/` 是独立模块，依赖边界见[模块说明](../README.md#go-modules-and-dependencies)。
 
 ```text
 cmd/gam/                # CLI / serve 子命令
@@ -99,7 +105,7 @@ GAM-03/04 与 05 在最小类型冻结后可并行；06 与 07 可并行；10/11
   - **Browser 与 Windows/macOS 宿主桌面实时能力**：支持 Browser 多观众 screencast / 快照 / 语义与手势动作；支持纯 Go Windows/macOS 宿主桌面实时画面预览、接管控制、UIA/AX 控件树与平台输入、动态显示拓扑刷新与端到端坐标归一化（详见 [`docs/COMPUTER.md`](COMPUTER.md) 与 [`docs/API.md`](API.md)）。
   - **包边界与工作台收束**：`machine/` 拆出 `machine/browser`、`machine/hostdesktop` 与 `machine/internal` 子包，顶层桌面工作台模块统一命名为 `workbench/`（[`workbench/README.md`](../workbench/README.md)）。
 - **M5**：仅负责 GAS/GAR 集成验收，不作为 v0.1–v0.4 的交付前置。
-- **v0.5（M7，规划中）**：Browser 与 Desktop 的语义操作能力（第 10 节），不依赖 M5，尚未实施。
+- **v0.5（M7，规划中）** 涵盖 Browser 与 Desktop 的语义操作能力（第 10 节），不依赖 M5。第 13 节记录已有的桌面增量及其验收边界。
 
 每个里程碑必须有真实端到端样例：创建临时 Machine/Workspace，读写文件，运行确定性的任务、读取结果、停止/重启验证工作区，清理资源。针对取消/超时、断线、权限隔离和状态恢复补必要的集成测试。Linux 测试应在 Linux 实际运行，Mac Docker 的 Linux VM 不能代替原生 Linux 服务验收。
 
@@ -162,7 +168,7 @@ v0.3.0-rc.3：准备 M4 收口后的候选源码基线；保留现有 Core、Ser
 - Local Machine：受信任原生执行，语义与 macOS/Linux 一致（工作区约束文件 API，不约束任意进程）。
 - Container Machine：经 Docker Desktop（Linux 引擎，`npipe` 端点）运行现有 Linux Guest 与 Desktop Guest。
 - Browser：本机 Chrome 或 Edge（Chromium）可执行文件，独立临时 profile。
-- 不包括：Windows 容器、操作 Windows 应用的桌面能力（UIA）。GAM-21 已完成 Windows Sandbox / Hyper-V VM 与 UIA 可行性及成本评估；结论见[评估文档](archive/WINDOWS_DESKTOP_EVALUATION.md)，不包含实现交付。
+- M6 当时不包括 Windows 容器和操作 Windows 应用的桌面能力（UIA）。GAM-21 已完成 Windows Sandbox / Hyper-V VM 与 UIA 可行性及成本评估，结论见[评估文档](archive/WINDOWS_DESKTOP_EVALUATION.md)。后续宿主 UIA 已接入，Windows Guest 隔离仍未交付。
 
 ### 9.2 平台映射
 
@@ -198,7 +204,9 @@ GAM-16 与 GAM-18 可并行。Windows 原生测试必须在 Windows 上实际运
 
 ## 10. M7 语义计算能力（v0.5 规划）
 
-规划日期：2026-11-30。来源：调研 [narmi924/slipwing](https://github.com/narmi924/slipwing)（Apache-2.0，基于 vercel-labs/agent-desktop 与 agent-browser 的 Windows 宿主工具）。目标是在 GAM 现有隔离环境内（独立 Chromium profile 与 Linux 桌面 Guest）获得与其同等的语义操作能力，macOS、Linux、Windows 宿主均可用（依赖 M6）。底层全部用 Go 实现，不引入其 Rust/Node 代码。
+2026-11-30 的规划源于对 [narmi924/slipwing](https://github.com/narmi924/slipwing) 的调研（Apache-2.0，基于 vercel-labs/agent-desktop 与 agent-browser 的 Windows 宿主工具）。原目标是在 GAM 现有隔离环境内（独立 Chromium profile 与 Linux 桌面 Guest）获得与其同等的语义操作能力，macOS、Linux、Windows 宿主均可用（依赖 M6）。原计划底层全部用 Go 实现，不引入其 Rust/Node 代码。
+
+下表记录 M7 最初的取舍。`a60289a` 已支持按需启用的 [Windows 和 macOS 宿主桌面控制](COMPUTER.md#windows-and-macos-host-desktop)。[虚拟屏、输入隔离与统一会话接口调研](DESKTOP_ISOLATION.md)建议先用现有 Linux 桌面 Guest 验证与宿主并行输入，三端共用一套能力协商、接管和验收规则。实际 Worker、接管和隔离边界见[第 13 节](#13-统一桌面会话与隔离)。
 
 ### 10.1 取舍
 
@@ -212,11 +220,13 @@ GAM-16 与 GAM-18 可并行。Windows 原生测试必须在 Windows 上实际运
 | 窗口列表、按名字启动应用、文件拖放进应用 | 纳入（GAM-27），应用限镜像声明的白名单 |
 | 等待窗口/文字/文件出现（watch） | 纳入（GAM-28），会话内有界等待，不触发后续动作 |
 | run 脚本、routines、最终步骤（发送/付款/删除）守卫、模式与偏好、job 原地修复与审批、MCP、skill | 不纳入，属于 GAS/GAR 编排层（第 1 节边界） |
-| 连接用户日常 Chrome/profile、宿主用户桌面、Windows 前台保护、输入法、拟人轨迹、琥珀光标 | 不纳入：GAM 只操作自有隔离资源；私有显示不存在抢前台、输入法与用户争用问题 |
+| 连接用户日常 Chrome/profile、宿主用户桌面、Windows 前台保护、输入法、拟人轨迹、琥珀光标 | 原规划只操作自有隔离资源。后续宿主桌面改为显式启用。独立显示还需验证输入域、焦点和共享通道 |
 
 仍不暴露任意 CDP、页面 JavaScript 执行或调试端点；GAM 内部使用 CDP 实现语义操作。语义 API 是物理能力，不是 Agent Tool Schema。
 
 ### 10.2 工作项
+
+下表保留原验收目标。当前浏览器已具备快照、引用及部分表单操作。GAM-24 的送达分类已用于协商桌面，GAM-27 的应用白名单已用于私有编辑器。两项的其他目标和 GAM-25 所设想的纯 Go Guest、AT-SPI 树、控件差异仍需单独交付。
 
 | ID | 工作项与交付 | 完成条件 | 依赖 |
 |---|---|---|---|
@@ -229,7 +239,7 @@ GAM-16 与 GAM-18 可并行。Windows 原生测试必须在 Windows 上实际运
 | GAM-28 | 有界等待 | 会话内等待窗口出现/关闭、文字出现/消失、Workspace 文件稳定；可取消，超时返回已观察事实 | 23,25 |
 | GAM-29 | v0.5 验收 | scripts/verify-v05 真实浏览器与 Desktop Guest 端到端，macOS、Linux、Windows 宿主各跑一次；API/COMPUTER 文档 | 20,22～28 |
 
-GAM-22～24 与 GAM-25～27 两条线可并行，也可与 M6 并行开发，但 GAM-29 需要 M6 完成。跨源 iframe（独立渲染进程）在 GAM-22 中明确不支持，按实际需要再评估。
+原计划 GAM-22～24 与 GAM-25～27 两条线可并行，也可与 M6 并行开发，GAM-29 需要 M6 完成。跨源 iframe（独立渲染进程）在 GAM-22 中明确不支持，按实际需要再评估。
 
 ## 11. Browser Machine（已于 2026-12-06 永久退役）
 
@@ -255,3 +265,16 @@ Go GAM 引擎继续维护：`api/v1` 纯标准库协议包、[`api/v1/schema.jso
 - 2026-12-04 更正：WSLC CLI 无 `--pids-limit`，且 UID 0 绕过 `RLIMIT_NPROC`；原 `ulimit=128` 观测不构成实际 PID 保护。默认拒绝创建、启动和执行；仅显式接受 `--wslc-allow-unbounded-pids` / `WSLCOptions.AllowUnboundedPids` 后启用无 PID 上限的兼容模式，始终拒绝显式 `PidsLimit` 请求；
 - WSLC 无 `--security-opt no-new-privileges` 与 `--init`，由 `GAM_GUEST_NO_NEW_PRIVS=1` 在 Guest Worker 进程级施加 `PR_SET_NO_NEW_PRIVS`（覆盖持久 Operation、交互式 PTY、Desktop 及全部 `gam serve` 接口；直连 `WSLC.Run` 不经由 `gam-guest`，`NoNewPrivs=0`）。
 - 独立复核后已修复真实 `wslc 3.0.5` `list --format json` NDJSON 字符串 `Labels` 反序列化缺陷、`wslcProcessTransport` 并发管道关闭竞态、前导 `-` 参数注入校验与非 scoped 卷归属复检，并补齐真机 `ListMachines` / `ListWorkspaces` / WebSocket PTY 与 `-race` 回归验证。
+- 上述记录覆盖 WSLC 容器后端。旧桌面复用 `StartDesktop` 传输，专用镜像仍待验收。严格桌面缺少设备和重定向证据，WSLC 不发布隔离候选。
+
+## 13. 统一桌面会话与隔离
+
+2026-12-15 的源码进度以 `a60289a` 为调研基线。该版本已有 Browser 和 Host 公共控制租约、原生宿主交互和旧 Linux Tk 桌面。新增协议仍位于 `/v1`，调用方按选定 Machine 的实时发现结果决定是否创建。旧版本号、旧验收和 `Machine.desktop` 都不能证明可满足隔离要求。
+
+| 阶段 | 已实现 | 验证范围和后续条件 |
+|---|---|---|
+| P0 统一协议与控制 | [发现、要求和绑定](API.md#negotiated-desktops)共用 `DesktopProfile`。单一候选精确匹配。可写协商会话使用代次、一次性观察、签名接管与交还。旧来宾共用租约和停写确认，保留原有换权和动作回执。HTTP 直连和隧道共用准入与回收 | 新旧会话互拒对方的动作与换权格式。协商会话在 WebSocket 升级前拒绝直播。手动请求在途中断后需显式重领。结果未知不重放 |
+| P1 私有图形应用 | Docker Linux 每会话独占 Xvfb。Go 适配器复用受管 PTY，内嵌 Node 启动器和 Python 显示管理、Tk 或受限 IDLE 编辑器。支持整帧 PNG、左击、文本、单键、草稿保存和受控弹窗 | macOS arm64 服务与 Linux arm64 来宾已有真实联调。[双 X11 与拼音输入法](DESKTOP_PARALLEL_ACCEPTANCE.md)使用专用虚拟席位。三端物理宿主、WSLC、通知和音频转发仍需单独实测 |
+| P2 原生与远程 | Windows UIA 和 macOS AX 接入 `read_only`、`targeted`、`shared`，按权限和证据发布。Linux `local` 无宿主桌面。[工作台](../workbench/README.md#桌面会话)支持按需查询、单帧与受限连续预览、自建私有应用的签名手动操作及回收 | 原生适配器有离线替身和交叉编译，尚无三端物理席位并行保证。[远程节点](DESKTOP_REMOTE.md)按目标机授权。Windows 和 macOS 原生独立交互、专用 VM 和排他登录需运行时证明及实机验收 |
+
+后续驱动遵循[公共接口和契约测试](DESKTOP_ISOLATION.md#三端共同执行的规则)，同时验证目标收到一次输入及宿主未受干扰。独立协议模块与专用桌面实测入口见[质量指南](QUALITY.md)，各项结果见[验收总表](DESKTOP_ACCEPTANCE.md)。

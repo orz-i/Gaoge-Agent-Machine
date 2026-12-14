@@ -25,7 +25,7 @@ All routes below are relative to `/v1`. Non-2xx errors contain `code`, `message`
 
 | Method | Route | Request / response |
 |---|---|---|
-| GET | /machines | `[]v1.Machine` with `backend`, `state` and `terminal`, `browser`, `desktop` capabilities |
+| GET | /machines | `[]v1.Machine` with `backend`, `state`, `terminal`, `browser` and the legacy `desktop` flag. Use [desktop discovery](#negotiated-desktops) for negotiated sessions. |
 | POST | /machines | `v1.CreateMachine` / `v1.Machine` (container backends: `docker` or `wslc`) |
 | GET | /machines/{id} | `v1.Machine` |
 | POST | /machines/{id}/start or /stop | Container lifecycle (`docker` or `wslc`) |
@@ -81,15 +81,133 @@ SSE emits `output`, `receipt` or `error` events. Use each stream's `next_offset`
 
 ## Computer capabilities and remote mTLS
 
-Use `POST /machines/{id}/browsers` or `POST /machines/{id}/desktops` to open a session. The following requests go to the session's `/control` endpoint. Both `agent` and `manual` are valid values.
+### Negotiated desktops
+
+Select a running Machine first. `D` stands for `/v1/machines/{mid}/desktops` and `S` for `D/{sid}`. The same routes apply on Windows, Linux and macOS. `strict` requires an exact binding. Only `managed` with `isolated` requests an independent display and input domain. Use [the deployment and Go example](COMPUTER.md#run-a-private-desktop) to configure the target before discovery.
+
+| Method and path | Result | Go SDK |
+|---|---|---|
+| `GET D?include=capabilities` | `200` with `desktops[]`, `capabilities[]` and, for interactive offers, `displays[]` | `Client.DiscoverDesktops` |
+| `GET D` | `200` with the original `desktops[]` only | `Client.ListDesktops` |
+| `POST D/strict` | `201` with a new `DesktopSession`, exact `bound`, frame geometry and initial `control` | `Client.OpenStrictDesktop` |
+| `GET S/screenshot` | `200 image/png` for the full bound display | `StrictDesktop.Screenshot` |
+| `GET S/snapshot` | `200` with windows or the requested window's controls | `StrictDesktop.Snapshot` |
+| `POST S/actions` | `200` with a checked `DesktopActionResult` | `StrictDesktop.Action` |
+| `POST S/control` | `200` with a new `DesktopControlResult` | `StrictDesktop.Control` |
+| `DELETE S` | `204` after closing the session | `StrictDesktop.Close` |
+
+Discovery inspects the selected Machine and filters driver offers through the target's live policy. It starts no app or display and sends no input. `Machine.desktop` describes the legacy route and can be false even when discovery returns offers. Only the expanded list includes `bound` for negotiated sessions. Both lists return `control.token` as `""` for negotiated sessions. On the current server only the plain list can expose a legacy guest token. An older server may ignore `include` and return that token on the wire. `DiscoverDesktops` redacts it. A list entry cannot replace a creation receipt.
+
+#### Match one profile
+
+Each candidate in `capabilities`, the caller's `require` and the session's `bound` use the same [DesktopProfile](../api/v1/desktop_strict.go). Match `target`, `inputPolicy` and any `appId` exactly. One candidate must cover **all** requested observations and action specifications. Never combine candidates, infer a key or treat an omitted parameter as a wildcard. An offer may be larger than the request. `bound` must equal `require` as sets, with no additions or omissions. A new task requiring a different binding needs a new negotiation.
+
+| Target and input policy | Required selection | Allowed observations and input |
+|---|---|---|
+| `managed` + `isolated` | Full container ID, exact approved `appId` in `require`, top-level `width` 320–1920 and `height` 200–1080. Omit `displayId`. | New private app. Require `screenshot`. Bind only offered frame left clicks, `type` and individual keys. |
+| `interactive` + `read_only` | `local` and one top-level `displayId` from discovery | Explicit subset of `windows`, `tree`, `screenshot`. Send `"actions":[]`. No write lease, input listener, hotkey, transfer or upgrade. |
+| `interactive` + `targeted` | Same explicit display, then select a window and element | Require `windows` and `tree`. Only `invoke` and `set_value` with `mode:"accessibility"`. The app may raise a window or open a dialog. |
+| `interactive` + `shared` | Same explicit display and consent to use the user's keyboard, pointer and focus | Require `screenshot`. Only offered frame left clicks, `type` and individual keys. Physical takeover can interrupt input. |
+
+All interactive requests omit `appId`, `width` and `height`. They operate on the existing desktop. `observations` is nonempty and `tree` requires `windows`. `actions` is mandatory and must be nonempty for writable profiles. Repeat neither observations nor specifications. Request each key separately, for example `{"kind":"key","key":"enter"}`. Click requires `{"kind":"click","coordSpace":"frame","button":"left"}`. Use only the parameters for that kind. See [profile validation and matching](../api/v1/desktop_profile.go) and [input validation](../api/v1/desktop_input.go).
+
+For example, to inspect windows and controls on an authorized `local` desktop, replace `d1` with a discovered ID and digest the resulting body. This request excludes screenshots and all input.
+
+```json
+{"displayId":"d1","require":{"target":"interactive","inputPolicy":"read_only","observations":["windows","tree"],"actions":[]}}
+```
+
+#### Create and verify
+
+Send one `Content-Digest` on `POST D/strict` only. Compute `sha-256=:<standard padded base64 of SHA-256>:` over the exact transmitted bytes including whitespace. The [RFC 9530 digest](https://www.rfc-editor.org/rfc/rfc9530.html#section-2) detects accidental body changes. Authorization and route integrity still depend on the target and transport. Use `v1.EncodeDesktopJSON` and `v1.DesktopContentDigest` on the same byte slice. This excerpt uses the [minimal Tk grant](COMPUTER.md#run-a-private-desktop) and a one-line body without a trailing LF. It omits authentication and transport headers.
+
+```http
+POST /v1/machines/{mid}/desktops/strict HTTP/1.1
+Content-Type: application/json
+Content-Digest: sha-256=:HUkPMRPCBQVnxHHArjKsC9AWcCqa2kWxNbkKMSxp4zw=:
+
+{"width":800,"height":600,"require":{"target":"managed","inputPolicy":"isolated","appId":"gam.fixture.editor","observations":["screenshot"],"actions":[{"kind":"type"}]}}
+```
+
+The [strict decoder](../api/v1/desktop_json.go) rejects empty or malformed bodies, `null`, missing fields, unknown names, case variants, duplicate keys and extraneous arguments. Send UTF-8 JSON, no content encoding, trailers or query on writes. Put each desktop header only on its designated request. Bad syntax or digest yields `400 invalid_request`. Bodies over 12 MiB yield `413 too_large`. Denied grants or credentials can yield `403 denied`. An unsupported combination such as `interactive` + `isolated`, an absent display or a missing capability yields `409 capability_unavailable` when authorization permits the check. Admission limits return `409 conflict`.
+
+The server matches before launch, verifies live resources before registration and cleans up mismatches. `OpenStrictDesktop` repeats discovery immediately before creation and returns a handle only on a complete, matching `201`. Verify a new `id`, exact `machine_id`, `kind:"desktop"`, future RFC 3339 `expires_at`, `bound`, `displayId`, `width`, `height` and, for interactive targets, the mapping selected at discovery. Writable sessions start with `control.mode` and `controlOwner` set to `agent`, a nonempty `control.token`, `controlEpoch:1` and `observationNeeded:true`. Read-only sessions return `"control":{"mode":"read_only","token":""}` and omit `controlOwner`, `controlEpoch` and `observationNeeded`.
+
+The current service allows one desktop per Machine across both creation routes and eight combined Browser and Desktop sessions. The desktop deadline is 30 minutes from admission rounded down to the whole second in `expires_at`. Startup counts toward this limit. Policy expiry or withdrawal can end a session earlier. Startup has a 30-second deadline, desktop actions have 20 seconds and negotiated transfers have at most 5 seconds to stop previous input, confirm release and revalidate the binding.
+
+#### Closing and failed creation
+
+Close a confirmed session once using `DELETE S` with no body, query or desktop-specific header. The service Bearer is still required. After matching the Machine, kind and session, the server cancels the session before waiting for the admission lock. A `204` confirms closing the session. The Machine and workspace remain. A failed close or startup rollback on either desktop route yields `503 outcome_unknown` with `retry:false` when the server can still send an error. The server retains the first cleanup error for `Server.Close`. A missing list entry alone cannot prove cleanup.
+
+If the server detects a failed write, short write or flush failure while returning a negotiated `201`, it revokes and retires that exact session. The status may already be on the wire. Successful writes and flushes cannot establish receipt downstream. On an incomplete creation response the SDK returns no handle. On a lost close response it never resends `DELETE`. Follow [the reconciliation rules](#delivery-and-transport-failures).
+
+#### Observe before each action
+
+For either writable owner, send exactly one `X-Desktop-Control-Token` with the current token on each observation. Omit it on read-only sessions. Never put credentials in a URL. Check the PNG or JSON and the `X-Desktop-Observation-Id`, `X-Desktop-Display-Id`, `X-Desktop-Width` and `X-Desktop-Height` headers. Check any display dimensions and scale against the binding. For snapshots also compare the JSON `observationId`, display and control state. Discard inconsistent or stale responses.
+
+The display ID and frame dimensions are fixed at creation. The top-level `displays` in discovery describes interactive targets only. A private session may omit its optional `displays` even if an interactive display has the same ID. The [SDK](../client/desktop_strict.go) retains the first validated origin, DPI and scale as these become available from the session, refreshes or observations. A scale header alone establishes no origin. Zero is a valid coordinate. Missing optional values cannot erase earlier evidence. A conflicting mapping invalidates the observation even if the ID and dimensions match. After a failed `Refresh`, confirm the binding with a successful refresh before further input or close.
+
+- For `click`, `type` and `key`, get a fresh screenshot. The only optional query is the already bound `displayId`. No crop, rescaling or screen switching is available. Coordinates are integer frame pixels from `(0,0)` through `(width-1,height-1)`. Use the returned frame, including on Retina displays.
+- To read a tree, list windows with an empty snapshot query. Then request `?includeTree=true&windowId=<encoded-id>` using the selected ID. Optional filters are `role`, `name`, `automationId`, `maxDepth` (1–12) and `maxElements` (1–300). There is no title or active-window default. For `targeted`, use `windowId`, the latest `ref`, `mode:"accessibility"` and an action the enabled element advertises. `set_value` requires a writable field. Password values are suppressed. Password, off-screen and partially clipped elements are ineligible. Never substitute a coordinate click or a screenshot for a failed tree read.
+- Only `type` and `set_value` take `text`. Supply at most 4096 UTF-8 bytes without NUL. Omission differs from an explicit empty string. `shared` rejects empty text and control characters. Use an offered key for Enter. The Go fields `X`, `Y` and `Text` are pointers to preserve explicit zero and empty values.
+
+After observing frame `o1` with token `t1` at epoch 1, the minimal Tk session can send this body to `POST S/actions`. A click would need an additional grant and a matching binding.
+
+```json
+{"kind":"type","text":"GAM 测试 1\n",
+ "control_token":"t1","expectedEpoch":1,"observationId":"o1"}
+```
+
+The server checks the token, epoch, binding and observation together, consumes the observation once and rechecks the current target before each batch. An observation belongs to its session, instance, control generation, display mapping and observed targets. A newer observation, submitted action, handoff, lock or invalidation makes old frames and refs unusable. On `409 observation_required` observe again. On `409 element_stale` list and select again. On `409 desktop_locked` wait for recovery and recheck. Loss of authority, runtime identity, isolation evidence or the bound display stops the session. Never select the first available screen as a replacement.
+
+#### Signed control and recovery
+
+`POST S/control` requires the service Bearer and one `X-Desktop-Control-Authorization`. An operator signs the UTF-8 bytes of the five fields below, joined with LF and **no final LF**. Substitute the exact Machine ID, session ID, requested owner and **current** unsigned decimal epoch. Use Ed25519 and padded standard base64 for the signature. `client.SignDesktopControl` implements this format. The private key stays with the operator.
+
+```text
+gam.desktop.control.v1
+{mid}
+{sid}
+{owner}
+{expectedEpoch}
+```
+
+1. Sign for `manual` at epoch 1 and submit `{"owner":"manual","expectedEpoch":1}`. A claim needs no previous token. The target revokes the previous token, cancels queued and active input, waits for stop and key/button release, then rotates the token and increments the epoch. Unconfirmed stop or release freezes input and terminates the session.
+2. Check the `200` receipt for the same `id`, `mode` and `controlOwner` equal to `manual`, `controlEpoch:2`, a fresh top-level `token` and `observationNeeded:true`. Take a new observation before manual input.
+3. To hand back, sign for `agent` at epoch 2. Submit `{"owner":"agent","expectedEpoch":2,"control_token":"t2"}` with the **current manual token** in place of `t2`. Verify the new agent token and epoch 3, then observe again. `mode` is invalid in negotiated control requests.
+
+The server watches an in-flight manual observation, action or transfer through the response flush. On a detected disconnect, write or flush failure it revokes the matching manual token and epoch. This includes a failed reply to a rejected handback or reclaim carrying the current credential. An invalid signature alone does not revoke the holder's authority. After confirming stop and release the server advances the epoch and leaves `manual` without a token. A late failure cannot revoke a newer grant. Ordinary HTTP completion and an idle client going away are not disconnect signals. Trusted physical takeover on `shared` can also revoke control without issuing a token.
+
+For a lost token or takeover, call `StrictDesktop.Refresh` on the original handle. Verify the binding and sign a fresh `manual` claim at the reported epoch, even if the owner is already `manual`. It rotates credentials again. Handback always requires separate authorization. Refresh clears the local observation and cannot recover tokens. After an uncertain transfer the SDK blocks further control and input until refresh confirms a newer epoch. If the epoch has not advanced, keep the handle paused.
+
+#### Delivery and transport failures
+
+| Receipt | Meaning and caller action |
+|---|---|
+| `200`, `delivery:"verified"` | The target effect was read back. Check any separate business outcome independently. |
+| `200`, `delivery:"unverified"` | Input was dispatched. Observe the effect before deciding what to do next. |
+| Error with `delivery:"not_delivered"` | Explicit proof of rejection before dispatch. Correct the cause and re-evaluate the task against a new observation. |
+| `503` with `code:"outcome_unknown"` and no `delivery`, an action error without proof of non-delivery, or a lost or invalid mutation receipt | Some or all effects may already have happened. Inspect state. Never replay. |
+
+These receipts carry `retry:false` when available. A successful action also requires `ok:true`, `method` (`input` or `accessibility`), matching owner, epoch, display and dimensions, and `observationNeeded:true`. A timeout, ambiguous failure, truncated reply or legacy `204` after a negotiated action cannot prove non-delivery. The [SDK](../client/desktop_http.go) exposes `errors.Is(err, client.ErrDesktopOutcomeUnknown)`. For uncertain creation or close, query discovery and reconcile known resources. Do not adopt or delete by guess, create again, repeat a transfer or resend input. An interrupted long input can leave a prefix in the application.
+
+Use HTTP for every negotiated session, including over [mTLS](COMPUTER.md#explicit-trusted-node-transport) and the [reverse tunnel](#outbound-reverse-tunnel-gam-connect). Preserve method, full path and query, exact body, digest, desktop headers, response status and observation metadata. Never recompute a digest after forwarding changes. Tunnel Bearer replacement supplies no operator signature. Refuse redirects, route rewrites and automatic retries. The SDK uses a fresh HTTP/1 connection per negotiated exchange. Screencasts are refused before direct upgrade or tunnel `ws_ready` for every negotiated session.
+
+### Browser and legacy desktop compatibility
+
+The original `POST /machines/{id}/browsers` and `POST /machines/{id}/desktops` remain available under their grants. Both accept an empty body. Negotiated desktop creation always requires `require` and the digest. The following requests go to the session's `/control` endpoint. Both `agent` and `manual` are valid values.
 
 | Surface | Request | Go client | Action success |
 |---|---|---|---|
 | Local Chromium | `{"owner":"manual"}` | `BrowserControl` | `200` with `v1.BrowserActionResult` |
 | Windows/macOS host desktop (`--allow-host-desktop`) | `{"owner":"manual"}` | `DesktopControl` | `200` with `v1.DesktopActionResult` |
-| Linux container desktop | `{"mode":"manual"}` | `TransferDesktopControl` | `204` with the current `control_token` supplied in the request |
+| Linux container desktop | `{"mode":"manual"}` | `TransferDesktopControl` | `204` with no body. Supply the current `control_token` in the request. |
 
-The desktop handler accepts either field for compatibility and rejects conflicting nonempty values. Only container desktop actions require the token. For browser `fill` and `type`, `v1.BrowserAction` declares `Clear *bool`. Omitting `clear` selects replace for `fill` and append for `type`. Explicit `true` replaces and `false` appends for either action.
+The legacy desktop handler accepts either field for compatibility and rejects conflicting nonempty values. Of these three surfaces only container desktop actions require the token. For browser `fill` and `type`, `v1.BrowserAction` declares `Clear *bool`. Omitting `clear` selects replace for `fill` and append for `type`. Explicit `true` replaces and `false` appends for either action.
+
+On the current server the legacy guest returns `200` with `mode` and `token` on each explicit transfer, including a claim for the same mode. It requires no operator signature, epoch or observation ID. A detected interruption of a manual action or failure to deliver its reply or the manual grant revokes that generation, cancels queued input and leaves `manual` with an empty token after confirmed release. Use a new explicit transfer to regain control. See [legacy guest recovery](COMPUTER.md#linux-container-desktop). A `204` action receipt carries no effect verification. A `204` for a negotiated action is an unknown outcome.
+
+The creation route fixes the session rules. `POST D` rejects negotiation fields and `Content-Digest`. Old and negotiated action and transfer formats are mutually rejected. Read-only sessions reject both formats. An old service such as `a60289a` may ignore `include` and return only `desktops`. The new SDK treats that as zero candidates. It never retries `POST D/strict` as `POST D`, including after a server change between discovery and creation. Without a policy file the target preserves legacy rules and publishes no negotiated offers. With a policy file, even legacy access requires an explicit grant. See [desktop policy](COMPUTER.md#desktop-policy).
 
 See [COMPUTER.md](COMPUTER.md) for observation requirements, Windows UI Automation, macOS Accessibility and desktop permissions, screencasts, and private-node mTLS (`--tls-cert`, `--tls-key`, `--client-ca`).
 
@@ -211,7 +329,7 @@ GAM checks the target before `ws_ready`. Supported duplex routes under `/v1/mach
 |---|---|
 | `/terminal` | Send JSON `start` in kind 3. Replies use kind 5. Normal exit sends `exit` before `ws_close` with status 1000. |
 | `/browsers/{session}/screencast` | Live browser session with JSON state, gestures, frames and control commands. |
-| `/desktops/{session}/screencast` | Live Windows/macOS host desktop only. Container desktop sessions use HTTP. |
+| `/desktops/{session}/screencast` | Legacy Windows/macOS host desktop only. Container and negotiated desktop sessions use HTTP. |
 | `/ports/{port}` with optional path | Local Machine preview. GAM connects to the loopback WebSocket upstream before accepting the stream. |
 
 HTTP and duplex streams share a 64-stream limit and a stream-ID namespace. Each duplex stream queues up to four incoming messages and allows 100 ms for a full queue to drain before cancelling the stream. Invalid or unsupported paths close their stream with status 1008. Capacity rejection uses 1013, invalid text or terminal JSON uses 1007, and unexpected handler failures use a sanitized 1011 error. Disconnect cancels the streams. Reconnection never replays terminal input.

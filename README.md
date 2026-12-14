@@ -12,9 +12,9 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
 |---|---|---|
 | Go CLI & Machine Server | `cmd/gam/`, `internal/server/`, `machine/` | `gam version` reports `0.4.0`. The [M6 release notes](docs/releases/v0.4.0.md) cover the native Windows preparation baseline. The latest pre-release tag is `v0.3.0-rc.3`. |
 | Protocol & Go client | `api/v1/`, `client/` | The standalone `api/` module defines the v1 wire types and embeds the [JSON Schema](api/v1/schema.json). The client provides HTTP, SSE and terminal WebSocket access. |
-| Windows Workbench | [workbench/README.md](workbench/README.md) | Native MyGo GUI for machines, workspaces, files, tasks and terminals. Connects to a running GAM service. |
+| Windows Workbench | [workbench/README.md](workbench/README.md) | Native MyGo GUI for machines, workspaces, files, tasks, terminals and negotiated desktop sessions. Connects to a running GAM service. |
 | Container backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine or Windows 11 WSL Containers. WSLC runs without Docker Desktop. |
-| Computer sessions | [docs/COMPUTER.md](docs/COMPUTER.md) | Local Chromium, opt-in Windows (UIA) and macOS 14+ (AX) host desktops, and a Linux desktop guest with private Xvfb and Tk. See the [M7 plan](docs/PLAN.md#10-m7-语义计算能力v05-规划) for remaining v0.5 work. |
+| Computer sessions | [docs/COMPUTER.md](docs/COMPUTER.md) | Local Chromium, opt-in Windows (UIA) and macOS 14+ (AX) host desktops, and private Xvfb sessions with Tk or restricted IDLE on Docker Linux. See the [M7 plan](docs/PLAN.md#10-m7-语义计算能力v05-规划) for remaining v0.5 work. |
 
 ## Platforms
 
@@ -48,7 +48,8 @@ go run ./tools/quality check
 go run ./tools/quality fmt
 ```
 
-Individual checks are `lint`, `scripts`, `test`, `build`, `dup`, and `security`.
+Individual checks include `lint`, `scripts`, `test`, `api`, `build`, `dup`, `security`,
+`acceptance`, `capabilities` and `desktop`.
 `test` requires a working race detector and writes a skip list and product
 coverage; `build` verifies all six OS/architecture targets. Reports and local
 tools live in `.cache/quality/`. See [the quality guide](docs/QUALITY.md) for
@@ -328,7 +329,7 @@ $env:GAM_DOCKER_GUEST_IMAGE = 'gaoge-agent-machine:dev'
 $env:GAM_DOCKER_DESKTOP_IMAGE = 'gaoge-agent-machine:desktop-dev'
 $env:GAM_WSLC_GUEST_IMAGE = 'gaoge-agent-machine:wslc-dev'
 $env:GAM_BROWSER_EXECUTABLE = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-go test -race -count=1 ./machine ./integration
+go test -race -count=1 ./machine ./machine/browser ./integration
 ```
 
 The native Windows acceptance scripts require PowerShell 7.4 or newer (the
@@ -349,9 +350,48 @@ the Server is recorded separately from these local checks.
 
 ## Computer capabilities
 
-Check each Machine's `browser` and `desktop` flags before opening a session.
-The server and Go client limit HTTP PNG screenshots to 16 MiB
-(`v1.MaxScreenshotBytes`).
+For a task that must run alongside a user, [build a private desktop and run
+the Go example](docs/COMPUTER.md#run-a-private-desktop). It starts a dedicated
+Linux Docker Machine, grants one editor screenshot and text access, transfers
+control with an operator signature and cleans up. The extension postdates
+`a60289a`. Build from the current sources and check capabilities at runtime.
+The CLI still reports `0.4.0`.
+
+Select a running Machine and call `GET /v1/machines/{mid}/desktops?include=capabilities`.
+The `desktop` flag describes legacy access and may be false on a Machine that
+offers negotiated sessions. Use [`OpenStrictDesktop`](client/desktop_strict.go)
+for any of the [four input policies](docs/API.md#match-one-profile). It checks
+one complete offer, posts only to `/desktops/strict` and validates the returned
+binding. If an offer is missing, stop. Never switch to shared input or the
+legacy route to satisfy an isolation request.
+
+- **Private Linux apps** use `managed` + `isolated` with an approved `appId`.
+  Each session opens the Tk editor or a restricted Python IDLE editor on its
+  own Xvfb. The target needs a matching Docker image and a [desktop policy](docs/COMPUTER.md#desktop-policy).
+  The operator keeps the Ed25519 private key. WSLC and native Windows or
+  macOS isolation have no current offer.
+- **Existing host windows** use `interactive` with `read_only`, `targeted`
+  or `shared` on opted-in Windows and macOS hosts. A targeted control can
+  activate its application. Shared input uses the user's focus and devices.
+  Selecting a monitor provides no independent keyboard or pointer.
+- **Negotiated sessions** use HTTP, including through the reverse tunnel.
+  Take a fresh full frame or eligible control snapshot before each action.
+  Sign manual takeover, reclaim and handback. Never replay an action with
+  an unknown outcome. [Workbench](workbench/README.md#桌面会话) supports
+  preview and explicit manual input on its own signed private sessions.
+
+See the [design and research](docs/DESKTOP_ISOLATION.md), [platform matrix](docs/COMPUTER.md#desktop-support-and-evidence),
+[parallel-seat and IME tests](docs/DESKTOP_PARALLEL_ACCEPTANCE.md),
+[remote procedure](docs/DESKTOP_REMOTE.md) and [acceptance results](docs/DESKTOP_ACCEPTANCE.md).
+The [dedicated desktop check](docs/QUALITY.md#独立复验专用桌面) runs
+`go run ./tools/quality desktop` on a configured Linux Engine.
+
+### Browser and legacy desktop sessions
+
+Check `browser` or the legacy `desktop` flag. The server and Go client limit
+HTTP PNG screenshots to 16 MiB (`v1.MaxScreenshotBytes`). Without a desktop
+policy file, legacy rules apply. With one, permit the full old protocol only
+for the intended `legacyMachines`.
 
 - **Browser** sessions use a fresh local Chromium profile and support DOM
   snapshots, element references and form actions. With `BrowserAction.Clear`
@@ -364,7 +404,7 @@ The server and Go client limit HTTP PNG screenshots to 16 MiB
 - **Linux desktop guests** run a private X display and a Tk editor. Transfer
   control with `mode` and use the returned token for input.
 
-Browser and host desktop sessions use `owner` for manual takeover
+Browser and legacy host desktop sessions use `owner` for manual takeover
 and share live JPEG frames across viewers. After handback, capture a fresh
 observation before sending input. See [Computer capabilities](docs/COMPUTER.md)
 for the session API and trusted-node TLS setup.
@@ -376,11 +416,11 @@ GAM_BROWSER_EXECUTABLE=/absolute/path/to/chromium \
 GAM_DOCKER_DESKTOP_IMAGE=gaoge-agent-machine:desktop-dev ./scripts/verify-v03.sh
 ```
 
-The v0.3 acceptance script requires both real capabilities and includes a
+The v0.3 acceptance script exercises Browser and legacy desktop and includes a
 cross-network mTLS node test (`./scripts/verify-remote-node.sh`). Physical
 two-device acceptance has also passed from a Windows/WSL2 client to a native
-macOS server, including operation recovery after a dedicated service restart;
-see the [acceptance record](docs/archive/REMOTE_ACCEPTANCE_RECORD.md).
+macOS server, including operation recovery after a dedicated service restart.
+See the [acceptance record](docs/archive/REMOTE_ACCEPTANCE_RECORD.md) for its original scope.
 The opt-in [physical two-device procedure](docs/archive/REMOTE_ACCEPTANCE.md) uses
 `scripts/verify-remote-acceptance.sh` with private runtime configuration and
 an operator-controlled restart of the dedicated remote service.
