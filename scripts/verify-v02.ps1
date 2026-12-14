@@ -58,7 +58,26 @@ try {
     Write-GamStep 'go vet'
     go vet ./...
     Write-GamStep 'go test ./... with the real Windows gam serve and Docker Desktop guest'
-    Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', './...') -ReportName 'capabilities-tests.jsonl'
+    # External devices and the separate verify-remote-node phase have their own entry points.
+    $skipTests = '^TestRemote(Acceptance|DesktopAcceptance|DockerNode)$'
+    if ($env:GAM_DOCKER_DESKTOP_IMAGE) {
+        $driver = '^TestDockerDesktop(Worker.*|Strict.*)$'
+        $service = '^TestStrictDesktop(Service|LegacyServer)$'
+        $remote = '^TestRemoteDesktopAcceptanceFixture$'
+        $parallel = '^TestDockerDesktopIsolationParallel$'
+        $skipTests = "$skipTests|$driver|$service|$remote|$parallel"
+    }
+    Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', '-skip', $skipTests, './...') -ReportName 'capabilities-tests.jsonl'
+    if ($env:GAM_DOCKER_DESKTOP_IMAGE) {
+        if ($env:GAM_QUALITY_REPORT_DIR) {
+            go run ./tools/quality desktop-fixture
+        } else {
+            Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', '-run', $driver, './machine')
+            Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', '-run', $service, './integration')
+            Invoke-GamGoTest $race @('-count=1', '-timeout', '180s', '-run', $remote, './integration')
+            Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', '-run', $parallel, './machine')
+        }
+    }
     & $gam version
 
     Write-GamStep 'Linux service integration tests inside a disposable container'
@@ -70,7 +89,7 @@ try {
     # private files outside the repository resolve a dedicated fixture root.
     New-Item -ItemType Directory -Path (Join-Path $tmp 'repo/integration') | Out-Null
     docker run --rm --network none --read-only --mount "type=bind,source=$tmp,target=/test,readonly" --tmpfs '/tmp:rw,exec,size=128m' `
-        --workdir /test/repo/integration -e GAM_SERVER_BINARY=/test/gam-linux $base /test/integration.test '-test.v' '-test.timeout=90s'
+        --workdir /test/repo/integration -e GAM_SERVER_BINARY=/test/gam-linux $base /test/integration.test '-test.v' '-test.timeout=90s' "-test.skip=$skipTests"
 
     # A Scheduled Task stop terminates gam serve without a console event. The
     # detached worker must keep the operation running, and the restarted

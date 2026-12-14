@@ -45,7 +45,7 @@ func main() {
 
 func execute(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: go run ./tools/quality {fmt|lint|test|acceptance|capabilities|build|dup|security|scripts|check|versions}")
+		return errors.New("usage: go run ./tools/quality {fmt|lint|test|api|acceptance|capabilities|desktop|build|dup|security|scripts|check|versions}")
 	}
 	r, err := newRunner()
 	if err != nil {
@@ -53,6 +53,19 @@ func execute(args []string) error {
 	}
 	if err = r.verifyGoDriver(); err != nil {
 		return err
+	}
+	// The parent capabilities run owns the metadata. Reuse verify-v02's
+	// freshly compiled CLI while its temporary desktop image is available.
+	if args[0] == "desktop-fixture" {
+		dir := os.Getenv("GAM_QUALITY_REPORT_DIR")
+		if dir == "" {
+			return errors.New("desktop-fixture requires the verify-v02 report directory")
+		}
+		r.reports, err = filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		return r.desktopFixture(os.Getenv("GAM_SERVER_BINARY"))
 	}
 	if err = r.metadata(); err != nil {
 		return err
@@ -87,7 +100,7 @@ func newRunner() (*runner, error) {
 	// x/tools probes Go with GO111MODULE=off, which can bypass an auto-selected
 	// toolchain. Put the actual pinned compiler first on PATH for every driver.
 	goEnv := exec.Command("go", "env", "GOROOT")
-	goEnv.Env = append(os.Environ(), "GOTOOLCHAIN="+r.config.Go)
+	goEnv.Env = append(os.Environ(), "GOTOOLCHAIN="+r.config.Go, "GOROOT=", "GOWORK=off")
 	goRoot, err := goEnv.Output()
 	if err != nil {
 		return nil, fmt.Errorf("resolve pinned Go toolchain: %w", err)
@@ -109,15 +122,19 @@ func (r *runner) check(name string) error {
 		if err := r.normalizeLF(); err != nil {
 			return err
 		}
-		return r.lintTool("fmt", "./...")
+		return r.lintTool(r.root, "fmt", "./...")
 	case "lint":
 		return r.lint()
 	case "test":
 		return r.test()
+	case "api":
+		return r.testAPI()
 	case "acceptance":
 		return r.serviceAcceptance()
 	case "capabilities":
 		return r.capabilities()
+	case "desktop":
+		return r.desktop()
 	case "build":
 		return r.build()
 	case "dup":
@@ -129,15 +146,19 @@ func (r *runner) check(name string) error {
 	case "versions":
 		return r.versions()
 	case "check":
-		for _, step := range []string{"lint", "scripts", "test", "build", "dup", "security"} {
-			if err := r.check(step); err != nil {
-				return fmt.Errorf("%s: %w", step, err)
-			}
-		}
-		return nil
+		return r.checkAll()
 	default:
 		return fmt.Errorf("unknown quality command %q", name)
 	}
+}
+
+func (r *runner) checkAll() error {
+	for _, step := range []string{"lint", "scripts", "test", "build", "dup", "security"} {
+		if err := r.check(step); err != nil {
+			return fmt.Errorf("%s: %w", step, err)
+		}
+	}
+	return nil
 }
 
 func (r *runner) commandAt(dir string, env []string, name string, args ...string) *exec.Cmd {
@@ -146,14 +167,21 @@ func (r *runner) commandAt(dir string, env []string, name string, args ...string
 	}
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN="+r.config.Go, "PATH="+r.goBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// A version manager may export the bootstrap compiler's GOROOT. The
+	// selected driver, standard library and any analyzer subprocesses must agree.
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN="+r.config.Go, "GOROOT="+filepath.Dir(r.goBin),
+		"PATH="+r.goBin+string(os.PathListSeparator)+os.Getenv("PATH"), "GOWORK=off")
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stderr = os.Stderr
 	return cmd
 }
 
 func (r *runner) run(name string, args ...string) error {
-	cmd := r.commandAt(r.root, nil, name, args...)
+	return r.runAt(r.root, nil, name, args...)
+}
+
+func (r *runner) runAt(dir string, env []string, name string, args ...string) error {
+	cmd := r.commandAt(dir, env, name, args...)
 	cmd.Stdout = os.Stdout
 	return cmd.Run()
 }
@@ -183,25 +211,30 @@ func (r *runner) tool(name, version string, versionArgs ...string) (string, erro
 	return path, nil
 }
 
-func (r *runner) lintTool(args ...string) error {
+func (r *runner) lintTool(dir string, args ...string) error {
 	path, err := r.tool("golangci-lint", r.config.GoTools["golangci-lint"].Version, "version")
 	if err != nil {
 		return err
 	}
-	return r.run(path, args...)
+	return r.runAt(dir, nil, path, args...)
 }
 
 func (r *runner) lint() error {
 	if err := r.lineEndings(); err != nil {
 		return err
 	}
-	if err := r.lintTool("config", "verify"); err != nil {
+	if err := r.lintTool(r.root, "config", "verify"); err != nil {
 		return err
 	}
-	if err := r.lintTool("fmt", "--diff", "./..."); err != nil {
+	// fmt walks files, but run loads packages only in the current module.
+	if err := r.lintTool(r.root, "fmt", "--diff", "./..."); err != nil {
 		return err
 	}
-	if err := r.lintTool("run", "--output.json.path="+filepath.Join(r.reports, "lint.json"), "./..."); err != nil {
+	if err := r.lintTool(r.root, "run", "--output.json.path="+filepath.Join(r.reports, "lint.json"), "./..."); err != nil {
+		return err
+	}
+	if err := r.lintTool(filepath.Join(r.root, "api"), "run", "--config", filepath.Join(r.root, ".golangci.yml"),
+		"--output.json.path="+filepath.Join(r.reports, "api-lint.json"), "./..."); err != nil {
 		return err
 	}
 	path, err := r.tool("actionlint", r.config.GoTools["actionlint"].Version, "-version")
@@ -266,7 +299,8 @@ func requiresLF(path string) bool {
 	case ".go", ".sh", ".ps1", ".psd1", ".json", ".yaml", ".yml", ".md":
 		return true
 	}
-	return path == "go.mod" || path == "go.sum" || path == ".editorconfig" || path == ".gitattributes" || path == ".gitignore" || strings.HasPrefix(filepath.Base(path), "Dockerfile")
+	base := filepath.Base(path)
+	return base == "go.mod" || base == "go.sum" || path == ".editorconfig" || path == ".gitattributes" || path == ".gitignore" || strings.HasPrefix(base, "Dockerfile")
 }
 
 func (r *runner) duplicates() error {
@@ -296,6 +330,12 @@ func (r *runner) duplicates() error {
 }
 
 func (r *runner) security() error {
+	if err := r.runAt(r.root, apiEnvironment(), "go", "-C", "api", "mod", "verify"); err != nil {
+		return err
+	}
+	if err := r.runAt(r.root, apiEnvironment(), "go", "-C", "api", "mod", "tidy", "-diff"); err != nil {
+		return err
+	}
 	if err := r.run("go", "mod", "verify"); err != nil {
 		return err
 	}

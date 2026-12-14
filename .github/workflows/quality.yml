@@ -83,7 +83,8 @@ jobs:
           go-version: ${{ needs.versions.outputs.go }}
       - if: runner.os == 'Windows'
         run: '"C:\msys64\mingw64\bin" >> $env:GITHUB_PATH'
-      - run: go run ./tools/quality test
+      - name: Run offline API race tests and root module race coverage
+        run: go run ./tools/quality test
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -97,6 +98,7 @@ jobs:
     timeout-minutes: 10
     env:
       GOTOOLCHAIN: local
+      GOWORK: "off"
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -105,7 +107,12 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ needs.versions.outputs.minimum }}
-      - name: Compile tests on the minimum supported Go branch
+      - name: Test the standalone protocol on the minimum supported Go branch
+        env:
+          GOPROXY: "off"
+          GONOPROXY: none
+        run: go -C api test -mod=readonly -count=1 -timeout=180s ./...
+      - name: Compile root module tests on the minimum supported Go branch
         run: go test -run '^$' ./...
 
   build:
@@ -175,10 +182,12 @@ jobs:
   capabilities:
     needs: versions
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       GOTOOLCHAIN: go${{ needs.versions.outputs.go }}
-      GAM_GUEST_BASE: node:24-bookworm-slim
+      GAM_DOCKER_HOST: unix:///var/run/docker.sock
+      GAM_DOCKER_IMAGE: node:24-bookworm-slim
+      GAM_DOCKER_VOLUME_IMAGE: postgres:16-alpine
       GAM_DOCKER_DESKTOP_IMAGE: gaoge-agent-machine:ci-desktop
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -187,12 +196,27 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ needs.versions.outputs.go }}
-      - run: docker pull node:24-bookworm-slim
-      - run: docker pull postgres:16-alpine
-      - run: sh ./scripts/build-desktop.sh gaoge-agent-machine:ci-desktop
-      - run: |
+      - name: Build and verify the dedicated desktop image on the selected Engine
+        shell: bash
+        run: |
+          export DOCKER_HOST="$GAM_DOCKER_HOST"
+          docker version
+          docker pull "$GAM_DOCKER_IMAGE"
+          docker pull "$GAM_DOCKER_VOLUME_IMAGE"
+          GAM_DESKTOP_BASE="$GAM_DOCKER_IMAGE" sh ./scripts/build-desktop.sh "$GAM_DOCKER_DESKTOP_IMAGE"
+          worker=$(docker image inspect --format '{{index .Config.Labels "org.gaoge.gam.desktop.worker"}}' "$GAM_DOCKER_DESKTOP_IMAGE")
+          test "$worker" = xvfb-1
+      - name: Check host, remote node, strict service and dual-Xvfb acceptance
+        run: |
           $env:GAM_BROWSER_EXECUTABLE = (Get-Command google-chrome -CommandType Application -ErrorAction Stop).Source
           go run ./tools/quality capabilities
+      - name: Recheck the recorded seat events, guest drafts and frames
+        shell: bash
+        run: |
+          shopt -s nullglob
+          trials=(.cache/quality/reports/capabilities-*/)
+          test "${#trials[@]}" -eq 1
+          python3 -I -B machine/testdata/desktop_isolation/verify.py "${trials[0]}"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

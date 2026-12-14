@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -19,6 +20,11 @@ type testSummary struct {
 }
 
 func (r *runner) test() error {
+	// Only the candidate must satisfy today's standalone protocol contracts.
+	// Keep the root profile and its baseline on the same instrumentation path.
+	if err := r.testAPI(); err != nil {
+		return err
+	}
 	coverage, err := r.testAt(r.root, "")
 	if err != nil {
 		return err
@@ -50,10 +56,8 @@ func (r *runner) testAt(dir, prefix string) (coverageCounts, error) {
 	profile := filepath.Join(r.reports, prefix+"coverage.out")
 	cmd := r.commandAt(dir, env, "go", "test", "-race", "-count=1", "-timeout=180s", "-covermode=atomic",
 		"-coverpkg="+coverpkg, "-coverprofile="+profile, "-json", "./...")
-	testErr := r.capture(prefix+"tests.jsonl", cmd, false)
-	summaryErr := summarizeTests(filepath.Join(r.reports, prefix+"tests.jsonl"), filepath.Join(r.reports, prefix+"tests-summary.json"))
-	if err = errors.Join(testErr, summaryErr); err != nil {
-		return coverageCounts{}, fmt.Errorf("tests failed; see %s: %w", filepath.Join(r.reports, prefix+"tests.jsonl"), err)
+	if err = r.runTests(prefix+"tests", cmd, nil); err != nil {
+		return coverageCounts{}, err
 	}
 	counts, err := readCoverageProfile(profile)
 	if err != nil {
@@ -71,6 +75,19 @@ func (r *runner) testAt(dir, prefix string) (coverageCounts, error) {
 	}
 	fmt.Printf("%sproduct coverage: %.1f%% (%d/%d statements); race required; report: %s\n", prefix, counts.percent(), counts.Covered, counts.Total, r.reports)
 	return counts, nil
+}
+
+func (r *runner) runTests(name string, cmd *exec.Cmd, required []string) error {
+	input := filepath.Join(r.reports, name+".jsonl")
+	summary := filepath.Join(r.reports, name+"-summary.json")
+	runErr := r.capture(name+".jsonl", cmd, false)
+	if err := errors.Join(runErr, summarizeTests(input, summary)); err != nil {
+		return fmt.Errorf("tests failed; see %s: %w", input, err)
+	}
+	if len(required) > 0 {
+		return requireTestPasses(summary, required)
+	}
+	return nil
 }
 
 func productPackages(output string) string {
@@ -103,6 +120,7 @@ func summarizeTests(input, output string) (err error) {
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	summary := testSummary{Skipped: []string{}, PassedTests: []string{}}
+	var packageErr error
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	for scanner.Scan() {
@@ -111,6 +129,9 @@ func summarizeTests(input, output string) (err error) {
 			return fmt.Errorf("invalid test JSON: %w", err)
 		}
 		if event.Test == "" {
+			if event.Action == "fail" {
+				packageErr = errors.Join(packageErr, fmt.Errorf("test package %s failed", event.Package))
+			}
 			continue
 		}
 		switch event.Action {
@@ -129,15 +150,21 @@ func summarizeTests(input, output string) (err error) {
 	if summary.Passed == 0 {
 		return errors.New("test stream contains no passing test; refusing an empty test run")
 	}
-	return writeJSON(output, summary)
+	return errors.Join(packageErr, writeJSON(output, summary))
 }
 
-func (r *runner) serviceAcceptance() error {
+func (r *runner) buildService(flags ...string) (string, error) {
 	binary := filepath.Join(r.reports, "gam-service")
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
-	if err := r.run("go", "build", "-cover", "-coverpkg=./api/...,./client/...,./cmd/...,./internal/...,./machine/...", "-o", binary, "./cmd/gam"); err != nil {
+	args := append([]string{"build"}, flags...)
+	return binary, r.runAt(r.root, quickTestEnvironment(), "go", append(args, "-o", binary, "./cmd/gam")...)
+}
+
+func (r *runner) serviceAcceptance() error {
+	binary, err := r.buildService("-cover", "-coverpkg="+apiModule+"/...,./client/...,./cmd/...,./internal/...,./machine/...")
+	if err != nil {
 		return err
 	}
 	counters, err := os.MkdirTemp(r.reports, "service-cover-")
@@ -148,16 +175,18 @@ func (r *runner) serviceAcceptance() error {
 	required := []string{"TestServerProcess", "TestRemoteService", "TestRemoteAcceptanceFixture"}
 	cmd := r.commandAt(r.root, env, "go", "test", "-race", "-count=1", "-timeout=180s", "-json",
 		"-run=^("+strings.Join(required, "|")+")$", "./integration")
-	runErr := r.capture("service-tests.jsonl", cmd, false)
-	summary := filepath.Join(r.reports, "service-tests-summary.json")
-	summaryErr := summarizeTests(filepath.Join(r.reports, "service-tests.jsonl"), summary)
-	if err = errors.Join(runErr, summaryErr); err != nil {
-		return err
-	}
-	if err = requireTestPasses(summary, required); err != nil {
+	if err = r.runTests("service-tests", cmd, required); err != nil {
 		return err
 	}
 	return r.capture("service-coverage.txt", r.commandAt(r.root, nil, "go", "tool", "covdata", "percent", "-i="+counters), true)
+}
+
+func withCases(parent string, cases ...string) []string {
+	required := []string{parent}
+	for _, name := range cases {
+		required = append(required, parent+"/"+name)
+	}
+	return required
 }
 
 func requireTestPasses(path string, required []string) error {
@@ -170,19 +199,30 @@ func requireTestPasses(path string, required []string) error {
 		return err
 	}
 	if summary.Failed > 0 {
-		return fmt.Errorf("acceptance stream contains %d failed tests", summary.Failed)
+		return fmt.Errorf("test stream contains %d failed tests", summary.Failed)
 	}
-	passed := make(map[string]bool)
+	passed := make(map[string]int)
 	for _, test := range summary.PassedTests {
-		passed[test] = true
+		passed[test]++
+	}
+	for _, test := range summary.Skipped {
+		// A skipped case can still leave a green parent in go test -json.
+		for {
+			delete(passed, test)
+			i := strings.LastIndexByte(test, '/')
+			if i < 0 {
+				break
+			}
+			test = test[:i]
+		}
 	}
 	for _, test := range required {
 		path := test
 		if !strings.Contains(path, "/") {
-			path = "github.com/orz-i/Gaoge-Agent-Machine/integration/" + path
+			path = integration + path
 		}
-		if !passed[path] {
-			return fmt.Errorf("required acceptance %s did not pass (missing or skipped)", test)
+		if passed[path] != 1 {
+			return fmt.Errorf("required test %s must pass once (missing, skipped or repeated)", path)
 		}
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -133,6 +134,29 @@ func TestAcceptanceSupportsCompletePathsWithoutChangingShortNames(t *testing.T) 
 	}
 }
 
+func requireExactEvidence(t *testing.T, required []string, test string) {
+	t.Helper()
+	i := slices.Index(required, test)
+	if i < 0 {
+		t.Fatalf("missing requirement %s", test)
+	}
+	wrong := slices.Clone(required)
+	wrong[i] = "unrelated/" + test
+	path := filepath.Join(t.TempDir(), "summary.json")
+	for _, summary := range []testSummary{
+		{PassedTests: wrong},
+		{PassedTests: required, Skipped: []string{test}},
+		{PassedTests: append(slices.Clone(required), test)},
+	} {
+		if err := writeJSON(path, summary); err != nil {
+			t.Fatal(err)
+		}
+		if err := requireTestPasses(path, required); err == nil {
+			t.Fatalf("accepted invalid evidence for %s", test)
+		}
+	}
+}
+
 func TestBaselineCoverageCleansOnlyItsOwnWorktree(t *testing.T) {
 	for _, failTest := range []bool{false, true} {
 		t.Run(fmt.Sprintf("testFailure=%v", failTest), func(t *testing.T) {
@@ -207,7 +231,7 @@ func TestBaselineCoverageRejectsInvalidRefWithoutAddingTree(t *testing.T) {
 	}
 }
 
-func baselineFixtureRunner(t *testing.T, imports []string, testBody string) *runner {
+func fixtureRunner(t *testing.T) *runner {
 	t.Helper()
 	goEnv := exec.Command("go", "env", "GOROOT")
 	goEnv.Env = append(os.Environ(), "GOTOOLCHAIN="+runtime.Version())
@@ -215,7 +239,12 @@ func baselineFixtureRunner(t *testing.T, imports []string, testBody string) *run
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &runner{root: t.TempDir(), reports: t.TempDir(), config: configuration{Go: runtime.Version()}, goBin: filepath.Join(strings.TrimSpace(string(goRoot)), "bin")}
+	return &runner{root: t.TempDir(), reports: t.TempDir(), config: configuration{Go: runtime.Version()}, goBin: filepath.Join(strings.TrimSpace(string(goRoot)), "bin")}
+}
+
+func baselineFixtureRunner(t *testing.T, imports []string, testBody string) *runner {
+	t.Helper()
+	r := fixtureRunner(t)
 	quotedImports := []string{`"testing"`}
 	for _, name := range imports {
 		quotedImports = append(quotedImports, fmt.Sprintf("%q", name))
@@ -248,17 +277,12 @@ func fixtureGit(t *testing.T, r *runner, args ...string) string {
 }
 
 func TestPinnedGoDriverSurvivesLegacyVersionProbe(t *testing.T) {
-	goEnv := exec.Command("go", "env", "GOROOT")
-	goEnv.Env = append(os.Environ(), "GOTOOLCHAIN="+runtime.Version())
-	goRoot, err := goEnv.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &runner{config: configuration{Go: runtime.Version()}, goBin: filepath.Join(strings.TrimSpace(string(goRoot)), "bin")}
+	r := fixtureRunner(t)
 	t.Setenv("PATH", t.TempDir())
+	t.Setenv("GOROOT", t.TempDir())
 	cmd := r.commandAt(t.TempDir(), []string{"QUALITY_GO_DRIVER_HELPER=1"}, os.Args[0], "-test.run=^TestGoDriverChild$")
 	output, err := cmd.Output()
-	if err != nil || !strings.Contains(string(output), "go version "+runtime.Version()+" ") {
+	if err != nil || !strings.Contains(string(output), "go version "+runtime.Version()+" ") || !strings.Contains(string(output), filepath.Dir(r.goBin)) {
 		t.Fatalf("legacy probe could not find the pinned Go driver: %s, %v", output, err)
 	}
 }
@@ -273,7 +297,7 @@ func TestGoDriverChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stdout.Write(output); err != nil {
+	if _, err = fmt.Fprintf(os.Stdout, "%s%s\n", output, os.Getenv("GOROOT")); err != nil {
 		t.Fatal(err)
 	}
 }
