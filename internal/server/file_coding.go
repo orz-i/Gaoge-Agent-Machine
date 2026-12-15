@@ -7,7 +7,7 @@ import (
 )
 
 func (s *Server) searchFiles(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.getTarget(w, r)
+	m, ok := s.getIOTarget(w, r)
 	if !ok {
 		return
 	}
@@ -30,7 +30,7 @@ func (s *Server) searchFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) patchFile(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.getTarget(w, r)
+	m, ok := s.getIOTarget(w, r)
 	if !ok {
 		return
 	}

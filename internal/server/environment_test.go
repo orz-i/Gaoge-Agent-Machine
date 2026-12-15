@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -56,6 +57,69 @@ func TestHostEnvironmentInHealthAndMachineAPIs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLocalIOOnlyDiscoversCapabilitiesOnInspect(t *testing.T) {
+	s := newLocalTestServer(t)
+	s.allowHostDesktop = true
+	checks := 0
+	s.hostDesktopReady = func() bool {
+		checks++
+		return checks == 1
+	}
+	const base = "/v1/machines/local"
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"GET", "/files", "", 200},
+		{"PUT", "/file?path=test", "old", 200},
+		{"POST", "/files/search", `{"query":"old"}`, 200},
+		{"POST", "/files/patch", `{"path":"test","old_text":"old","new_text":"new"}`, 200},
+		{"GET", "/file?path=test", "", 200},
+		{"DELETE", "/file?path=test", "", 204},
+		{"GET", "/operations/missing/events", "", 404},
+	} {
+		w := authenticatedPreviewRequest(s, tc.method, base+tc.path, strings.NewReader(tc.body))
+		if w.Code != tc.status || checks != 0 {
+			t.Fatalf("%s %s: status=%d desktop checks=%d body=%s", tc.method, tc.path, w.Code, checks, w.Body)
+		}
+	}
+	for _, ready := range []bool{true, false} {
+		w := authenticatedPreviewRequest(s, http.MethodGet, base, nil)
+		var m v1.Machine
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &m) != nil || m.Desktop != ready || m.DefaultShell != DefaultShellForBackend("local") {
+			t.Fatalf("inspect with desktop ready=%t: status=%d body=%s", ready, w.Code, w.Body)
+		}
+	}
+}
+
+type unavailableIOBackend struct{ machine.ContainerBackend }
+
+func (*unavailableIOBackend) Inspect(context.Context, string) (machine.ContainerInfo, error) {
+	return machine.ContainerInfo{}, context.DeadlineExceeded
+}
+
+func TestIOTargetRequiresConfiguredLocalOrInspectedContainer(t *testing.T) {
+	s := &Server{docker: &unavailableIOBackend{}}
+	for _, tc := range []struct {
+		id     string
+		status int
+	}{
+		{"local", http.StatusNotFound},
+		{"invalid", http.StatusNotFound},
+		{strings.Repeat("a", 64), http.StatusGatewayTimeout},
+	} {
+		for _, handler := range []http.HandlerFunc{s.events, s.listFiles} {
+			r := eventsRequest("")
+			r.SetPathValue("machine", tc.id)
+			w := httptest.NewRecorder()
+			handler(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("machine %q: status=%d body=%s", tc.id, w.Code, w.Body)
+			}
+		}
 	}
 }
 

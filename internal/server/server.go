@@ -455,6 +455,20 @@ func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) (v1.Machine, 
 	return m, true
 }
 
+// File and operation handlers only need routing information. Skip shell and
+// desktop discovery for a configured local workspace, but still inspect containers.
+type ioTarget struct {
+	ID, Backend string
+}
+
+func (s *Server) getIOTarget(w http.ResponseWriter, r *http.Request) (ioTarget, bool) {
+	if s.local != nil && r.PathValue("machine") == "local" {
+		return ioTarget{ID: "local", Backend: "local"}, true
+	}
+	m, ok := s.getTarget(w, r)
+	return ioTarget{ID: m.ID, Backend: m.Backend}, ok
+}
+
 func (s *Server) listMachines(w http.ResponseWriter, r *http.Request) {
 	_, items, err := s.Capabilities(r.Context())
 	if err != nil {
@@ -590,7 +604,7 @@ func (s *Server) removeWorkspace(w http.ResponseWriter, r *http.Request) {
 func pathParam(r *http.Request) string { return r.URL.Query().Get("path") }
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.getTarget(w, r)
+	m, ok := s.getIOTarget(w, r)
 	if !ok {
 		return
 	}
@@ -616,7 +630,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.getTarget(w, r)
+	m, ok := s.getIOTarget(w, r)
 	if !ok {
 		return
 	}
@@ -685,7 +699,7 @@ func setWriteDeadline(w http.ResponseWriter, timeout time.Duration) error {
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.getTarget(w, r)
+	m, ok := s.getIOTarget(w, r)
 	if !ok {
 		return
 	}
@@ -714,7 +728,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) changePath(w http.ResponseWriter, r *http.Request, mkdir bool) {
-	m, ok := s.getTarget(w, r)
+	m, ok := s.getIOTarget(w, r)
 	if !ok {
 		return
 	}
@@ -742,13 +756,13 @@ func (s *Server) changePath(w http.ResponseWriter, r *http.Request, mkdir bool) 
 func (s *Server) mkdir(w http.ResponseWriter, r *http.Request)      { s.changePath(w, r, true) }
 func (s *Server) removeFile(w http.ResponseWriter, r *http.Request) { s.changePath(w, r, false) }
 
-func (s *Server) operationTarget(w http.ResponseWriter, r *http.Request) (v1.Machine, string, bool) {
+func (s *Server) operationTarget(w http.ResponseWriter, r *http.Request) (ioTarget, string, bool) {
 	id := r.PathValue("operation")
 	if !operationID.MatchString(id) {
 		fail(w, 400, "invalid_id", errors.New("invalid operation ID"), nil)
-		return v1.Machine{}, "", false
+		return ioTarget{}, "", false
 	}
-	m, ok := s.getTarget(w, r)
+	m, ok := s.getIOTarget(w, r)
 	return m, id, ok
 }
 
@@ -787,7 +801,7 @@ func sendReceipt(w http.ResponseWriter, r machine.OperationReceipt, err error) {
 	jsonResponse(w, 200, r)
 }
 
-func (s *Server) readReceipt(ctx context.Context, m v1.Machine, id string) (machine.OperationReceipt, error) {
+func (s *Server) readReceipt(ctx context.Context, m ioTarget, id string) (machine.OperationReceipt, error) {
 	if m.Backend == "local" {
 		return s.ops.Query(id)
 	}
@@ -820,7 +834,7 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	sendReceipt(w, receipt, err)
 }
 
-func (s *Server) readOutput(ctx context.Context, m v1.Machine, id, stream string, offset int64, limit int) (machine.OutputChunk, error) {
+func (s *Server) readOutput(ctx context.Context, m ioTarget, id, stream string, offset int64, limit int) (machine.OutputChunk, error) {
 	if m.Backend == "local" {
 		return s.ops.ReadOutput(id, stream, offset, limit)
 	}
