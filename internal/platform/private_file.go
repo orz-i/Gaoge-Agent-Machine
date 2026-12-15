@@ -39,14 +39,14 @@ func WritePrivateFile(path string, data []byte) (err error) {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return replacePrivateFile(tmp, path)
 }
 
 // ReadPrivateFile opens path, verifies the opened regular file is private to
 // the current user, and reads from that same handle to avoid a path swap
 // between the ACL check and the read.
 func ReadPrivateFile(path string) (data []byte, err error) {
-	f, err := os.Open(path)
+	f, err := openPrivateFile(path)
 	if err != nil {
 		return nil, err
 	}

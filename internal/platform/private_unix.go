@@ -10,6 +10,10 @@ func CreatePrivateFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
+func replacePrivateFile(tmp, path string) error { return os.Rename(tmp, path) }
+
+func openPrivateFile(path string) (*os.File, error) { return os.Open(path) }
+
 // MkdirAllPrivate creates path and any missing parents accessible only to
 // the current user (0700). Existing directories are left unchanged.
 func MkdirAllPrivate(path string) error {

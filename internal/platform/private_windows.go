@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -93,6 +94,61 @@ func CreatePrivateFile(path string) (*os.File, error) {
 		return nil, &os.PathError{Op: "create private file", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(handle), path), nil
+}
+
+// replacePrivateFile replaces a file in the same directory. Unlike os.Rename
+// (MoveFileEx), Root.Rename uses POSIX semantics so readers that share delete
+// access can keep reading the old file during replacement.
+func replacePrivateFile(tmp, path string) error {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(root.Rename(filepath.Base(tmp), filepath.Base(path)), root.Close())
+}
+
+// openPrivateFile adds delete sharing to os.Open's read and write sharing so
+// replacePrivateFile can publish a new snapshot while this one is being read.
+func openPrivateFile(path string) (*os.File, error) {
+	if path == "" {
+		return nil, &os.PathError{Op: "open", Path: path, Err: windows.ERROR_FILE_NOT_FOUND}
+	}
+	name, err := windows.UTF16PtrFromString(privateReadPath(path))
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	// As with os.Open, let CheckPrivateFile reject directories on the handle.
+	h, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// Like os.Open, support long paths even on Windows versions that require an
+// extended prefix. Only absolute paths can be prefixed, including UNC paths.
+func privateReadPath(path string) string {
+	const longPath = windows.MAX_PATH - 12 // os.Open's threshold
+	if len(path) < longPath && filepath.IsAbs(path) {
+		return path
+	}
+	p := filepath.FromSlash(path)
+	if strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\??\`) {
+		return path
+	}
+	abs, err := windows.FullPath(path)
+	if err != nil || (len(path) < longPath && len(abs) < longPath) {
+		return path
+	}
+	if strings.HasPrefix(abs, `\\.\`) {
+		return abs // A device path must not acquire a UNC prefix.
+	}
+	if strings.HasPrefix(abs, `\\`) {
+		return `\\?\UNC\` + abs[2:]
+	}
+	return `\\?\` + abs
 }
 
 // MkdirAllPrivate creates path and any missing parents accessible only to

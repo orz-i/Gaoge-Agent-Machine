@@ -2,9 +2,11 @@ package platform
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -97,6 +99,91 @@ func checkFile(path string) error {
 	return errors.Join(err, f.Close())
 }
 
+func TestWritePrivateFileWithOpenReader(t *testing.T) {
+	t.Run("desktopauth", func(t *testing.T) { testPrivateFileReplacement(t, openPolicyReader) })
+	t.Run("ReadPrivateFile", func(t *testing.T) { testPrivateFileReplacement(t, openPrivateFile) })
+}
+
+// Match the read handle used by desktopauth.
+func openPolicyReader(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+func testPrivateFileReplacement(t *testing.T, open func(string) (*os.File, error)) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := WritePrivateFile(path, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := WritePrivateFile(path, []byte("replacement")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPrivateFile(reader); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(reader); err != nil || string(got) != "old" {
+		t.Errorf("open reader: got %q, %v", got, err)
+	}
+	if got, err := ReadPrivateFile(path); err != nil || string(got) != "replacement" {
+		t.Errorf("private file at path: got %q, %v", got, err)
+	}
+}
+
+func TestReadPrivateFileLongPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := WritePrivateFile("state", []byte("snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join(strings.Repeat("a", 140), strings.Repeat("b", 140))
+	if err := os.Mkdir(filepath.Dir(rel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename("state", rel); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{rel, filepath.ToSlash(filepath.Join(dir, rel))} {
+		if got, err := ReadPrivateFile(path); err != nil || string(got) != "snapshot" {
+			t.Errorf("read %q: got %q, %v", path, got, err)
+		}
+	}
+}
+
+func TestReadPrivateFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ReadPrivateFile(dir); !errors.Is(err, ErrNotPrivate) {
+		t.Errorf("directory: %v", err)
+	}
+	for path, want := range map[string]error{
+		"":                            os.ErrNotExist,
+		filepath.Join(dir, "missing"): os.ErrNotExist,
+		"invalid\x00name":             syscall.EINVAL,
+	} {
+		_, err := ReadPrivateFile(path)
+		var pe *os.PathError
+		if !errors.As(err, &pe) || pe.Op != "open" || pe.Path != path || !errors.Is(err, want) {
+			t.Errorf("open %q: got %v, want %v", path, err, want)
+		}
+	}
+}
+
 func wantUsersRejected(t *testing.T, what string, err error) {
 	t.Helper()
 	want := "grants access to " + accountName(wellKnown(t, windows.WinBuiltinUsersSid))
@@ -141,6 +228,8 @@ func TestPrivateDirAndFile(t *testing.T) {
 
 	grantUsers(t, file, windows.NO_INHERITANCE)
 	wantUsersRejected(t, "file granting Users", checkFile(file))
+	_, err := ReadPrivateFile(file)
+	wantUsersRejected(t, "read file granting Users", err)
 
 	// An inheritable grant on the directory is rejected, and files created
 	// in it afterwards inherit the grant.
