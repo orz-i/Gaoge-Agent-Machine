@@ -375,6 +375,39 @@ func TestOperationBatchOutputHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+func batchOutput(t testing.TB, path string) Command {
+	t.Helper()
+	worker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Command{Args: []string{worker, "-test.run=^TestOperationBatchOutputHelper$", "--", "--operation-batch-output", path}}
+}
+
+func TestOperationSingleCommandDurableOutput(t *testing.T) {
+	t.Parallel()
+	output := strings.Repeat("x\xff", MaxOperationOutput/2+1)
+	m, workspace := codingMachine(t, map[string]string{"output": output})
+	req := OperationRequest{Commands: []Command{batchOutput(t, filepath.Join(workspace, "output"))}}
+	w := operationWorker{dir: t.TempDir(), record: operationRecord{Request: req}, receipt: OperationReceipt{ID: "single"}}
+	if err := w.run(m); err != nil {
+		t.Fatal(err)
+	}
+	var r OperationReceipt
+	if err := readJSON(filepath.Join(w.dir, "receipt.json"), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.State != OperationSucceeded || r.StartedAt.IsZero() || len(r.Results) != 0 || !r.StdoutTruncated || !r.StderrTruncated {
+		t.Fatalf("single command receipt: %+v", r)
+	}
+	for _, stream := range []string{"stdout", "stderr"} {
+		data, err := os.ReadFile(filepath.Join(w.dir, stream))
+		if err != nil || string(data) != output[:MaxOperationOutput] {
+			t.Fatalf("durable %s changed: %d bytes, %v", stream, len(data), err)
+		}
+	}
+}
+
 func TestOperationCommandResultOutputBounds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -388,13 +421,9 @@ func TestOperationCommandResultOutputBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, workspace := codingMachine(t, map[string]string{"output": tc.output})
-			worker, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
 			dir := t.TempDir()
 			w := operationWorker{dir: dir, record: operationRecord{Request: OperationRequest{
-				Commands: []Command{{Args: []string{worker, "-test.run=^TestOperationBatchOutputHelper$", "--", "--operation-batch-output", filepath.Join(workspace, "output")}}, batchStep(t, "after", 0, 0, "")}, ContinueOnError: true,
+				Commands: []Command{batchOutput(t, filepath.Join(workspace, "output")), batchStep(t, "after", 0, 0, "")}, ContinueOnError: true,
 			}}, receipt: OperationReceipt{ID: "output"}}
 			if err := w.run(m); err != nil {
 				t.Fatal(err)

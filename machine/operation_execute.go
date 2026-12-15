@@ -202,23 +202,14 @@ func (w *operationWorker) runCommands(ctx context.Context, m *Local, streams Str
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		var stdout, stderr bytes.Buffer
-		out := &limitedOperationWriter{w: &stdout, left: MaxCommandResultOutput}
-		errOut := &limitedOperationWriter{w: &stderr, left: MaxCommandResultOutput}
-		commandStreams := Streams{
-			Stdout: io.MultiWriter(streams.Stdout, out),
-			Stderr: io.MultiWriter(streams.Stderr, errOut),
-		}
+		commandStreams := Streams{Stdout: streams.Stdout, Stderr: streams.Stderr}
 		if i == 0 {
 			commandStreams.Stdin = bytes.NewReader(w.record.Request.Input)
 		}
-		startedAt := time.Now().UTC()
-		result, err = m.Run(ctx, cmd, commandStreams)
+		result, err = w.runCommand(ctx, m, cmd, commandStreams, i, len(cmds))
 		if i == 0 {
 			w.receipt.StartedAt = result.StartedAt
 		}
-		commandResult := makeCommandResult(ctx, i, result, err, startedAt, stdout.String(), stderr.String(), out.truncated, errOut.truncated)
-		w.appendCommandResult(commandResult, len(cmds))
 		if result.Cancelled {
 			return result, err
 		}
@@ -251,10 +242,20 @@ func failedCommandResult(result ProcessResult) ProcessResult {
 	return result
 }
 
-func (w *operationWorker) appendCommandResult(result CommandResult, count int) {
-	if count > 1 || w.record.Request.ContinueOnError {
-		w.receipt.Results = append(w.receipt.Results, result)
+func (w *operationWorker) runCommand(ctx context.Context, m *Local, cmd Command, streams Streams, index, count int) (ProcessResult, error) {
+	if count == 1 && !w.record.Request.ContinueOnError {
+		return m.Run(ctx, cmd, streams)
 	}
+	var stdout, stderr bytes.Buffer
+	out := &limitedOperationWriter{w: &stdout, left: MaxCommandResultOutput}
+	errOut := &limitedOperationWriter{w: &stderr, left: MaxCommandResultOutput}
+	streams.Stdout = io.MultiWriter(streams.Stdout, out)
+	streams.Stderr = io.MultiWriter(streams.Stderr, errOut)
+	startedAt := time.Now().UTC()
+	result, err := m.Run(ctx, cmd, streams)
+	commandResult := makeCommandResult(ctx, index, result, err, startedAt, stdout.String(), stderr.String(), out.truncated, errOut.truncated)
+	w.receipt.Results = append(w.receipt.Results, commandResult)
+	return result, err
 }
 
 func makeCommandResult(ctx context.Context, index int, result ProcessResult, err error, startedAt time.Time, stdout, stderr string, stdoutTruncated, stderrTruncated bool) CommandResult {
