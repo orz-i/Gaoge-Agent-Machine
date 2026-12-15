@@ -42,14 +42,15 @@ func View(parent context.Context, cleanup *sync.WaitGroup) func() {
 				}
 			})
 		})
-		controller.DiscoverLocal()
+		actions := newSettingsActions(ctx, cleanup, controller)
+		actions.load(app.LoadPreferences)
 		ui.OnCleanup(func() {
 			alive = false
 			cancel()
 			controller.Close()
 			cleanup.Go(controller.WaitDesktop)
 		})
-		render(state, controller)
+		render(state, actions)
 	}
 }
 
@@ -131,52 +132,6 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 		statusBar(state)
 	})
 	workflows.dialog()
-}
-
-func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpoint, token, formError, page, selected *ui.Signal[string]) {
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(panel, s.MaxWidth(700)).Children(func() {
-			ui.Text("连接设置").Style(heading)
-			ui.Text("输入已启动 GAM 管理服务的地址与令牌。配置仅保留在本次会话内。")
-			ui.Text("连接名称")
-			ui.TextInput(name).MaxLength(80).Label("连接名称").Style(s.Width(s.Fill))
-			ui.Text("API 基础地址")
-			endpointInput := ui.TextInput(endpoint).MaxLength(2048).Placeholder("http://127.0.0.1:<管理端口>")
-			endpointInput.Label("API 基础地址").Style(s.Width(s.Fill))
-			ui.Text("Bearer 令牌")
-			ui.TextInput(token).MaxLength(8192).Password(true).Label("Bearer 令牌").Style(s.Width(s.Fill))
-			ui.Text("HTTP 仅支持回环 IP；远程地址须为 HTTPS。令牌不会显示或写入文件。 ").Style(muted)
-			ui.Text(formError).Style(s.TextColor(s.Palette.Danger))
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.PrimaryButton("应用连接").OnClick(func() {
-					profile, err := app.NewProfile(name.Peek(), endpoint.Peek(), token.Peek())
-					if err == nil {
-						err = actions.Connect(profile)
-					}
-					if err != nil {
-						formError.Set(err.Error())
-						return
-					}
-					token.Set("")
-					formError.Set("")
-					selected.Set("")
-					page.Set("machines")
-				})
-				ui.Button("清除输入").OnClick(func() { token.Set(""); formError.Set("") })
-				ui.Button("重新发现本机 GAM").OnClick(func() {
-					actions.RediscoverLocal()
-					formError.Set("")
-				})
-			})
-			ui.Text("启动时在后台自动发现本机 GAM，并验证实时状态；未发现可用服务时，请手动设置连接。远程节点须手动添加并使用 HTTPS。").Style(muted)
-			ui.Text(func() string {
-				if !state.Get().Configured {
-					return "尚未配置连接"
-				}
-				return "当前配置：" + state.Get().Profile.Name + " · " + state.Get().Profile.Endpoint
-			}).Style(muted)
-		})
-	})
 }
 
 func machineDetails(state *ui.Signal[app.Snapshot], selected *ui.Signal[string]) {
