@@ -23,7 +23,7 @@ type Controller struct {
 	interval            time.Duration
 	state               Snapshot
 	session             *session
-	profileRevision     uint64
+	discovery           *localDiscovery
 	closed              bool
 	profileGeneration   uint64
 	selectionGeneration uint64
@@ -61,6 +61,7 @@ type session struct {
 	ctx     context.Context
 	api     API
 	cancel  context.CancelFunc
+	ticker  *time.Ticker
 	refresh chan struct{}
 	done    chan struct{}
 	redact  func(string) string
@@ -69,7 +70,7 @@ type session struct {
 func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Controller{
-		ctx: ctx, cancel: cancel, publish: publish, factory: NewGAM, interval: 5 * time.Second,
+		ctx: ctx, cancel: cancel, publish: publish, factory: NewGAM, interval: defaultRefreshSeconds * time.Second,
 		discover: func(ctx context.Context) (Profile, error) {
 			configDir, err := os.UserConfigDir()
 			if err != nil {
@@ -88,10 +89,10 @@ func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
 }
 
 func (c *Controller) Connect(profile Profile) error {
-	return c.connect(profile, false, nil)
+	return c.connect(profile, nil)
 }
 
-func (c *Controller) connect(profile Profile, onlyIfUnconfigured bool, expectedRevision *uint64) error {
+func (c *Controller) connect(profile Profile, discovery *localDiscovery) error {
 	api, err := c.factory(profile)
 	if err != nil {
 		return err
@@ -102,75 +103,65 @@ func (c *Controller) connect(profile Profile, onlyIfUnconfigured bool, expectedR
 		api.Close()
 		return errors.New("工作台已关闭")
 	}
-	if onlyIfUnconfigured && c.state.Configured {
+	if discovery != nil && (c.discovery != discovery || discovery.ctx.Err() != nil) {
 		c.mu.Unlock()
 		api.Close()
-		return nil
+		return errors.New("本机 GAM 发现已过期")
 	}
-	if expectedRevision != nil && c.profileRevision != *expectedRevision {
-		c.mu.Unlock()
-		api.Close()
-		return nil
-	}
-	if c.session != nil {
-		c.session.cancel()
-	}
-	c.closeTerminalLocked()
-	c.closeSelectionLocked()
-	c.stopTaskOutputLocked()
+	c.resetSessionLocked()
 	ctx, cancel := context.WithCancel(c.ctx)
-	sess := &session{ctx: ctx, api: api, cancel: cancel, refresh: make(chan struct{}, 1), done: make(chan struct{}), redact: profile.redact}
+	sess := &session{
+		ctx: ctx, api: api, cancel: cancel, redact: profile.redact,
+		refresh: make(chan struct{}, 1), done: make(chan struct{}),
+		ticker: time.NewTicker(defaultRefreshSeconds * time.Second),
+	}
+	sess.setInterval(c.interval)
 	c.session = sess
-	c.profileRevision++
-	revision := c.state.Revision + 1
-	c.state = InitialSnapshot()
-	c.state.Revision = revision
 	c.state.Configured, c.state.Refreshing, c.state.Profile = true, true, profile.Info()
-	c.profileGeneration++
-	c.state.ProfileGeneration = c.profileGeneration
+	if discovery != nil {
+		c.state.DiscoveryMessage = "已发现并连接本机 GAM"
+	}
 	c.selectionCtx, c.selectionCancel = context.WithCancel(ctx)
-	c.state.SelectionGeneration = c.selectionGeneration
-	snapshot := c.snapshotLocked()
+	snapshot := c.changedLocked()
 	c.mu.Unlock()
 	c.publish(snapshot)
 	go c.run(ctx, sess, api)
 	return nil
 }
 
-// DiscoverLocal starts a non-blocking check of the default per-user GAM state
-// directory. Failure is intentionally silent so the normal setup view remains.
-func (c *Controller) DiscoverLocal() {
-	c.discoverLocal(true)
-}
-
-// RediscoverLocal explicitly replaces the current session after a fresh local
-// state check. It is used only by the user-triggered rediscovery action.
-func (c *Controller) RediscoverLocal() {
-	c.discoverLocal(false)
-}
-
-func (c *Controller) discoverLocal(onlyIfUnconfigured bool) {
-	c.mu.Lock()
-	if c.closed || c.ctx.Err() != nil || (onlyIfUnconfigured && c.state.Configured) {
-		c.mu.Unlock()
-		return
+// Stop leaves the channel open, so manual and post-action refreshes keep using
+// the same serial reader even when automatic polling is paused.
+func (s *session) setInterval(interval time.Duration) {
+	if interval == 0 {
+		s.ticker.Stop()
+	} else {
+		s.ticker.Reset(interval)
 	}
-	ctx := c.ctx
-	// A newer rediscovery supersedes any earlier automatic/manual discovery.
-	c.profileRevision++
-	revision := c.profileRevision
+}
+
+// SetRefreshSeconds changes the current and future sessions without reconnecting.
+func (c *Controller) SetRefreshSeconds(seconds int) error {
+	if !ValidRefreshSeconds(seconds) {
+		return errors.New("刷新间隔须为 0、2、5、10、30 或 60 秒")
+	}
+	c.mu.Lock()
+	if c.closed || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return errors.New("工作台已关闭")
+	}
+	interval := time.Duration(seconds) * time.Second
+	if c.interval == interval && c.state.RefreshSeconds == seconds {
+		c.mu.Unlock()
+		return nil
+	}
+	c.interval, c.state.RefreshSeconds = interval, seconds
+	if c.session != nil {
+		c.session.setInterval(interval)
+	}
+	snapshot := c.changedLocked()
 	c.mu.Unlock()
-	go func() {
-		discoveryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		profile, err := c.discover(discoveryCtx)
-		if err != nil || discoveryCtx.Err() != nil {
-			return
-		}
-		if err := c.connect(profile, onlyIfUnconfigured, &revision); err != nil {
-			return // Automatic discovery leaves the setup view available on failure.
-		}
-	}()
+	c.publish(snapshot)
+	return nil
 }
 
 func (c *Controller) Refresh() {
@@ -190,23 +181,27 @@ func (c *Controller) Disconnect() {
 		c.mu.Unlock()
 		return
 	}
+	c.resetSessionLocked()
+	snapshot := c.changedLocked()
+	c.mu.Unlock()
+	c.publish(snapshot)
+}
+
+func (c *Controller) resetSessionLocked() {
+	c.stopDiscoveryLocked()
 	if c.session != nil {
 		c.session.cancel()
 		c.session = nil
 	}
 	c.closeTerminalLocked()
-	c.profileRevision++
 	c.closeSelectionLocked()
 	c.stopTaskOutputLocked()
 	c.profileGeneration++
-	revision := c.state.Revision + 1
+	revision, seconds := c.state.Revision, c.state.RefreshSeconds
 	c.state = InitialSnapshot()
-	c.state.Revision = revision
+	c.state.Revision, c.state.RefreshSeconds = revision, seconds
 	c.state.ProfileGeneration = c.profileGeneration
 	c.state.SelectionGeneration = c.selectionGeneration
-	snapshot := c.snapshotLocked()
-	c.mu.Unlock()
-	c.publish(snapshot)
 }
 
 func (c *Controller) Close() {
@@ -214,6 +209,7 @@ func (c *Controller) Close() {
 	defer c.mu.Unlock()
 	c.closed = true
 	c.cancel()
+	c.stopDiscoveryLocked()
 	c.closeTerminalLocked()
 	c.closeSelectionLocked()
 	c.stopTaskOutputLocked()
@@ -226,26 +222,29 @@ func (c *Controller) Close() {
 func (c *Controller) run(ctx context.Context, sess *session, api API) {
 	defer close(sess.done)
 	defer api.Close()
-	ticker := time.NewTicker(c.interval)
-	defer ticker.Stop()
+	defer sess.ticker.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		started := time.Now()
 		result := api.Read(requestCtx)
+		completed := time.Now()
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
+		sample := result.pollSample(started, completed)
 		if !c.update(sess, func(s *Snapshot) {
+			s.Monitor.record(sample)
 			// Keep the last error occurrence through later successful polls.
 			if result.Status.LastError == "" {
 				result.Status.LastError, result.Status.LastErrorAt = s.Status.LastError, s.Status.LastErrorAt
 			}
 			s.Status = result.Status
 			s.Machines, s.MachineError, s.MachinesAt = result.Machines, result.MachineError, result.MachinesAt
-			c.desktop.checkMachineLocked()
+			c.reconcileSelectionLocked()
 			s.Refreshing = false
 		}) {
 			return
@@ -253,7 +252,7 @@ func (c *Controller) run(ctx context.Context, sess *session, api API) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-sess.ticker.C:
 		case <-sess.refresh:
 		}
 		if !c.update(sess, func(s *Snapshot) { s.Refreshing = true }) {
@@ -272,7 +271,7 @@ func (c *Controller) update(sess *session, apply func(*Snapshot)) bool {
 	if conn := c.state.Terminal.Conn; conn != nil {
 		c.state.Terminal.Outcome = conn.Outcome()
 	}
-	if c.state.Terminal.MachineID != "" && c.state.MachineError == "" && !c.terminalAvailableLocked() {
+	if c.state.Terminal.MachineID != "" && c.state.hasMachineList() && !c.terminalAvailableLocked() {
 		c.closeTerminalLocked()
 	}
 	c.state.Revision++
@@ -284,6 +283,7 @@ func (c *Controller) update(sess *session, apply func(*Snapshot)) bool {
 
 func (c *Controller) snapshotLocked() Snapshot {
 	snapshot := c.state
+	snapshot.Monitor.Samples = slices.Clone(snapshot.Monitor.Samples)
 	snapshot.Machines = slices.Clone(snapshot.Machines)
 	snapshot.Desktop = snapshot.Desktop.clone()
 	c.cloneWorkflowsLocked(&snapshot)
@@ -294,14 +294,49 @@ func (c *Controller) snapshotLocked() Snapshot {
 	return snapshot
 }
 
-// SelectMachine invalidates an open or pending terminal synchronously, before
-// any old asynchronous open can be accepted. It never changes durable jobs.
+// The adapter timestamps even an empty list. Other API implementations may
+// provide an explicit slice without a timestamp. Missing data proves nothing.
+func (s *Snapshot) hasMachineList() bool {
+	return s.MachineError == "" && (!s.MachinesAt.IsZero() || s.Machines != nil)
+}
+
+func (s *Snapshot) hasMachine(id string) bool {
+	return slices.ContainsFunc(s.Machines, func(m Machine) bool { return m.ID == id })
+}
+
+func (c *Controller) reconcileSelectionLocked() {
+	s := &c.state
+	if s.hasMachineList() && s.SelectedMachine != "" && !s.hasMachine(s.SelectedMachine) {
+		c.selectMachineLocked("")
+		// Keep completed removal feedback. If polling won the race, the old
+		// generation's callback can no longer finish the busy indicator.
+		if s.MachineAction.Busy {
+			s.MachineAction = ActionState{Message: "原机器已不在列表中，请刷新核对操作结果"}
+		}
+		return
+	}
+	if s.MachineError != "" || s.hasMachineList() {
+		c.desktop.checkMachineLocked()
+	}
+}
+
+// SelectMachine ignores clicks from rows that have already disappeared.
 func (c *Controller) SelectMachine(id string) {
 	c.mu.Lock()
-	if c.closed || c.state.SelectedMachine == id {
+	if c.closed || c.state.SelectedMachine == id || (id != "" && (!c.state.hasMachineList() || !c.state.hasMachine(id))) {
 		c.mu.Unlock()
 		return
 	}
+	c.selectMachineLocked(id)
+	c.state.MachineAction = ActionState{}
+	snapshot := c.changedLocked()
+	c.mu.Unlock()
+	c.publish(snapshot)
+}
+
+// Invalidate pending opens and reads before publishing the new target. Only
+// local task observation stops, leaving durable jobs and the session index intact.
+func (c *Controller) selectMachineLocked(id string) {
 	c.closeTerminalLocked()
 	c.closeSelectionLocked()
 	if c.session != nil {
@@ -310,10 +345,8 @@ func (c *Controller) SelectMachine(id string) {
 	c.stopTaskOutputLocked()
 	c.state.SelectedMachine = id
 	c.state.SelectionGeneration = c.selectionGeneration
-	c.state.Files = FilesState{MachineID: id, Path: "."}
-	c.state.MachineAction = ActionState{}
-	c.state.Revision++
-	snapshot := c.snapshotLocked()
-	c.mu.Unlock()
-	c.publish(snapshot)
+	c.state.Files = FilesState{}
+	if id != "" {
+		c.state.Files = FilesState{MachineID: id, Path: "."}
+	}
 }

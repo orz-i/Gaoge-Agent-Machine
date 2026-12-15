@@ -71,6 +71,7 @@ func (g *gamAPI) readStatus(ctx context.Context) Status {
 	result.LocalAPI = Unavailable
 	result.CheckedAt = time.Now()
 	fail := func(message string) Status {
+		result.CurrentError = message
 		result.LastError, result.LastErrorAt = message, time.Now()
 		return result
 	}
@@ -84,6 +85,9 @@ func (g *gamAPI) readStatus(ctx context.Context) Status {
 	result.Service = processState(report.ProcessRunning)
 	result.LocalAPI = localAPIState(report.LocalAPI.Listening)
 	result.Tunnel = connectionState(string(report.TunnelState))
+	result.PID = report.PID
+	result.StartedAt, result.UpdatedAt = report.StartedAt, report.UpdatedAt
+	result.LocalAddress = g.profile.redact(report.LocalAPI.Address)
 	return result
 }
 

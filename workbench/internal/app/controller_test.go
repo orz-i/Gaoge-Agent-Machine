@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -263,4 +264,153 @@ func TestControllerClosePreservesObservedExitAndPollErrorKeepsPTY(t *testing.T) 
 	if got := controllerSnapshot(t, c).Terminal; got.Conn != nil || got.Outcome.Result == nil || got.Outcome.Result.ExitCode != 19 || got.Outcome.Closed {
 		t.Fatalf("close obscured observed exit: %+v", got)
 	}
+}
+
+func TestControllerRemovalInvalidatesSelectionAndKeepsSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var fileCtx, watchCtx context.Context
+		releaseFiles := make(chan struct{})
+		removed := false
+		api := &workflowTestAPI{workflows: &workflowFake{
+			lifecycle: func(_ context.Context, kind, id string) error {
+				if kind != "remove" || id != "m-1" || removed {
+					t.Error("unexpected machine operation")
+				}
+				removed = true
+				return nil
+			},
+			list: func(ctx context.Context, _, _ string) ([]v1.Entry, error) {
+				fileCtx = ctx
+				<-releaseFiles
+				return []v1.Entry{{Name: "obsolete"}}, nil
+			},
+			query: func(_ context.Context, _, id string) (v1.OperationReceipt, error) {
+				return v1.OperationReceipt{ID: id, State: v1.OperationRunning}, nil
+			},
+			output: func(ctx context.Context, _, _, _ string, _ int64, _ int) (v1.OutputChunk, error) {
+				watchCtx = ctx
+				<-ctx.Done()
+				return v1.OutputChunk{}, ctx.Err()
+			},
+			cancel: func(context.Context, string, string) (v1.OperationReceipt, error) {
+				t.Error("removal cancelled a server task")
+				return v1.OperationReceipt{}, nil
+			},
+		}}
+		api.read = func(context.Context) Snapshot {
+			if removed {
+				return Snapshot{MachinesAt: time.Now()} // successful empty response
+			}
+			return Snapshot{Machines: []Machine{{ID: "m-1", Backend: "docker", State: "running", Terminal: true}}}
+		}
+		c := NewController(t.Context(), func(Snapshot) {})
+		defer c.Close()
+		c.factory = func(Profile) (API, error) { return api, nil }
+		if err := c.Connect(testProfile(t, "removal")); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		c.SelectMachine("m-1")
+		target := controllerSnapshot(t, c).Target()
+		if err := c.TrackTask(target, "known"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if err := c.ManageTask(target.Profile, "m-1/known", "output"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.BrowseFiles(target, "old"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if err := c.ManageMachine(MachineCommand{Target: target, Kind: "remove"}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		s := controllerSnapshot(t, c)
+		if s.SelectedMachine != "" || s.SelectionGeneration == target.Selection || s.ProfileGeneration != target.Profile || s.Files.MachineID != "" || s.Files.Action.Busy {
+			t.Fatalf("removed machine remained selected: %+v", s.Target())
+		}
+		if fileCtx.Err() == nil || watchCtx.Err() == nil || len(s.Tasks) != 1 || s.Tasks[0].Key() != "m-1/known" || s.Tasks[0].Streaming || s.Tasks[0].Receipt.State != v1.OperationRunning {
+			t.Fatal("removal lost task history or left selection-bound work active")
+		}
+		if len(s.Monitor.Samples) != 2 || s.MachineAction.Busy || s.MachineAction.Message == "" || s.MachineAction.Error != "" {
+			t.Fatal("post-action refresh lost feedback or history")
+		}
+		c.SelectMachine("m-1") // queued click from the old row
+		if controllerSnapshot(t, c).Target() != s.Target() {
+			t.Fatal("late click restored a removed machine")
+		}
+		removed = false // ID reused in a later list
+		c.Refresh()
+		synctest.Wait()
+		c.SelectMachine("m-1")
+		close(releaseFiles)
+		synctest.Wait()
+		if current := controllerSnapshot(t, c); current.SelectedMachine != "m-1" || current.Files.Loaded || c.ManageMachine(MachineCommand{Target: target, Kind: "remove"}) == nil {
+			t.Fatal("a late file result or stale confirmation reached the reused ID")
+		}
+	})
+}
+
+func TestControllerSelectionRequiresConfirmedAbsence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		next := machineSnapshot()
+		release := make(chan struct{})
+		api := &workflowTestAPI{workflows: &workflowFake{lifecycle: func(ctx context.Context, _, _ string) error {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		}}}
+		api.read = func(context.Context) Snapshot { return next }
+		api.open = make(chan openCall, 1)
+		c := NewController(t.Context(), func(Snapshot) {})
+		defer c.Close()
+		c.factory = func(Profile) (API, error) { return api, nil }
+		if err := c.Connect(testProfile(t, "selection")); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		c.SelectMachine("m-1")
+		target := controllerSnapshot(t, c).Target()
+		if err := c.OpenTerminal(80, 24); err != nil {
+			t.Fatal(err)
+		}
+		conn := fakeConn(&fakeTerminalStream{})
+		await(t, api.open).reply <- conn
+		synctest.Wait()
+		poll := func(result Snapshot) Snapshot {
+			next = result
+			c.Refresh()
+			synctest.Wait()
+			return controllerSnapshot(t, c)
+		}
+		failed := poll(Snapshot{MachineError: "offline", MachinesAt: time.Now()})
+		if failed.Target() != target || !c.TerminalCurrent(conn) || len(failed.Monitor.Samples) != 2 || failed.Monitor.ConsecutiveFailures != 1 {
+			t.Fatal("list failure invalidated selection, PTY or history")
+		}
+		if got := poll(Snapshot{}); got.Target() != target || !c.TerminalCurrent(conn) {
+			t.Fatal("absent list was treated as successful empty list")
+		}
+		stopped := poll(Snapshot{Machines: []Machine{{ID: "m-1", State: "stopped", Backend: "docker"}}})
+		if stopped.Target() != target || c.TerminalCurrent(conn) {
+			t.Fatal("stopped machine should retain selection and release its PTY")
+		}
+		if err := c.ManageMachine(MachineCommand{Target: target, Kind: "remove"}); err != nil {
+			t.Fatal(err)
+		}
+		gone := poll(Snapshot{Status: Status{CurrentError: "unavailable"}, Machines: []Machine{{ID: "m-2"}}})
+		if gone.SelectedMachine != "" || gone.SelectionGeneration == target.Selection || gone.MachineAction.Busy {
+			t.Fatal("successful machine list ignored when management status failed")
+		}
+		c.SelectMachine("m-2")
+		c.SelectMachine("m-1")
+		close(release)
+		synctest.Wait()
+		if got := controllerSnapshot(t, c); got.SelectedMachine != "m-2" || got.MachineAction != (ActionState{}) {
+			t.Fatal("stale click or late removal response affected a new selection")
+		}
+	})
 }
