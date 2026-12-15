@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func closeOwnedTestResource(t *testing.T, closer io.Closer) {
+func closeOwnedTestResource(t testing.TB, closer io.Closer) {
 	t.Helper()
 	if err := closer.Close(); err != nil {
 		t.Errorf("close test resource: %v", err)

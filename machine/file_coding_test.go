@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 )
 
-func codingMachine(t *testing.T, files map[string]string) (*Local, string) {
+func codingMachine(t testing.TB, files map[string]string) (*Local, string) {
 	t.Helper()
 	dir := t.TempDir()
 	for name, data := range files {
@@ -330,6 +330,10 @@ func TestPatchFile(t *testing.T) {
 		{name: "single", data: "before\nold\nafter", old: "old", replacement: "new", want: "before\nnew\nafter", count: 1},
 		{name: "multiline", data: "a\nb\nc", old: "a\nb", replacement: "x\ny", want: "x\ny\nc", count: 1},
 		{name: "delete", data: "old", old: "old", want: "", count: 1},
+		{name: "grow middle", data: "pre-old-post", old: "old", replacement: "longer", want: "pre-longer-post", count: 1},
+		{name: "grow beyond read buffer", data: "pre-old-post", old: "old", replacement: strings.Repeat("z", 8192), want: "pre-" + strings.Repeat("z", 8192) + "-post", count: 1},
+		{name: "nonoverlapping", data: "aaaaa", old: "aaa", replacement: "b", want: "baa", count: 1},
+		{name: "nonoverlapping all", data: "aaaaa", old: "aa", replacement: "bbb", all: true, want: "bbbbbba", count: 2},
 		{name: "ambiguous", data: "old old", old: "old", replacement: "new", kind: ErrConflict, message: "old_text is ambiguous; provide more context or set replace_all"},
 		{name: "not found", data: "other", old: "old", kind: ErrConflict, message: "old_text not found"},
 		{name: "replace all", data: "old old", old: "old", replacement: "new", all: true, want: "new new", count: 2},
@@ -337,6 +341,8 @@ func TestPatchFile(t *testing.T) {
 		{name: "binary", data: "old\x00binary", old: "old", kind: ErrInvalidFileRequest},
 		{name: "binary past probe", data: strings.Repeat("x", 8192) + "old\x00", old: "old", kind: ErrInvalidFileRequest},
 		{name: "oversize", data: "old" + strings.Repeat("x", MaxPatchFileBytes), old: "old", kind: ErrFileTooLarge},
+		{name: "exact limit", data: "old" + strings.Repeat("x", MaxPatchFileBytes-3), old: "old", replacement: "new", want: "new" + strings.Repeat("x", MaxPatchFileBytes-3), count: 1},
+		{name: "oversize all", data: "oldold", old: "old", replacement: strings.Repeat("x", MaxPatchFileBytes/2+1), all: true, kind: ErrFileTooLarge},
 		{name: "oversize result", data: "old", old: "old", replacement: strings.Repeat("x", MaxPatchFileBytes+1), kind: ErrFileTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

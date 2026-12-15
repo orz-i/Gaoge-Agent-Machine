@@ -458,10 +458,6 @@ func (m *Local) PatchFile(ctx context.Context, req PatchFileRequest) (out PatchF
 	if err != nil {
 		return out, err
 	}
-	sourceDigest := sha256.Sum256(data)
-	if err := checkSHA256Match(sourceDigest[:], req.IfMatchSHA256); err != nil {
-		return out, err
-	}
 	data, count, err := replacePatchText(data, req)
 	if err != nil {
 		return out, err
@@ -515,10 +511,15 @@ func (m *Local) readPatchSource(ctx context.Context, parent *os.Root, base strin
 	if statErr != nil || !info.Mode().IsRegular() {
 		return nil, nil, errors.Join(statErr, &codingFileError{ErrInvalidFileRequest, "patch requires a regular text file"}, f.Close())
 	}
-	data, readErr := io.ReadAll(io.LimitReader(codingReader{ctx, m, f}, MaxPatchFileBytes+1))
+	// Stat is only a sizing hint. Allow ReadFrom's EOF probe without growing
+	// the buffer, and enforce the limit even if the file changes while open.
+	var buf bytes.Buffer
+	buf.Grow(int(min(max(info.Size(), 0), MaxPatchFileBytes)) + bytes.MinRead)
+	_, readErr := buf.ReadFrom(io.LimitReader(codingReader{ctx, m, f}, MaxPatchFileBytes+1))
 	if err := errors.Join(readErr, f.Close()); err != nil {
 		return nil, nil, err
 	}
+	data := buf.Bytes()
 	if len(data) > MaxPatchFileBytes {
 		return nil, nil, ErrFileTooLarge
 	}
@@ -529,28 +530,60 @@ func (m *Local) readPatchSource(ctx context.Context, parent *os.Root, base strin
 }
 
 func replacePatchText(data []byte, req PatchFileRequest) ([]byte, int, error) {
-	count := bytes.Count(data, []byte(req.OldText))
-	if count == 0 {
+	if req.IfMatchSHA256 != "" {
+		sourceDigest := sha256.Sum256(data)
+		if err := checkSHA256Match(sourceDigest[:], req.IfMatchSHA256); err != nil {
+			return nil, 0, err
+		}
+	}
+	old := []byte(req.OldText)
+	before, after, found := bytes.Cut(data, old)
+	if !found {
 		return nil, 0, &codingFileError{ErrConflict, "old_text not found"}
 	}
-	if count > 1 && !req.ReplaceAll {
+	count := 1
+	if req.ReplaceAll {
+		count += bytes.Count(after, old)
+	} else if bytes.Contains(after, old) {
 		return nil, 0, &codingFileError{ErrConflict, "old_text is ambiguous; provide more context or set replace_all"}
 	}
 	size := int64(len(data)) + int64(count)*(int64(len(req.NewText))-int64(len(req.OldText)))
 	if size > MaxPatchFileBytes {
 		return nil, 0, ErrFileTooLarge
 	}
-	data = bytes.ReplaceAll(data, []byte(req.OldText), []byte(req.NewText))
-	return data, count, nil
+	if count == 1 && size <= int64(cap(data)) {
+		// The patch owns this buffer. Move the suffix first so a growing
+		// replacement cannot overwrite any bytes still needed from it.
+		out := data[:size]
+		copy(out[len(before)+len(req.NewText):], after)
+		copy(out[len(before):], req.NewText)
+		return out, 1, nil
+	}
+	return bytes.ReplaceAll(data, old, []byte(req.NewText)), count, nil
 }
 
-func (m *Local) writePatchContents(ctx context.Context, f *os.File, data []byte, mode os.FileMode) error {
-	_, err := io.Copy(f, codingReader{ctx, m, bytes.NewReader(data)})
-	if err == nil {
-		err = f.Chmod(mode)
+func (m *Local) writePatchContents(ctx context.Context, f *os.File, data []byte, mode os.FileMode) (err error) {
+	defer func() { err = errors.Join(err, f.Close()) }()
+	// Write directly from the patch buffer, keeping io.Copy's cancellation
+	// granularity and the final check before changing permissions and syncing.
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.ctx.Err() != nil {
+			return ErrClosed
+		}
+		if len(data) == 0 {
+			break
+		}
+		n := min(len(data), 32<<10)
+		if _, err := f.Write(data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
 	}
-	if err == nil {
-		err = f.Sync()
+	if err := f.Chmod(mode); err != nil {
+		return err
 	}
-	return errors.Join(err, f.Close())
+	return f.Sync()
 }
