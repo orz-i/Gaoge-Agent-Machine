@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,15 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
+
+var eventStreams = [...]string{"stdout", "stderr"}
+
+const (
+	eventChunkSize = 32 << 10
+	eventReadAhead = 256 << 10
+)
+
+type eventOutputReader func(stream string, offset int64, limit int) (machine.OutputChunk, error)
 
 // Events streams bounded output chunks and the observed operation receipt.
 // The two byte offsets are the reconnect cursors; no server-owned event
@@ -26,35 +36,38 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Check the operation and requested offsets before committing SSE headers.
-	if _, err := s.readReceipt(r.Context(), m, id); err != nil {
+	receipt, err := s.readReceipt(r.Context(), m, id)
+	if err != nil {
 		respondError(w, err, nil)
 		return
 	}
 	offsets := []int64{stdout, stderr}
-	streams := []string{"stdout", "stderr"}
-	const limit = 32 << 10
-	initial := make([]machine.OutputChunk, 2)
-	for i, stream := range streams {
-		var err error
-		initial[i], err = s.readOutput(r.Context(), m, id, stream, offsets[i], limit)
+	readOutput := func(stream string, offset int64, limit int) (machine.OutputChunk, error) {
+		if m.Backend != "local" {
+			limit = eventChunkSize
+		}
+		return s.readOutput(r.Context(), m, id, stream, offset, limit)
+	}
+	initial := make([]machine.OutputChunk, len(eventStreams))
+	for i, stream := range eventStreams {
+		initial[i], err = readOutput(stream, offsets[i], eventChunkSize)
 		if err != nil {
 			respondError(w, err, nil)
 			return
 		}
 	}
-	streamEvents(w, r, offsets, initial,
+	streamEvents(w, r, offsets, initial, receipt,
 		func() (machine.OperationReceipt, error) { return s.readReceipt(r.Context(), m, id) },
-		func(stream string, offset int64) (machine.OutputChunk, error) {
-			return s.readOutput(r.Context(), m, id, stream, offset, limit)
-		},
+		readOutput,
 	)
 }
 
-func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64, initial []machine.OutputChunk,
+func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64,
+	initial []machine.OutputChunk, receipt machine.OperationReceipt,
 	readReceipt func() (machine.OperationReceipt, error),
-	readOutput func(string, int64) (machine.OutputChunk, error),
+	readOutput eventOutputReader,
 ) {
-	streams := []string{"stdout", "stderr"}
+	var outputs [len(eventStreams)]eventOutput
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
@@ -65,18 +78,20 @@ func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64, initi
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if r.Context().Err() != nil {
-			return
-		}
-		progress, allComplete, ok := sendOutputEvents(send, streams, offsets, initial, readOutput)
+		progress, allComplete, ok := sendOutputEvents(r.Context(), send, outputs[:], offsets, initial, receipt.Terminal(), readOutput)
 		if !ok {
 			return
 		}
 		initial = nil
-		receipt, err := readReceipt()
-		if err != nil {
-			send("error", v1.OutputEvent{Error: &v1.Error{Code: "query_failed", Message: err.Error()}})
-			return
+		// Reuse a successful terminal query while draining. An empty,
+		// incomplete read can also mean the backend now reports Unknown.
+		if !receipt.Terminal() || (!progress && !allComplete) {
+			var err error
+			receipt, err = readReceipt()
+			if err != nil {
+				send("error", v1.OutputEvent{Error: &v1.Error{Code: "query_failed", Message: err.Error()}})
+				return
+			}
 		}
 		if receipt.Terminal() {
 			if allComplete {
@@ -85,20 +100,14 @@ func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64, initi
 			}
 			// The command can finish between the output reads and the
 			// receipt query. Drain its final bytes before publishing exit.
-			if r.Context().Err() != nil {
-				return
-			}
 			continue
 		}
-		if receipt.State == machine.OperationUnknown && !progress {
-			send("receipt", v1.OutputEvent{Receipt: &receipt})
-			return
-		}
-		// Drain available data before waiting; send receipt snapshots while idle.
+		// Drain available data before sending an idle snapshot. Unknown
+		// ends the stream only after that snapshot has been delivered.
 		if progress {
 			continue
 		}
-		if !send("receipt", v1.OutputEvent{Receipt: &receipt}) {
+		if !send("receipt", v1.OutputEvent{Receipt: &receipt}) || receipt.State == machine.OperationUnknown {
 			return
 		}
 		select {
@@ -123,24 +132,58 @@ func sendEvent(w http.ResponseWriter, ctrl *http.ResponseController, event strin
 	return ctrl.Flush() == nil
 }
 
-func sendOutputEvents(send func(string, v1.OutputEvent) bool, streams []string, offsets []int64, initial []machine.OutputChunk,
-	readOutput func(string, int64) (machine.OutputChunk, error),
+// Keep at most one local read per stream. Only its last frame inherits the
+// backend's Complete flag and final offset. Alternate streams as usual.
+type eventOutput struct {
+	pending        machine.OutputChunk
+	full, complete bool
+}
+
+func (out *eventOutput) frame(offset int64) machine.OutputChunk {
+	chunk := out.pending
+	if len(chunk.Data) > eventChunkSize {
+		out.pending.Data = chunk.Data[eventChunkSize:]
+		chunk = machine.OutputChunk{Data: chunk.Data[:eventChunkSize], NextOffset: offset + eventChunkSize}
+	} else {
+		out.pending.Data = nil
+	}
+	out.full = len(chunk.Data) == eventChunkSize
+	out.complete = chunk.Complete
+	return chunk
+}
+
+func sendOutputEvents(ctx context.Context, send func(string, v1.OutputEvent) bool,
+	outputs []eventOutput, offsets []int64, initial []machine.OutputChunk,
+	terminal bool, readOutput eventOutputReader,
 ) (progress, allComplete, ok bool) {
 	allComplete = true
-	for i, stream := range streams {
-		var chunk machine.OutputChunk
+	for i, stream := range eventStreams {
+		if ctx.Err() != nil {
+			return progress, false, false
+		}
+		out := &outputs[i]
+		if out.complete {
+			continue
+		}
 		if initial != nil {
-			chunk = initial[i]
-		} else {
+			out.pending = initial[i]
+		} else if len(out.pending.Data) == 0 {
+			// Each local read revalidates the whole request, including stdin.
+			// Batch only after a full frame and a known terminal receipt.
+			limit := eventChunkSize
+			if terminal && out.full {
+				limit = eventReadAhead
+			}
 			var err error
-			chunk, err = readOutput(stream, offsets[i])
+			out.pending, err = readOutput(stream, offsets[i], limit)
 			if err != nil {
 				send("error", v1.OutputEvent{Error: &v1.Error{Code: "output_failed", Message: err.Error()}})
 				return progress, false, false
 			}
 		}
+		chunk := out.frame(offsets[i])
 		if len(chunk.Data) > 0 {
-			if !send("output", v1.OutputEvent{Stream: stream, Chunk: &chunk}) {
+			if ctx.Err() != nil || !send("output", v1.OutputEvent{Stream: stream, Chunk: &chunk}) {
 				return progress, false, false
 			}
 			offsets[i] = chunk.NextOffset
@@ -148,5 +191,5 @@ func sendOutputEvents(send func(string, v1.OutputEvent) bool, streams []string, 
 		}
 		allComplete = allComplete && chunk.Complete
 	}
-	return progress, allComplete, true
+	return progress, allComplete, ctx.Err() == nil
 }
