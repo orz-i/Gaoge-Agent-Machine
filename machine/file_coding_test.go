@@ -137,6 +137,24 @@ func TestSearchContextLines(t *testing.T) {
 	}
 }
 
+func TestSearchOverlappingContextAtLimit(t *testing.T) {
+	t.Parallel()
+	lines := strings.Fields("hit-a hit-b hit-c hit-d hit-e hit-f hit-g hit-h hit-i hit-j hit-k hit-l hit-m")
+	m, _ := codingMachine(t, map[string]string{"file": strings.Join(lines, "\n")})
+	req := SearchFilesRequest{Query: "hit", ContextLines: 5, MaxResults: 7}
+	out, err := m.SearchFiles(t.Context(), req)
+	if err != nil || !out.Truncated || len(out.Matches) != req.MaxResults {
+		t.Fatalf("overlapping context: %+v, %v", out, err)
+	}
+	for i, match := range out.Matches {
+		before := lines[max(0, i-req.ContextLines):i]
+		after := lines[i+1 : i+1+req.ContextLines]
+		if match.Text != lines[i] || !slices.Equal(match.Before, before) || !slices.Equal(match.After, after) {
+			t.Fatalf("match %d: %+v, want %q with %q before and %q after", i, match, lines[i], before, after)
+		}
+	}
+}
+
 func TestSearchContextBoundsAndUTF8(t *testing.T) {
 	t.Parallel()
 	longLine := strings.Repeat("界", 300)
@@ -149,6 +167,68 @@ func TestSearchContextBoundsAndUTF8(t *testing.T) {
 		if len(line) > MaxSearchLineBytes || !utf8.ValidString(line) {
 			t.Fatalf("invalid context line: %q", line)
 		}
+	}
+}
+
+func TestSearchFullLinesAndFileBoundaries(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("界", 30000)
+	m, _ := codingMachine(t, map[string]string{
+		"a": "first\r\n" + strings.Repeat("\xff", 600) + "ok\r\n" + long + "hit\r\nlast\r",
+		"b": "other\nhit\n\nend\n",
+		"c": "hit\r",
+	})
+	// Match on the full line, then clip the returned text on a rune boundary.
+	// Reading later files must not overwrite the first match or its context.
+	want := []SearchFileMatch{
+		{Path: "a", Line: 3, Text: strings.Repeat("界", MaxSearchLineBytes/3), Before: []string{"first", "\ufffdok"}, After: []string{"last"}},
+		{Path: "b", Line: 2, Text: "hit", Before: []string{"other"}, After: []string{"", "end"}},
+		{Path: "c", Line: 1, Text: "hit"},
+	}
+	for _, req := range []SearchFilesRequest{
+		{Query: "hit$", Regex: true, ContextLines: 2},
+		{Query: "HIT", IgnoreCase: true, ContextLines: 2},
+	} {
+		out, err := m.SearchFiles(t.Context(), req)
+		if err != nil || out.Truncated || !reflect.DeepEqual(out.Matches, want) {
+			t.Fatalf("full-line search %+v: %+v, %v", req, out, err)
+		}
+	}
+}
+
+func TestSearchLiteralCaseAndInvalidUTF8(t *testing.T) {
+	t.Parallel()
+	m, _ := codingMachine(t, map[string]string{"file": "Σ\nς\nσ\n\xff\xfe\n"})
+	for _, tc := range []struct {
+		req   SearchFilesRequest
+		lines []int
+	}{
+		// Lowercasing distinguishes final sigma, but regex folding does not.
+		{SearchFilesRequest{Query: "Σ", IgnoreCase: true}, []int{1, 3}},
+		{SearchFilesRequest{Query: "Σ", IgnoreCase: true, Regex: true}, []int{1, 2, 3}},
+		{SearchFilesRequest{Query: "\ufffd"}, nil},
+		{SearchFilesRequest{Query: "\ufffd\ufffd", IgnoreCase: true}, []int{4}},
+	} {
+		out, err := m.SearchFiles(t.Context(), tc.req)
+		var lines []int
+		for _, match := range out.Matches {
+			lines = append(lines, match.Line)
+		}
+		if err != nil || !slices.Equal(lines, tc.lines) {
+			t.Fatalf("%+v: got lines %v, %v; want %v", tc.req, lines, err, tc.lines)
+		}
+	}
+}
+
+func TestSearchBinaryPrefix(t *testing.T) {
+	t.Parallel()
+	m, _ := codingMachine(t, map[string]string{
+		"binary": strings.Repeat("x", 8191) + "\x00\nhit",
+		"text":   strings.Repeat("x", 8192) + "\x00\nhit",
+	})
+	out, err := m.SearchFiles(t.Context(), SearchFilesRequest{Query: "hit"})
+	if err != nil || !reflect.DeepEqual(out.Matches, []SearchFileMatch{{Path: "text", Line: 2, Text: "hit"}}) {
+		t.Fatalf("binary prefix: %+v, %v", out, err)
 	}
 }
 

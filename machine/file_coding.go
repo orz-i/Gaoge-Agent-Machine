@@ -14,7 +14,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -70,7 +69,7 @@ func FileErrorCode(err error) string {
 	}
 }
 
-func normalizeSearch(req SearchFilesRequest) (SearchFilesRequest, func(string) bool, error) {
+func normalizeSearch(req SearchFilesRequest) (SearchFilesRequest, func([]byte) bool, error) {
 	if !utf8.ValidString(req.Query) || utf8.RuneCountInString(req.Query) < 1 || utf8.RuneCountInString(req.Query) > 256 {
 		return req, nil, &codingFileError{ErrInvalidFileRequest, "query must contain 1..256 characters"}
 	}
@@ -103,7 +102,7 @@ func normalizeSearch(req SearchFilesRequest) (SearchFilesRequest, func(string) b
 	return req, matches, err
 }
 
-func searchMatcher(req SearchFilesRequest) (func(string) bool, error) {
+func searchMatcher(req SearchFilesRequest) (func([]byte) bool, error) {
 	query := req.Query
 	if req.Regex || req.WholeWord {
 		if !req.Regex {
@@ -119,17 +118,31 @@ func searchMatcher(req SearchFilesRequest) (func(string) bool, error) {
 		if err != nil {
 			return nil, &codingFileError{ErrInvalidFileRequest, "invalid regex: " + err.Error()}
 		}
-		return pattern.MatchString, nil
+		return pattern.Match, nil
 	}
+	needle := []byte(query)
 	if req.IgnoreCase {
-		query = strings.ToLower(query)
+		needle = bytes.ToLower(needle)
+		// WalkDir is serial. Reuse scratch for typical ASCII source lines,
+		// leaving long lines and Unicode (including invalid UTF-8) to ToLower.
+		var lower [MaxSearchLineBytes]byte
+		return func(text []byte) bool {
+			if len(text) > len(lower) {
+				return bytes.Contains(bytes.ToLower(text), needle)
+			}
+			for i, c := range text {
+				if c >= utf8.RuneSelf {
+					return bytes.Contains(bytes.ToLower(text), needle)
+				}
+				if 'A' <= c && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				lower[i] = c
+			}
+			return bytes.Contains(lower[:len(text)], needle)
+		}, nil
 	}
-	return func(text string) bool {
-		if req.IgnoreCase {
-			text = strings.ToLower(text)
-		}
-		return strings.Contains(text, query)
-	}, nil
+	return func(text []byte) bool { return bytes.Contains(text, needle) }, nil
 }
 
 // codingPath rejects symbolic path components. os.Root also confines every
@@ -160,6 +173,13 @@ func (r codingReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return machineReader{m: r.m, r: r.r}.Read(p)
+}
+
+type fileSearch struct {
+	req     SearchFilesRequest
+	matches func([]byte) bool
+	out     *SearchFilesResponse
+	buf     bytes.Buffer // reused only within this walk
 }
 
 // SearchFiles walks in lexical order, skips symbolic links and large/binary
@@ -193,8 +213,9 @@ func (m *Local) SearchFiles(ctx context.Context, req SearchFilesRequest) (out Se
 			return out, nil
 		}
 	}
+	search := fileSearch{req: req, matches: matches, out: &out}
 	err = fs.WalkDir(root.FS(), filepath.ToSlash(req.Path), func(name string, entry fs.DirEntry, walkErr error) error {
-		return m.searchEntry(ctx, root, req, matches, &out, name, entry, walkErr)
+		return m.searchEntry(ctx, root, &search, name, entry, walkErr)
 	})
 	if errors.Is(err, fs.SkipAll) {
 		err = nil
@@ -202,7 +223,7 @@ func (m *Local) SearchFiles(ctx context.Context, req SearchFilesRequest) (out Se
 	return out, err
 }
 
-func (m *Local) searchEntry(ctx context.Context, root *os.Root, req SearchFilesRequest, matches func(string) bool, out *SearchFilesResponse, name string, entry fs.DirEntry, walkErr error) error {
+func (m *Local) searchEntry(ctx context.Context, root *os.Root, search *fileSearch, name string, entry fs.DirEntry, walkErr error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -224,11 +245,11 @@ func (m *Local) searchEntry(ctx context.Context, root *os.Root, req SearchFilesR
 	if !entry.Type().IsRegular() {
 		return nil
 	}
-	matched, err := matchSearchFile(req.Glob, name)
+	matched, err := matchSearchFile(search.req.Glob, name)
 	if err != nil || !matched {
 		return err
 	}
-	return m.searchFile(ctx, root, name, matches, req, out)
+	return m.searchFile(ctx, root, name, search)
 }
 
 func matchSearchFile(glob, name string) (bool, error) {
@@ -242,7 +263,7 @@ func matchSearchFile(glob, name string) (bool, error) {
 	return true, nil
 }
 
-func (m *Local) searchFile(ctx context.Context, root *os.Root, name string, matches func(string) bool, req SearchFilesRequest, out *SearchFilesResponse) (err error) {
+func (m *Local) searchFile(ctx context.Context, root *os.Root, name string, search *fileSearch) (err error) {
 	info, err := root.Stat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxSearchFileBytes {
 		return err
@@ -256,79 +277,117 @@ func (m *Local) searchFile(ctx context.Context, root *os.Root, name string, matc
 	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxSearchFileBytes {
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(codingReader{ctx, m, f}, MaxSearchFileBytes+1))
+	// Leave room for ReadFrom's final EOF probe. The file can still grow
+	// after Stat, so the reader must enforce the size limit independently.
+	search.buf.Reset()
+	search.buf.Grow(int(info.Size()) + bytes.MinRead)
+	_, err = search.buf.ReadFrom(io.LimitReader(codingReader{ctx, m, f}, MaxSearchFileBytes+1))
 	if err != nil {
 		return err
 	}
+	data := search.buf.Bytes()
 	if len(data) > MaxSearchFileBytes || bytes.ContainsRune(data[:min(len(data), 8192)], 0) {
 		return nil
 	}
-	return scanSearchMatches(ctx, data, name, matches, req, out)
+	return search.scanSearchMatches(ctx, data, name)
 }
 
-func boundedSearchLine(text string) string {
-	text = strings.ToValidUTF8(text, "\ufffd")
+// A line can appear in several overlapping matches. Keep its buffer view until
+// first use, then share only the detached, bounded string between results.
+type searchLine struct {
+	raw  []byte
+	text string
+}
+
+func (line *searchLine) bounded() string {
+	if line.raw == nil {
+		return line.text
+	}
+	text := line.raw
+	if !utf8.Valid(text) {
+		text = bytes.ToValidUTF8(text, []byte("\ufffd"))
+	}
 	if len(text) > MaxSearchLineBytes {
 		text = text[:MaxSearchLineBytes]
-		for !utf8.ValidString(text) {
+		for !utf8.Valid(text) {
 			text = text[:len(text)-1]
 		}
 	}
-	return text
+	line.text = string(text)
+	line.raw = nil
+	return line.text
 }
 
-func scanSearchMatches(ctx context.Context, data []byte, name string, matches func(string) bool, req SearchFilesRequest, out *SearchFilesResponse) error {
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 4096), MaxSearchFileBytes+1)
-	var before []string
-	var pending []int // matches still awaiting following context lines
-	for line := 1; scanner.Scan(); line++ {
+func searchBefore(window []searchLine, seen int) []string {
+	if seen == 0 {
+		return nil
+	}
+	start := max(0, seen-len(window))
+	before := make([]string, seen-start)
+	for i := range before {
+		before[i] = window[(start+i)%len(window)].bounded()
+	}
+	return before
+}
+
+func (s *fileSearch) scanSearchMatches(ctx context.Context, data []byte, name string) error {
+	req, out := s.req, s.out
+	window := make([]searchLine, req.ContextLines)
+	pending := 0 // number of trailing matches still awaiting following lines
+	for i := 0; len(data) > 0; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		text := scanner.Text()
-		bounded := ""
-		if req.ContextLines > 0 {
-			bounded = boundedSearchLine(text)
-			pending = appendSearchAfter(out.Matches, pending, bounded, req.ContextLines)
+		// The whole file is available, so ScanLines always advances, including
+		// on a final line without a newline. Only returned lines need strings.
+		n, text, err := bufio.ScanLines(data, true)
+		if err != nil {
+			return err
 		}
-		if !out.Truncated && matches(text) {
+		data = data[n:]
+		line := searchLine{raw: text}
+		if pending > 0 {
+			pending = appendSearchAfter(out.Matches, pending, line.bounded(), req.ContextLines)
+		}
+		if !out.Truncated && s.matches(text) {
 			if len(out.Matches) == req.MaxResults {
 				out.Truncated = true
 			} else {
-				match := SearchFileMatch{Path: name, Line: line, Text: boundedSearchLine(text)}
+				match := SearchFileMatch{Path: name, Line: i + 1, Text: line.bounded()}
 				if req.ContextLines > 0 {
-					match.Before = slices.Clone(before)
-					pending = append(pending, len(out.Matches))
+					match.Before = searchBefore(window, i)
+					pending++
 				}
 				out.Matches = append(out.Matches, match)
 			}
 		}
 		// Retained matches must receive their full context even when a nearby
 		// extra match has already proved the result set is truncated.
-		if out.Truncated && len(pending) == 0 {
+		if out.Truncated && pending == 0 {
 			return fs.SkipAll
 		}
-		if req.ContextLines > 0 {
-			before = append(before, bounded)
-			if len(before) > req.ContextLines {
-				before = before[1:]
-			}
+		if len(window) > 0 {
+			window[i%len(window)] = line
 		}
 	}
-	if out.Truncated && scanner.Err() == nil {
+	if out.Truncated {
 		return fs.SkipAll
 	}
-	return scanner.Err()
+	return nil
 }
 
-func appendSearchAfter(matches []SearchFileMatch, pending []int, text string, count int) []int {
-	for _, index := range pending {
-		match := &matches[index]
+func appendSearchAfter(matches []SearchFileMatch, pending int, text string, count int) int {
+	waiting := matches[len(matches)-pending:]
+	for i := range waiting {
+		match := &waiting[i]
+		if match.After == nil {
+			match.After = make([]string, 0, count)
+		}
 		match.After = append(match.After, text)
 	}
-	for len(pending) > 0 && len(matches[pending[0]].After) == count {
-		pending = pending[1:]
+	// At most one match starts (and therefore finishes) per line.
+	if len(waiting[0].After) == count {
+		pending--
 	}
 	return pending
 }
