@@ -370,11 +370,50 @@ func (s *Operations) Cancel(ctx context.Context, id string) (OperationReceipt, e
 	}
 }
 
+func validOutputRange(offset int64, limit int) bool {
+	return offset >= 0 && limit > 0 && limit <= MaxOutputChunk
+}
+
+// QueryWithOutput makes one Query and reads up to limit bytes per stream.
+// Both chunks use the same observed state. If the worker finishes during the
+// reads, neither chunk is complete until a subsequent read observes its exit.
+func (s *Operations) QueryWithOutput(ctx context.Context, id string, stdoutOffset, stderrOffset int64, limit int) (receipt OperationReceipt, stdout, stderr OutputChunk, err error) {
+	if !validOutputRange(stdoutOffset, limit) || !validOutputRange(stderrOffset, limit) {
+		return receipt, stdout, stderr, errors.New("invalid output range")
+	}
+	if err := ctx.Err(); err != nil {
+		return receipt, stdout, stderr, err
+	}
+	dir, err := s.dir(id)
+	if err != nil {
+		return receipt, stdout, stderr, err
+	}
+	receipt, err = s.Query(id)
+	if err != nil {
+		return receipt, stdout, stderr, err
+	}
+	read := func(stream string, offset int64) (OutputChunk, error) {
+		if err := ctx.Err(); err != nil {
+			return OutputChunk{}, err
+		}
+		return readOperationOutput(filepath.Join(dir, stream), offset, limit, receipt.Terminal())
+	}
+	stdout, err = read("stdout", stdoutOffset)
+	if err != nil {
+		return receipt, stdout, stderr, err
+	}
+	stderr, err = read("stderr", stderrOffset)
+	if err == nil {
+		err = ctx.Err()
+	}
+	return receipt, stdout, stderr, err
+}
+
 func (s *Operations) ReadOutput(id, stream string, offset int64, limit int) (OutputChunk, error) {
 	if stream != "stdout" && stream != "stderr" {
 		return OutputChunk{}, errors.New("stream must be stdout or stderr")
 	}
-	if offset < 0 || limit <= 0 || limit > MaxOutputChunk {
+	if !validOutputRange(offset, limit) {
 		return OutputChunk{}, errors.New("invalid output range")
 	}
 	dir, err := s.dir(id)

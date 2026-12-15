@@ -1,10 +1,78 @@
 package machine
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestQueryWithOutputAcrossExit(t *testing.T) {
+	s := &Operations{root: t.TempDir(), machineID: "local"}
+	dir, err := s.dir("op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockFile(workerLockFile(s.root, "op"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := lock.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := writeJSON(filepath.Join(dir, "request.json"), operationRecord{MachineID: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	write := func(state OperationState, stdout, stderr string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "stdout"), []byte(stdout), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stderr"), []byte(stderr), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSON(filepath.Join(dir, "receipt.json"), OperationReceipt{ID: "op", State: state}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(OperationRunning, "abcd", "01xy")
+	r, out, diag, err := s.QueryWithOutput(t.Context(), "op", 1, 2, 2)
+	if err != nil || r.State != OperationRunning || string(out.Data) != "bc" || out.NextOffset != 3 || out.Complete ||
+		string(diag.Data) != "xy" || diag.NextOffset != 4 || diag.Complete {
+		t.Fatalf("running read: %v %+v %+v %v", r.State, out, diag, err)
+	}
+	write(OperationFailed, "abcde", "01xyz")
+	r, out, diag, err = s.QueryWithOutput(t.Context(), "op", out.NextOffset, diag.NextOffset, 2)
+	if err != nil || r.State != OperationFailed || string(out.Data) != "de" || out.NextOffset != 5 || !out.Complete ||
+		string(diag.Data) != "z" || diag.NextOffset != 5 || !diag.Complete {
+		t.Fatalf("terminal read: %v %+v %+v %v", r.State, out, diag, err)
+	}
+}
+
+func TestQueryWithOutputRejectsInvalidReads(t *testing.T) {
+	s := &Operations{root: t.TempDir()}
+	for _, tc := range []struct {
+		stdout, stderr int64
+		limit          int
+	}{
+		{-1, 0, 1}, {0, -1, 1}, {0, 0, 0}, {0, 0, MaxOutputChunk + 1},
+	} {
+		if _, _, _, err := s.QueryWithOutput(t.Context(), "op", tc.stdout, tc.stderr, tc.limit); err == nil || err.Error() != "invalid output range" {
+			t.Errorf("range %+v: %v", tc, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, err := s.QueryWithOutput(ctx, "op", 0, 0, MaxOutputChunk); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read: %v", err)
+	}
+}
 
 func TestReadOperationOutputGrowth(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stdout")

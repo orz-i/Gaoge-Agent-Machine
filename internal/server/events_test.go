@@ -16,6 +16,47 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
+func TestEventSenderFrames(t *testing.T) {
+	w := &faultResponseWriter{}
+	send := newEventSender(t.Context(), w)
+	for i, tc := range []struct {
+		name  string
+		value v1.OutputEvent
+	}{
+		{"output", v1.OutputEvent{Stream: "stdout", Chunk: &machine.OutputChunk{
+			Data: bytes.Repeat([]byte{0, 0xff}, eventChunkSize/2), NextOffset: 1 << 40,
+		}}},
+		{"output", v1.OutputEvent{Stream: "stderr", Chunk: &machine.OutputChunk{Data: []byte("\n"), NextOffset: 1, Complete: true}}},
+		{"receipt", v1.OutputEvent{Receipt: &machine.OperationReceipt{ID: "<op>&", State: machine.OperationSucceeded}}},
+		{"error", v1.OutputEvent{Error: &v1.Error{Code: "query_failed", Message: "bad\r\ndata: <&>\xff"}}},
+	} {
+		data, err := json.Marshal(tc.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.body.Reset()
+		start := time.Now()
+		if !send(tc.name, tc.value) || w.writes != i+1 || w.flushes != i+1 || len(w.deadlines) != i+1 {
+			t.Fatalf("frame %d: writes=%d flushes=%d deadlines=%d", i, w.writes, w.flushes, len(w.deadlines))
+		}
+		if d := w.deadlines[i]; d.Before(start.Add(10*time.Second)) || d.After(time.Now().Add(10*time.Second)) {
+			t.Fatalf("frame %d: incorrect write deadline %v", i, d)
+		}
+		if w.body.String() != "event: "+tc.name+"\ndata: "+string(data)+"\n\n" {
+			t.Fatalf("frame %d differs from the SSE wire format", i)
+		}
+	}
+}
+
+func TestEventSenderEncodingFailure(t *testing.T) {
+	w := &faultResponseWriter{}
+	send := newEventSender(t.Context(), w)
+	invalid := machine.OperationReceipt{AcceptedAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if send("receipt", v1.OutputEvent{Receipt: &invalid}) || w.writes != 0 || w.flushes != 0 || len(w.deadlines) != 0 {
+		t.Fatal("sent a partial frame after JSON encoding failed")
+	}
+}
+
 func TestEventsCompletedReconnect(t *testing.T) {
 	block := bytes.Repeat([]byte("x"), 32<<10)
 	backend := &eventsBackend{
@@ -114,7 +155,7 @@ func TestEventStreamNoReadAheadBeforeTerminal(t *testing.T) {
 			w := httptest.NewRecorder()
 			first := machine.OutputChunk{Data: make([]byte, eventChunkSize), NextOffset: eventChunkSize}
 			streamEvents(w, eventsRequest(""), []int64{0, 0}, []machine.OutputChunk{first, {}},
-				machine.OperationReceipt{State: state},
+				machine.OperationReceipt{State: state}, nil,
 				func() (machine.OperationReceipt, error) { return machine.OperationReceipt{State: state}, nil },
 				func(_ string, _ int64, limit int) (machine.OutputChunk, error) {
 					if limit != 32<<10 {
@@ -159,7 +200,7 @@ func TestTerminalReceiptWaitsForFinalOutput(t *testing.T) {
 	w := httptest.NewRecorder()
 	reads, queries := 0, 0
 	streamEvents(w, req, []int64{0, 0}, []machine.OutputChunk{{}, {}},
-		machine.OperationReceipt{State: machine.OperationRunning},
+		machine.OperationReceipt{State: machine.OperationRunning}, nil,
 		func() (machine.OperationReceipt, error) {
 			queries++
 			return machine.OperationReceipt{ID: "op", State: machine.OperationSucceeded}, nil
@@ -187,7 +228,7 @@ func TestEventStreamUnknownAfterOutput(t *testing.T) {
 			offsets := []int64{3, 7}
 			reads := 0
 			streamEvents(w, eventsRequest(""), offsets, []machine.OutputChunk{{Data: []byte("a"), NextOffset: 4}, {}},
-				machine.OperationReceipt{State: state},
+				machine.OperationReceipt{State: state}, nil,
 				func() (machine.OperationReceipt, error) {
 					return machine.OperationReceipt{State: machine.OperationUnknown, Error: "lost worker"}, nil
 				},
@@ -223,7 +264,7 @@ func TestEventStreamStopsOnWriteOrFlushFailure(t *testing.T) {
 			offsets := []int64{7, 3}
 			streamEvents(tc.fault, httptest.NewRequest(http.MethodGet, "/events", nil), offsets,
 				[]machine.OutputChunk{{Data: []byte("chunk"), NextOffset: 12}, {}},
-				machine.OperationReceipt{State: machine.OperationRunning},
+				machine.OperationReceipt{State: machine.OperationRunning}, nil,
 				func() (machine.OperationReceipt, error) {
 					t.Error("queried receipt after failed output delivery")
 					return machine.OperationReceipt{}, nil
@@ -246,7 +287,7 @@ func TestEventStreamCancellationWhileDraining(t *testing.T) {
 	w := httptest.NewRecorder()
 	queries := 0
 	streamEvents(w, r, []int64{0, 0}, []machine.OutputChunk{{Data: []byte("first"), NextOffset: 5}, {}},
-		machine.OperationReceipt{State: machine.OperationRunning},
+		machine.OperationReceipt{State: machine.OperationRunning}, nil,
 		func() (machine.OperationReceipt, error) {
 			queries++
 			cancel()
@@ -269,7 +310,7 @@ func TestEventStreamCancellationBetweenStreams(t *testing.T) {
 	offsets := []int64{0, 0}
 	first := machine.OutputChunk{Data: make([]byte, eventChunkSize), NextOffset: eventChunkSize}
 	streamEvents(w, eventsRequest("").WithContext(ctx), offsets, []machine.OutputChunk{first, {}},
-		machine.OperationReceipt{State: machine.OperationSucceeded},
+		machine.OperationReceipt{State: machine.OperationSucceeded}, nil,
 		func() (machine.OperationReceipt, error) {
 			t.Fatal("unexpected receipt query while draining")
 			return machine.OperationReceipt{}, nil
@@ -292,7 +333,7 @@ func TestEventStreamCancellationWhileIdle(t *testing.T) {
 	go func() {
 		defer close(done)
 		streamEvents(w, httptest.NewRequest(http.MethodGet, "/events", nil).WithContext(ctx), []int64{0, 0}, []machine.OutputChunk{{}, {}},
-			machine.OperationReceipt{State: machine.OperationRunning},
+			machine.OperationReceipt{State: machine.OperationRunning}, nil,
 			func() (machine.OperationReceipt, error) {
 				cancel()
 				return machine.OperationReceipt{State: machine.OperationRunning}, nil
@@ -304,6 +345,9 @@ func TestEventStreamCancellationWhileIdle(t *testing.T) {
 	}()
 	select {
 	case <-done:
+		if w.Body.Len() != 0 || w.Flushed {
+			t.Fatal("sent an idle snapshot after cancellation")
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("idle event stream ignored cancellation")
 	}
@@ -314,7 +358,7 @@ func TestEventStreamReportsReadErrorsAsSSE(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			w := &faultResponseWriter{}
 			streamEvents(w, httptest.NewRequest(http.MethodGet, "/events", nil), []int64{0, 0}, []machine.OutputChunk{{}, {}},
-				machine.OperationReceipt{State: machine.OperationRunning},
+				machine.OperationReceipt{State: machine.OperationRunning}, nil,
 				func() (machine.OperationReceipt, error) {
 					if stage == "query" {
 						return machine.OperationReceipt{State: machine.OperationSucceeded}, errors.New("query failed")

@@ -1,10 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -19,7 +19,10 @@ const (
 	eventReadAhead = 256 << 10
 )
 
-type eventOutputReader func(stream string, offset int64, limit int) (machine.OutputChunk, error)
+type (
+	eventOutputReader func(stream string, offset int64, limit int) (machine.OutputChunk, error)
+	eventPoll         func(stdout, stderr int64) (machine.OperationReceipt, machine.OutputChunk, machine.OutputChunk, error)
+)
 
 // Events streams bounded output chunks and the observed operation receipt.
 // The two byte offsets are the reconnect cursors; no server-owned event
@@ -35,35 +38,45 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_range", errors.New("invalid output offset"), nil)
 		return
 	}
-	// Check the operation and requested offsets before committing SSE headers.
-	receipt, err := s.readReceipt(r.Context(), m, id)
-	if err != nil {
-		respondError(w, err, nil)
-		return
+	readReceipt := func() (machine.OperationReceipt, error) {
+		return s.readReceipt(r.Context(), m, id)
 	}
-	offsets := []int64{stdout, stderr}
 	readOutput := func(stream string, offset int64, limit int) (machine.OutputChunk, error) {
 		if m.Backend != "local" {
 			limit = eventChunkSize
 		}
 		return s.readOutput(r.Context(), m, id, stream, offset, limit)
 	}
+	// Preflight both offsets before committing SSE headers. Every local poll
+	// validates the stored request (including stdin) once for both streams.
+	offsets := []int64{stdout, stderr}
 	initial := make([]machine.OutputChunk, len(eventStreams))
-	for i, stream := range eventStreams {
-		initial[i], err = readOutput(stream, offsets[i], eventChunkSize)
-		if err != nil {
-			respondError(w, err, nil)
-			return
+	var poll eventPoll
+	var receipt machine.OperationReceipt
+	var err error
+	if m.Backend == "local" {
+		poll = func(stdout, stderr int64) (machine.OperationReceipt, machine.OutputChunk, machine.OutputChunk, error) {
+			return s.ops.QueryWithOutput(r.Context(), id, stdout, stderr, eventChunkSize)
+		}
+		receipt, initial[0], initial[1], err = poll(stdout, stderr)
+	} else {
+		receipt, err = readReceipt()
+		for i, stream := range eventStreams {
+			if err != nil {
+				break
+			}
+			initial[i], err = readOutput(stream, offsets[i], eventChunkSize)
 		}
 	}
-	streamEvents(w, r, offsets, initial, receipt,
-		func() (machine.OperationReceipt, error) { return s.readReceipt(r.Context(), m, id) },
-		readOutput,
-	)
+	if err != nil {
+		respondError(w, err, nil)
+		return
+	}
+	streamEvents(w, r, offsets, initial, receipt, poll, readReceipt, readOutput)
 }
 
 func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64,
-	initial []machine.OutputChunk, receipt machine.OperationReceipt,
+	batch []machine.OutputChunk, receipt machine.OperationReceipt, poll eventPoll,
 	readReceipt func() (machine.OperationReceipt, error),
 	readOutput eventOutputReader,
 ) {
@@ -71,21 +84,24 @@ func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64,
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
-	ctrl := http.NewResponseController(w)
-	send := func(event string, value v1.OutputEvent) bool {
-		return sendEvent(w, ctrl, event, value)
-	}
+	send := newEventSender(r.Context(), w)
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
+	chunks := batch
 	for {
-		progress, allComplete, ok := sendOutputEvents(r.Context(), send, outputs[:], offsets, initial, receipt.Terminal(), readOutput)
+		progress, allComplete, ok := sendOutputEvents(r.Context(), send, outputs[:], offsets, chunks, receipt.Terminal(), readOutput)
 		if !ok {
 			return
 		}
-		initial = nil
-		// Reuse a successful terminal query while draining. An empty,
-		// incomplete read can also mean the backend now reports Unknown.
-		if !receipt.Terminal() || (!progress && !allComplete) {
+		clear(chunks) // Reuse the slots without retaining the output buffers.
+		chunks = nil
+		// Only containers need a separate receipt after reading live output.
+		// Recheck a terminal receipt if the drain stalls (possibly Unknown).
+		refresh := poll == nil
+		if receipt.Terminal() {
+			refresh = !progress && !allComplete
+		}
+		if refresh {
 			var err error
 			receipt, err = readReceipt()
 			if err != nil {
@@ -102,34 +118,65 @@ func streamEvents(w http.ResponseWriter, r *http.Request, offsets []int64,
 			// receipt query. Drain its final bytes before publishing exit.
 			continue
 		}
-		// Drain available data before sending an idle snapshot. Unknown
-		// ends the stream only after that snapshot has been delivered.
-		if progress {
-			continue
-		}
-		if !send("receipt", v1.OutputEvent{Receipt: &receipt}) || receipt.State == machine.OperationUnknown {
+		// Drain available data immediately. Only an idle round publishes its
+		// snapshot and waits for the next tick.
+		if !progress && !sendIdleReceipt(r.Context(), send, &receipt, tick.C) {
 			return
 		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-tick.C:
+		if poll != nil {
+			var err error
+			chunks = batch
+			receipt, chunks[0], chunks[1], err = poll(offsets[0], offsets[1])
+			if err != nil {
+				// QueryWithOutput returns the observed receipt on output errors.
+				code := "output_failed"
+				if receipt.ID == "" {
+					code = "query_failed"
+				}
+				send("error", v1.OutputEvent{Error: &v1.Error{Code: code, Message: err.Error()}})
+				return
+			}
 		}
 	}
 }
 
-func sendEvent(w http.ResponseWriter, ctrl *http.ResponseController, event string, value v1.OutputEvent) bool {
-	data, err := json.Marshal(value)
-	if err != nil {
+func sendIdleReceipt(ctx context.Context, send func(string, v1.OutputEvent) bool, receipt *machine.OperationReceipt, tick <-chan time.Time) bool {
+	if !send("receipt", v1.OutputEvent{Receipt: receipt}) || receipt.State == machine.OperationUnknown {
 		return false
 	}
-	if err := setWriteDeadline(w, 10*time.Second); err != nil {
+	select {
+	case <-ctx.Done():
 		return false
+	case <-tick:
+		return ctx.Err() == nil
 	}
-	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
-		return false
+}
+
+// Reuse one frame buffer per stream. A single Write also keeps a full output
+// frame in one tunnel chunk instead of sending the SSE delimiters separately.
+func newEventSender(ctx context.Context, w http.ResponseWriter) func(string, v1.OutputEvent) bool {
+	frame := bytes.NewBuffer(make([]byte, 0, 256))
+	enc := json.NewEncoder(frame)
+	ctrl := http.NewResponseController(w)
+	var payload v1.OutputEvent // Give Encode a stable address across frames.
+	return func(event string, value v1.OutputEvent) bool {
+		frame.Reset()
+		frame.WriteString("event: ")
+		frame.WriteString(event)
+		frame.WriteString("\ndata: ")
+		payload = value
+		err := enc.Encode(&payload)
+		payload = v1.OutputEvent{} // Release the read-ahead buffer while idle.
+		if err != nil {
+			return false
+		}
+		frame.WriteByte('\n') // Encode already terminated the data line.
+		if ctx.Err() != nil || setWriteDeadline(w, 10*time.Second) != nil {
+			return false
+		}
+		n, err := w.Write(frame.Bytes())
+		return err == nil && n == frame.Len() && ctrl.Flush() == nil
 	}
-	return ctrl.Flush() == nil
 }
 
 // Keep at most one local read per stream. Only its last frame inherits the
@@ -153,7 +200,7 @@ func (out *eventOutput) frame(offset int64) machine.OutputChunk {
 }
 
 func sendOutputEvents(ctx context.Context, send func(string, v1.OutputEvent) bool,
-	outputs []eventOutput, offsets []int64, initial []machine.OutputChunk,
+	outputs []eventOutput, offsets []int64, chunks []machine.OutputChunk,
 	terminal bool, readOutput eventOutputReader,
 ) (progress, allComplete, ok bool) {
 	allComplete = true
@@ -165,8 +212,8 @@ func sendOutputEvents(ctx context.Context, send func(string, v1.OutputEvent) boo
 		if out.complete {
 			continue
 		}
-		if initial != nil {
-			out.pending = initial[i]
+		if chunks != nil {
+			out.pending = chunks[i]
 		} else if len(out.pending.Data) == 0 {
 			// Each local read revalidates the whole request, including stdin.
 			// Batch only after a full frame and a known terminal receipt.

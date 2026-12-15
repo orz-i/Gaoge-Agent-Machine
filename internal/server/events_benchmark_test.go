@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -49,6 +50,37 @@ func eventsRequest(query string) *http.Request {
 	r.SetPathValue("machine", strings.Repeat("a", 64))
 	r.SetPathValue("operation", "op")
 	return r
+}
+
+// Measure steady-state delivery with deadline and flush support. Reuse the
+// destination buffer so that each Write copies the frame without retaining it.
+func BenchmarkSendEvent(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"64B", 64},
+		{"32KiB", eventChunkSize},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			w := &faultResponseWriter{}
+			w.WriteHeader(http.StatusOK)
+			send := newEventSender(b.Context(), w)
+			event := v1.OutputEvent{Stream: "stdout", Chunk: &machine.OutputChunk{
+				Data: make([]byte, tc.size), NextOffset: int64(tc.size),
+			}}
+			b.SetBytes(int64(tc.size))
+			for b.Loop() {
+				w.body.Reset()
+				w.deadlines = w.deadlines[:0]
+				if !send("output", event) {
+					b.Fatal("send failed")
+				}
+			}
+			b.ReportMetric(float64(w.writes)/float64(b.N), "writes/op")
+			b.ReportMetric(float64(w.flushes)/float64(b.N), "flushes/op")
+		})
+	}
 }
 
 // Count backend calls including HTTP preflight. The in-memory backend omits
