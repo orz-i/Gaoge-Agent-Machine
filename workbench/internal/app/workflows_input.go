@@ -3,7 +3,6 @@ package app
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"path"
 	"strings"
 	"unicode"
@@ -60,39 +59,6 @@ func ParseCommand(argvJSON, dir string) (v1.OperationRequest, error) {
 	return v1.OperationRequest{Command: v1.Command{Args: args, Dir: dir}}, nil
 }
 
-// ParseMachineConfig accepts only the API's resource configuration fields.
-// Image/workspace have separate explicit inputs and cannot be overridden here.
-func ParseMachineConfig(image, workspace, raw string) (v1.CreateMachine, error) {
-	var limits struct {
-		NanoCPUs    int64  `json:"nano_cpus"`
-		Memory      int64  `json:"memory"`
-		PidsLimit   int64  `json:"pids_limit"`
-		NetworkMode string `json:"network_mode"`
-		TmpfsSize   int64  `json:"tmpfs_size"`
-		ShmSize     int64  `json:"shm_size"`
-	}
-	if raw == "" {
-		raw = "{}"
-	}
-	d := json.NewDecoder(strings.NewReader(raw))
-	d.DisallowUnknownFields()
-	if len(raw) > MaxArgvBytes || !strings.HasPrefix(strings.TrimSpace(raw), "{") || d.Decode(&limits) != nil || d.Decode(new(any)) != io.EOF {
-		return v1.CreateMachine{}, errors.New("资源配置须为 JSON 对象，仅接受 nano_cpus、memory、pids_limit、network_mode、tmpfs_size、shm_size")
-	}
-	cmd := v1.CreateMachine{Image: image, Workspace: workspace, NanoCPUs: limits.NanoCPUs, Memory: limits.Memory, PidsLimit: limits.PidsLimit, NetworkMode: limits.NetworkMode, TmpfsSize: limits.TmpfsSize, ShmSize: limits.ShmSize}
-	return cmd, validateMachineConfig(cmd)
-}
-
-func validateMachineConfig(cmd v1.CreateMachine) error {
-	if !validID(cmd.Workspace) || cmd.Workspace == "local" || strings.TrimSpace(cmd.Image) == "" || len(cmd.Image) > 512 || strings.ContainsFunc(cmd.Image, unicode.IsControl) {
-		return errors.New("请输入服务端允许的镜像和容器工作区 ID")
-	}
-	if !validMachineCompute(cmd) || cmd.PidsLimit < 0 || cmd.TmpfsSize < 0 || cmd.ShmSize < 0 || (cmd.NetworkMode != "" && cmd.NetworkMode != "none" && cmd.NetworkMode != "bridge") {
-		return errors.New("资源限制无效；零值使用服务端有限默认值，network_mode 仅支持 none / bridge")
-	}
-	return nil
-}
-
 // ContainerAvailable is evidence from this connection, not a Docker health
 // probe. An empty machine list cannot establish whether Docker is configured.
 func ContainerAvailable(s Snapshot) bool {
@@ -126,11 +92,4 @@ func boundedText(text string, n int) string {
 		text = text[:len(text)-1]
 	}
 	return text
-}
-
-func validMachineCompute(cmd v1.CreateMachine) bool {
-	if cmd.NanoCPUs < 0 || (cmd.NanoCPUs > 0 && (cmd.NanoCPUs < 10_000_000 || cmd.NanoCPUs > 92_233_720_368_547)) || cmd.Memory < 0 || (cmd.Memory > 0 && cmd.Memory < 6<<20) {
-		return false
-	}
-	return true
 }

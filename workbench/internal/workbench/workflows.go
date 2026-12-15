@@ -65,14 +65,18 @@ func (w *workflowUI) dialog() {
 }
 
 func actionStatus(get func() app.ActionState) {
-	ui.Text(func() string { return get().Message }).Style(muted)
-	ui.Text(func() string {
-		a := get()
-		if a.Error == "" {
-			return ""
-		}
-		return a.Error + " · " + a.Details
-	}).Style(s.TextColor(s.Palette.Danger))
+	ui.Show(func() bool { return get().Message != "" }, func() {
+		ui.Text(func() string { return get().Message }).Style(muted, s.BreakAll(true))
+	})
+	ui.Show(func() bool { return get().Error != "" }, func() {
+		ui.Text(func() string {
+			a := get()
+			if a.Details == "" {
+				return a.Error
+			}
+			return a.Error + " · " + a.Details
+		}).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
+	})
 }
 
 func selectedMachine(snapshot app.Snapshot) (app.Machine, bool) {
@@ -84,45 +88,25 @@ func selectedMachine(snapshot app.Snapshot) (app.Machine, bool) {
 	return app.Machine{}, false
 }
 
-func machineControls(w *workflowUI) {
+func machineControls(w *workflowUI, blocked ...func() bool) {
 	createOpen := ui.NewSignal(false)
-	image, workspace := ui.NewSignal(""), ui.NewSignal("")
-	limits := ui.NewSignal("{}")
+	selectionBlocked := func() bool { return len(blocked) != 0 && blocked[0]() }
 	ui.Watch(func() app.Target { return w.state.Get().Target() }, func(_, _ app.Target) {
 		createOpen.Set(false)
-		image.Set("")
-		workspace.Set("")
-		limits.Set("{}")
+	})
+	// The modal lives outside the machine browser's disabled subtree.
+	ui.Watch(selectionBlocked, func(on, _ bool) {
+		if on {
+			createOpen.Set(false)
+		}
 	})
 	ui.Row().Style(s.Gap(8)).Children(func() {
-		ui.Button("创建机器…").Disabled(func() bool { return !w.state.Get().Configured || w.state.Get().MachineAction.Busy }).OnClick(func() { createOpen.Set(!createOpen.Peek()) })
+		ui.Button("创建机器…").Disabled(func() bool {
+			return !w.state.Get().Configured || w.state.Get().MachineAction.Busy || selectionBlocked()
+		}).OnClick(func() { createOpen.Set(true) })
 		machineLifecycleControls(w)
 	})
-	ui.DynamicOn(createOpen.Get, func(open bool) {
-		if !open {
-			return
-		}
-		target := w.state.Peek().Target()
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			ui.TextInput(image).MaxLength(512).Placeholder("服务端允许的镜像").Label("机器镜像").Style(s.Grow(1))
-			ui.TextInput(workspace).MaxLength(256).Placeholder("已有工作区 ID").Label("机器工作区 ID").Style(s.Grow(1))
-			ui.Button("提交创建").Disabled(func() bool { return !app.ContainerAvailable(w.state.Get()) || w.state.Get().MachineAction.Busy }).OnClick(func() {
-				config, err := app.ParseMachineConfig(image.Peek(), workspace.Peek(), limits.Peek())
-				if err == nil {
-					err = w.actions.ManageMachine(app.MachineCommand{Target: target, Kind: "create", Create: config})
-				}
-				w.result(err)
-			})
-		})
-		ui.TextInput(limits).MaxLength(app.MaxArgvBytes).Placeholder(`{"memory":268435456,"network_mode":"none"}`).Label("机器资源 JSON").Style(s.Width(s.Fill))
-		ui.Text("创建容器机器；镜像白名单、资源默认值和权限由服务端决定。local 机器不支持启停/移除。 ").Style(muted)
-		ui.Text(func() string {
-			if !app.ContainerAvailable(w.state.Get()) {
-				return "容器后端能力尚未确定：API 无独立能力探测。请刷新机器和工作区，或先创建工作区以确认后端。"
-			}
-			return "已观察到容器资源；创建仍须服务端检查镜像、资源及权限。"
-		}).Style(muted)
-	})
+	machineConfigDialog(w, createOpen)
 	actionStatus(func() app.ActionState { return w.state.Get().MachineAction })
 }
 
@@ -165,8 +149,8 @@ func machineLifecycleControls(w *workflowUI) {
 		ui.Button(op.label).Disabled(func() bool {
 			snapshot := w.state.Get()
 			m, found := selectedMachine(snapshot)
-			return !snapshot.Configured || !found || !app.ContainerMachine(m) || snapshot.MachineAction.Busy ||
-				(op.kind == "start" && m.State != "stopped") || (op.kind == "stop" && m.State != "running")
+			return !snapshot.Configured || snapshot.MachineError != "" || !found || !app.ContainerMachine(m) || snapshot.MachineAction.Busy ||
+				(op.kind == "start" && m.State != "created" && m.State != "stopped") || (op.kind == "stop" && m.State != "running")
 		}).OnClick(func() {
 			snapshot := w.state.Peek()
 			cmd := app.MachineCommand{Target: snapshot.Target(), Kind: op.kind}
