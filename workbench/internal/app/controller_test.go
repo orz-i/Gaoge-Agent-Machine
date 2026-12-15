@@ -268,7 +268,8 @@ func TestControllerClosePreservesObservedExitAndPollErrorKeepsPTY(t *testing.T) 
 
 func TestControllerRemovalInvalidatesSelectionAndKeepsSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var fileCtx, watchCtx context.Context
+		var fileCtx context.Context
+		reading, stopped := make(chan string, 2), make(chan string, 2)
 		releaseFiles := make(chan struct{})
 		removed := false
 		api := &workflowTestAPI{workflows: &workflowFake{
@@ -287,9 +288,12 @@ func TestControllerRemovalInvalidatesSelectionAndKeepsSession(t *testing.T) {
 			query: func(_ context.Context, _, id string) (v1.OperationReceipt, error) {
 				return v1.OperationReceipt{ID: id, State: v1.OperationRunning}, nil
 			},
-			output: func(ctx context.Context, _, _, _ string, _ int64, _ int) (v1.OutputChunk, error) {
-				watchCtx = ctx
+			output: func(ctx context.Context, _, _, stream string, _ int64, _ int) (v1.OutputChunk, error) {
+				reading <- stream
 				<-ctx.Done()
+				if ctx.Err() == context.Canceled {
+					stopped <- stream
+				}
 				return v1.OutputChunk{}, ctx.Err()
 			},
 			cancel: func(context.Context, string, string) (v1.OperationReceipt, error) {
@@ -323,6 +327,10 @@ func TestControllerRemovalInvalidatesSelectionAndKeepsSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
+		requireTaskOutputPair(t, reading)
+		if len(stopped) != 0 {
+			t.Fatal("output stopped before machine removal")
+		}
 		if err := c.ManageMachine(MachineCommand{Target: target, Kind: "remove"}); err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +339,8 @@ func TestControllerRemovalInvalidatesSelectionAndKeepsSession(t *testing.T) {
 		if s.SelectedMachine != "" || s.SelectionGeneration == target.Selection || s.ProfileGeneration != target.Profile || s.Files.MachineID != "" || s.Files.Action.Busy {
 			t.Fatalf("removed machine remained selected: %+v", s.Target())
 		}
-		if fileCtx.Err() == nil || watchCtx.Err() == nil || len(s.Tasks) != 1 || s.Tasks[0].Key() != "m-1/known" || s.Tasks[0].Streaming || s.Tasks[0].Receipt.State != v1.OperationRunning {
+		requireTaskOutputPair(t, stopped)
+		if fileCtx.Err() == nil || len(s.Tasks) != 1 || s.Tasks[0].Key() != "m-1/known" || s.Tasks[0].Streaming || s.Tasks[0].Receipt.State != v1.OperationRunning {
 			t.Fatal("removal lost task history or left selection-bound work active")
 		}
 		if len(s.Monitor.Samples) != 2 || s.MachineAction.Busy || s.MachineAction.Message == "" || s.MachineAction.Error != "" {

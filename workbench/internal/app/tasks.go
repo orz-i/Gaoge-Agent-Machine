@@ -359,6 +359,12 @@ func (c *taskRunner) updateWatch(sess *session, key string, generation uint64, a
 	return true
 }
 
+var errInvalidOutputOffset = errors.New("invalid output offset")
+
+func validOutputChunk(offset int64, chunk v1.OutputChunk) bool {
+	return len(chunk.Data) <= taskChunkSize && chunk.NextOffset >= offset && chunk.NextOffset-offset == int64(len(chunk.Data))
+}
+
 func appendOutput(t *Task, stream string, chunk v1.OutputChunk) bool {
 	text, offset := &t.Stdout, &t.StdoutOffset
 	if stream == "stderr" {
@@ -366,7 +372,7 @@ func appendOutput(t *Task, stream string, chunk v1.OutputChunk) bool {
 	} else if stream != "stdout" {
 		return false
 	}
-	if len(chunk.Data) > taskChunkSize || chunk.NextOffset < *offset || chunk.NextOffset-*offset != int64(len(chunk.Data)) {
+	if !validOutputChunk(*offset, chunk) {
 		return false // never skip bytes or advance a cursor not actually consumed
 	}
 	*text += string(chunk.Data)
@@ -378,65 +384,96 @@ func appendOutput(t *Task, stream string, chunk v1.OutputChunk) bool {
 	return true
 }
 
-func (c *taskRunner) followTask(ctx context.Context, sess *session, api WorkflowAPI, key, mid, id string, generation uint64, stdout, stderr int64) {
-	// Ending observation (including EOF or window close) NEVER calls cancel.
-	var followErr error
-	defer func() {
-		c.updateWatch(sess, key, generation, func(t *Task) {
-			t.Streaming = false
-			if followErr != nil {
-				taskFailure(t, followErr)
-				t.Message = "输出连接已断开；请查询或恢复输出（未取消任务）"
-			} else {
-				t.Message = "输出观察已结束；可重试查询或恢复输出"
-			}
-		})
-	}()
+// Read one range per stream. A bad response must interrupt its peer immediately,
+// but that peer's context.Canceled must not hide the original failure.
+func readTaskOutput(ctx context.Context, api WorkflowAPI, mid, id string, stdoutOffset, stderrOffset int64) (stdout, stderr *v1.OutputChunk, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	ctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	read := func(stream string, offset int64) *v1.OutputChunk {
+		chunk, err := api.ReadOutput(ctx, mid, id, stream, offset, taskChunkSize)
+		if err == nil && !validOutputChunk(offset, chunk) {
+			err = errInvalidOutputOffset
+		}
+		if err != nil {
+			fail(err)
+			return nil
+		}
+		return &chunk
+	}
+	var reads sync.WaitGroup
+	reads.Go(func() { stderr = read("stderr", stderrOffset) })
+	stdout = read("stdout", stdoutOffset)
+	reads.Wait()
+	return stdout, stderr, context.Cause(ctx)
+}
+
+// Consume in cursor order. A successful stdout still counts if stderr failed,
+// but stderr cannot advance past a failed stdout.
+func appendInitialOutput(t *Task, stdout, stderr *v1.OutputChunk, readErr error) error {
+	if stdout != nil && !appendOutput(t, "stdout", *stdout) {
+		return errInvalidOutputOffset
+	}
+	if readErr != nil {
+		return readErr
+	}
+	if !appendOutput(t, "stderr", *stderr) {
+		return errInvalidOutputOffset
+	}
+	return nil
+}
+
+func finishTaskOutput(t *Task, err error) {
+	t.Streaming = false
+	if err != nil {
+		taskFailure(t, err)
+		t.Message = "输出连接已断开；请查询或恢复输出（未取消任务）"
+	} else {
+		t.Message = "输出观察已结束；可重试查询或恢复输出"
+	}
+}
+
+func (c *taskRunner) followTask(ctx context.Context, sess *session, api WorkflowAPI, key, mid, id string, generation uint64, stdoutOffset, stderrOffset int64) {
 	queryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	receipt, err := api.QueryOperation(queryCtx, mid, id)
 	cancel()
-	valid := false
-	if !c.updateWatch(sess, key, generation, func(t *Task) { valid = applyReceipt(t, receipt) }) {
+	if !c.updateWatch(sess, key, generation, func(t *Task) {
+		if !applyReceipt(t, receipt) && err == nil {
+			err = errors.New("invalid receipt")
+		}
+		if err != nil {
+			finishTaskOutput(t, err)
+		}
+	}) || err != nil {
 		return
 	}
-	if err != nil || !valid {
-		followErr = err
-		if followErr == nil {
-			followErr = errors.New("invalid receipt")
+
+	// Publish both ranges and any final state in one snapshot.
+	stdout, stderr, readErr := readTaskOutput(ctx, api, mid, id, stdoutOffset, stderrOffset)
+	var follow bool
+	if !c.updateWatch(sess, key, generation, func(t *Task) {
+		err := appendInitialOutput(t, stdout, stderr, readErr)
+		if err != nil || t.Receipt.Terminal() && stdout.Complete && stderr.Complete {
+			finishTaskOutput(t, err)
+			return
 		}
+		follow = true
+	}) || !follow {
 		return
 	}
-	// One bounded read per stream also supports output recovery when a final
-	// receipt was already observed. Events continues from these exact cursors.
-	offsets := []int64{stdout, stderr}
-	complete := true
-	for i, stream := range []string{"stdout", "stderr"} {
-		readCtx, readCancel := context.WithTimeout(ctx, 15*time.Second)
-		chunk, readErr := api.ReadOutput(readCtx, mid, id, stream, offsets[i], taskChunkSize)
-		readCancel()
-		if readErr != nil {
-			followErr = readErr
-			return
-		}
-		consumed := false
-		if !c.updateWatch(sess, key, generation, func(t *Task) { consumed = appendOutput(t, stream, chunk) }) {
-			return
-		}
-		if !consumed {
-			followErr = errors.New("invalid output offset")
-			return
-		}
-		offsets[i] = chunk.NextOffset
-		complete = complete && chunk.Complete
-	}
-	if receipt.Terminal() && complete {
-		return // All retained output is consumed; SSE need not be available.
-	}
-	followErr = c.followTaskEvents(ctx, sess, api, key, mid, id, generation, offsets)
+	err = c.followTaskEvents(ctx, sess, api, key, mid, id, generation, stdout.NextOffset, stderr.NextOffset)
+	c.updateWatch(sess, key, generation, func(t *Task) { finishTaskOutput(t, err) })
 }
 
-func (c *taskRunner) followTaskEvents(ctx context.Context, sess *session, api WorkflowAPI, key, mid, id string, generation uint64, offsets []int64) (err error) {
-	stream, err := api.Events(ctx, mid, id, offsets[0], offsets[1])
+func (c *taskRunner) followTaskEvents(ctx context.Context, sess *session, api WorkflowAPI, key, mid, id string, generation uint64, stdout, stderr int64) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stream, err := api.Events(ctx, mid, id, stdout, stderr)
 	if err != nil {
 		return err
 	}
