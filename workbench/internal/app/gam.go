@@ -43,25 +43,33 @@ func (g *gamAPI) OpenTerminal(ctx context.Context, id string, cols, rows int) (*
 }
 
 func (g *gamAPI) Read(ctx context.Context) Snapshot {
-	snapshot := Snapshot{Status: g.readStatus(ctx)}
+	status := make(chan Status, 1)
+	go func() { status <- g.readStatus(ctx) }()
 	machines, err := g.client.ListMachines(ctx)
+	machinesDoneAt := time.Now()
+
+	snapshot := Snapshot{Status: <-status}
 	if err != nil {
 		snapshot.MachineError = safeRequestError(err)
 		if snapshot.Status.LastError == "" {
 			snapshot.Status.LastError = snapshot.MachineError
-			snapshot.Status.LastErrorAt = time.Now()
+			snapshot.Status.LastErrorAt = machinesDoneAt
 		}
 		return snapshot
 	}
-	snapshot.MachinesAt = time.Now()
-	for _, m := range machines {
-		snapshot.Machines = append(snapshot.Machines, Machine{
+	snapshot.MachinesAt = machinesDoneAt
+	if len(machines) == 0 {
+		return snapshot
+	}
+	snapshot.Machines = make([]Machine, len(machines))
+	for i, m := range machines {
+		snapshot.Machines[i] = Machine{
 			ID: g.profile.redact(m.ID), Backend: g.profile.redact(m.Backend),
 			State: g.profile.redact(string(m.State)), Workspace: g.profile.redact(m.Workspace),
 			Image: g.profile.redact(m.Image), OS: g.profile.redact(m.OS),
 			Arch: g.profile.redact(m.Arch), Shell: g.profile.redact(m.DefaultShell),
 			Terminal: m.Terminal, Browser: m.Browser, Desktop: m.Desktop,
-		})
+		}
 	}
 	return snapshot
 }

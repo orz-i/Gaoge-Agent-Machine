@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,95 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
+
+func newRefreshAPI(t testing.TB, handler http.HandlerFunc) API {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	profile, err := NewProfile("refresh", server.URL, "fixture-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := NewGAM(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+	return api
+}
+
+func BenchmarkGAMReadDelayedEndpoints(b *testing.B) {
+	now := time.Now()
+	status := v1.ConnectStatus{
+		Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
+		TunnelState: v1.TunnelStopped,
+	}
+	machines := []v1.Machine{{ID: "m-1", State: v1.Running}}
+	api := newRefreshAPI(b, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(25 * time.Millisecond)
+		var response any
+		switch r.URL.Path {
+		case "/v1/management/status":
+			response = status
+		case "/v1/machines":
+			response = machines
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			b.Error(err)
+		}
+	})
+	for b.Loop() {
+		s := api.Read(b.Context())
+		if s.Status.CurrentError != "" || s.MachineError != "" || len(s.Machines) != 1 {
+			b.Fatalf("incomplete refresh: %+v", s)
+		}
+	}
+}
+
+func TestGAMReadConcurrentRequestsShareCancellation(t *testing.T) {
+	started := make(chan string, 2)
+	api := newRefreshAPI(t, func(_ http.ResponseWriter, r *http.Request) {
+		started <- r.URL.Path
+		// Neither endpoint responds until the caller cancels both requests.
+		select {
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan Snapshot, 1)
+	go func() { done <- api.Read(ctx) }()
+
+	timeout := time.After(5 * time.Second)
+	seen := make(map[string]bool)
+	for range 2 {
+		select {
+		case path := <-started:
+			seen[path] = true
+		case <-timeout:
+			t.Fatalf("requests did not overlap, started %v", seen)
+		}
+	}
+	if !seen["/v1/management/status"] || !seen["/v1/machines"] {
+		t.Fatalf("unexpected requests %v", seen)
+	}
+	cancel()
+	select {
+	case s := <-done:
+		if s.Status.CurrentError == "" || s.MachineError == "" || s.Status.LastError != s.Status.CurrentError {
+			t.Fatalf("expected both failures with management error first, got %+v", s)
+		}
+		if s.Status.CheckedAt.IsZero() || s.Status.LastErrorAt.IsZero() || !s.MachinesAt.IsZero() {
+			t.Fatalf("unexpected cancellation timestamps %+v", s)
+		}
+	case <-timeout:
+		t.Fatal("Read did not return after cancellation")
+	}
+}
 
 func TestGAMAdapterReadsMachinesAndManagementStatus(t *testing.T) {
 	const token = "test-token"
@@ -81,8 +171,8 @@ func TestGAMAdapterDoesNotInferStatusFromMachineSuccess(t *testing.T) {
 	}
 	defer api.Close()
 	snapshot := api.Read(context.Background())
-	if len(snapshot.Machines) != 1 {
-		t.Fatalf("machines = %+v", snapshot.Machines)
+	if snapshot.MachineError != "" || snapshot.MachinesAt.IsZero() || len(snapshot.Machines) != 1 {
+		t.Fatalf("missing successful machine result: %+v", snapshot)
 	}
 	if snapshot.Status.Service != Unknown || snapshot.Status.LocalAPI != Unavailable || snapshot.Status.Tunnel != Unknown {
 		t.Fatalf("machine success inferred connection: %+v", snapshot.Status)
@@ -159,7 +249,10 @@ func TestGAMAdapterSeparatesMachineFailureAndRedactsListener(t *testing.T) {
 	if s.Status.CurrentError != "" || s.Status.LocalAddress != "[REDACTED]:43123" || s.Status.LocalAPI != Connected {
 		t.Fatal("machine failure affected the management result or leaked the listener credential")
 	}
-	if s.MachineError == "" || s.MachineError != s.Status.LastError || s.Status.LastErrorAt.IsZero() || strings.Contains(s.MachineError, token) || strings.Contains(s.MachineError, "private-response-detail") {
+	if s.Status.LastErrorAt.IsZero() || !s.MachinesAt.IsZero() {
+		t.Fatal("unexpected machine failure timestamps")
+	}
+	if s.MachineError == "" || s.MachineError != s.Status.LastError || strings.Contains(s.MachineError, token) || strings.Contains(s.MachineError, "private-response-detail") {
 		t.Fatal("missing or unsafe machine error")
 	}
 }

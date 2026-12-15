@@ -321,7 +321,8 @@ in the session profile and excludes it from `ProfileInfo`, UI snapshots, logs
 and preferences. Remote profiles require manual configuration over HTTPS.
 
 Each [Workbench refresh](../workbench/README.md#监控与刷新) reads
-`GET /v1/management/status` and `GET /v1/machines` in sequence. The interval
+`GET /v1/management/status` and `GET /v1/machines` concurrently. Refreshes run
+one at a time and publish a single result after both requests finish. The interval
 can be 2, 5, 10, 30 or 60 seconds. Manual mode (`0`) disables periodic reads
 but still refreshes on connection, after machine actions and on `Ctrl+R`.
 If one request fails, the monitor shows a partial failure and the successful
