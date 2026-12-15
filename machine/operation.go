@@ -404,8 +404,13 @@ func readOperationOutput(file string, offset int64, limit int, terminal bool) (c
 	if err != nil {
 		return OutputChunk{}, err
 	}
-	if offset > info.Size() {
+	size := info.Size()
+	if offset > size {
 		return OutputChunk{}, errors.New("offset beyond output")
+	}
+	// An empty ReadAt would hide read errors on non-regular files.
+	if info.Mode().IsRegular() {
+		limit = int(min(int64(limit), size-offset))
 	}
 	buf := make([]byte, limit)
 	n, err := f.ReadAt(buf, offset)
@@ -413,7 +418,7 @@ func readOperationOutput(file string, offset int64, limit int, terminal bool) (c
 		return OutputChunk{}, err
 	}
 	next := offset + int64(n)
-	return OutputChunk{Data: buf[:n], NextOffset: next, Complete: terminal && next >= info.Size()}, nil
+	return OutputChunk{Data: buf[:n], NextOffset: next, Complete: terminal && next >= size}, nil
 }
 
 type limitedOperationWriter struct {
