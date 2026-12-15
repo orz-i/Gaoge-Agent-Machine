@@ -133,7 +133,11 @@ func (c *Client) json(ctx context.Context, method, path string, body, result any
 		_, err = io.Copy(io.Discard, resp.Body)
 		return err
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(result)
+	r := io.LimitReader(resp.Body, maxJSONResponseBytes)
+	if chunk, ok := result.(*v1.OutputChunk); ok {
+		return decodeOutput(r, chunk)
+	}
+	return json.NewDecoder(r).Decode(result)
 }
 
 func segment(s string) string                  { return url.PathEscape(s) }
