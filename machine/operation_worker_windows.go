@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -354,5 +355,36 @@ func readFileShared(file string) (data []byte, err error) {
 	}
 	f := os.NewFile(uintptr(h), file)
 	defer func() { err = errors.Join(err, f.Close()) }()
-	return io.ReadAll(f)
+	// Most receipts fit in the first buffer. Avoid an extra metadata query
+	// for them, but keep reading until EOF even after a short read.
+	data = make([]byte, 0, bytes.MinRead)
+	for len(data) < cap(data) {
+		n, readErr := f.Read(data[len(data):cap(data)])
+		data = data[:len(data)+n]
+		if readErr == io.EOF {
+			return data, nil
+		}
+		if readErr != nil {
+			return data, readErr
+		}
+	}
+	// Query the open handle, since the name may already refer to a newer
+	// record. Failure to get a size hint must not prevent a successful read.
+	var info windows.ByHandleFileInformation
+	var size uint32
+	if err := windows.GetFileInformationByHandle(h, &info); err == nil && info.FileSizeHigh == 0 {
+		size = info.FileSizeLow
+	}
+	return readSharedRemainder(f, data, size)
+}
+
+func readSharedRemainder(r io.Reader, prefix []byte, size uint32) ([]byte, error) {
+	// Twice the input limit accommodates base64 stdin and metadata. Bound
+	// only the allocation hint: the record can grow or shrink before EOF.
+	buf := bytes.NewBuffer(prefix)
+	if size > uint32(len(prefix)) && size <= 2*MaxOperationInput {
+		buf.Grow(int(size) - len(prefix) + bytes.MinRead) // room for the EOF probe
+	}
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
 }
