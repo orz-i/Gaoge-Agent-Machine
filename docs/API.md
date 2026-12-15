@@ -248,13 +248,21 @@ gam daemon start
 gam daemon restart
 ```
 
-For the Workbench's default automatic discovery, use the default state directory:
-run `gam connect --local-only --workspace DIR` from the portable bundle, then open
-`gam-workbench.exe`. Keep the terminal open for foreground operation, or explicitly
-add `--daemon` to install the background service. The Workbench verifies the private
-state in `os.UserConfigDir()/gam` automatically; “重新发现本机 GAM” retries discovery
-if the service starts later. A custom `--state-dir` requires a manually configured
-workbench connection. Service installation and start/stop/restart remain CLI actions.
+For the [Windows Workbench](../workbench/README.md#本机发现与管理状态), open
+PowerShell in the extracted bundle and run
+`.\gam.exe connect --local-only --workspace DIR`. Keep the terminal open and
+launch `gam-workbench.exe`. By default the Workbench discovers
+the service in `os.UserConfigDir()/gam` at startup. For a custom `--state-dir`,
+open “连接” and use “选择目录…” or enter the same absolute path. Click
+“重新发现本机 GAM” to verify the current entry even before saving it. This also
+works if the service starts later or startup discovery is off. No manual token
+entry is needed. Service installation and start/stop/restart remain CLI actions.
+
+“保存偏好” saves only `state_dir`, `auto_discover` and `refresh_seconds` to the
+private per-user file `os.UserConfigDir()/gam-workbench/preferences.json`.
+The interval takes effect immediately. “恢复默认” saves an empty path (default
+directory), startup discovery enabled and a 5-second interval. Neither action
+replaces the current connection or runs discovery.
 
 Local-only uses the same authenticated loopback API, trusted workspace,
 operation workers, private `management.json`, and `local-management-token` as
@@ -300,7 +308,28 @@ not terminate process names, PID trees, or detached operation workers.
 
 Authenticated `GET /v1/management/status` returns `v1.ConnectStatus` when the connect status provider is configured. `process_running`, `local_api.listening`, and `tunnel_state` are independent facts. Tunnel states are `connecting`, `connected` (only after the WebSocket handshake), `disconnected` (after loss before reconnect), and `stopped` (local-only mode or cancellation/shutdown).
 
-The Go client exposes `Client.ManagementStatus(ctx)` through its normal bearer request path; non-2xx responses return `*client.APIError`. The Workbench attempts discovery in `os.UserConfigDir()/gam` on startup, with an explicit “重新发现本机 GAM” action to retry. Discovery checks the private state directory and uses `connectstate.LoadRuntime` for `<state-dir>/management.json` and `connectstate.LoadToken` for `<state-dir>/local-management-token`. It requires version 1, a running process, a listening literal loopback IP with a nonzero port, and an authenticated live response matching `instance_id`, `pid`, `started_at`, and the saved listener address. Stopped, stale, malformed, missing or non-private state fails closed to the normal setup/empty state. The token stays in the session-only profile and never enters `ProfileInfo`, UI snapshots, logs or workbench persistence. Discovery never reads `<state-dir>/tunnel-credentials.json`; remote profiles are manually configured and HTTPS-only.
+The Go client exposes `Client.ManagementStatus(ctx)` through its normal bearer
+request path. Non-2xx responses return `*client.APIError`. Workbench discovery
+checks the private state directory and uses `connectstate.LoadRuntime` for
+`<state-dir>/management.json` and `connectstate.LoadToken` for
+`<state-dir>/local-management-token`. It requires version 1, a running process,
+a listening literal loopback IP with a nonzero port, and an authenticated live
+response matching `instance_id`, `pid`, `started_at` and the saved listener
+address. Failed verification leaves any current connection in place. Discovery
+never reads `<state-dir>/tunnel-credentials.json`. The Workbench keeps the token
+in the session profile and excludes it from `ProfileInfo`, UI snapshots, logs
+and preferences. Remote profiles require manual configuration over HTTPS.
+
+Each [Workbench refresh](../workbench/README.md#监控与刷新) reads
+`GET /v1/management/status` and `GET /v1/machines` in sequence. The interval
+can be 2, 5, 10, 30 or 60 seconds. Manual mode (`0`) disables periodic reads
+but still refreshes on connection, after machine actions and on `Ctrl+R`.
+If one request fails, the monitor shows a partial failure and the successful
+result. Each failed or partially failed refresh counts once toward consecutive
+failures. A successful pair resets the count even if the tunnel reports
+`stopped`. History holds the last 30 completed refreshes in memory for the
+current connection. Replacing or ending the connection clears that history
+and discards late results.
 
 Pairing posts `pairingToken`, optional `name`, `hostname`, host `os`, `arch`, `defaultShell`, configured `backends` and current `machines` to `/api/v1/machines/tunnel/pair`. Each machine reports its identity, backend, state and capabilities. The Gaoge `data` envelope supplies the node identity, tunnel token, and connection path. The client then opens WSS using `Authorization: Bearer <tunnelToken>` and `X-GAM-Node-ID`. HTTP/WS requires a literal loopback address or explicit `--allow-insecure-http` for testing. Pairing never follows redirects.
 

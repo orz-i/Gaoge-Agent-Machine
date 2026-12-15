@@ -3,23 +3,58 @@ GAM workbench portable Windows bundle
 Extract the entire ZIP into a user-writable directory.
 Keep gam-workbench.exe, gam.exe, ghostty-vt.dll, licenses/ and BUNDLE.json together.
 
-First run (PowerShell in the extracted bundle):
+First run
+In PowerShell, run this command from the extracted bundle with the path to
+an existing trusted workspace.
   .\gam.exe connect --local-only --workspace 'D:\trusted-workspace'
-Replace the example with an existing trusted workspace. Keep this foreground
-CLI terminal open, then open gam-workbench.exe for automatic local discovery.
-If the window was opened first, click 重新发现本机 GAM after starting the CLI.
-Remote endpoints or a custom --state-dir require manual connection settings
-with the endpoint and Bearer token.
+Keep PowerShell open and start gam-workbench.exe. By default, it discovers
+the local service at startup.
+If you started the GUI first, click 重新发现本机 GAM after starting the CLI.
 
-Select a running machine with terminal capability, choose the terminal tab
-and click Open (打开终端). Close (关闭终端) ends only that PTY.
-Selection/profile changes, Disconnect and closing the window also close it.
+Connections and preferences (连接)
+For a custom --state-dir, click 选择目录… or enter its absolute path. Use
+the private GAM state directory outside the workspace. Leave the field blank
+for %APPDATA%\gam. Click 重新发现本机 GAM to try the path before saving it.
+No token entry is needed. Check the result below the button. Only successful
+verification replaces the current connection shown under 当前配置.
+For a remote service, enter a name, HTTPS base URL and token without the
+Bearer prefix, click 应用连接 and check 监控 for the result.
+
+Set startup discovery and choose manual refresh (仅手动) or an interval of
+2, 5, 10, 30 or 60 seconds. Click 保存偏好 to apply the interval now and use
+the saved directory and discovery setting on the next launch. 恢复默认 saves
+the default directory, enables startup discovery and sets a 5-second interval.
+Neither action switches connections or starts discovery.
+Only these three preferences are saved to %APPDATA%\gam-workbench\preferences.json.
+The workbench keeps profiles, tokens, refresh history and the task index in memory.
+
+Monitoring (监控)
+Press Ctrl+R to refresh management status and the machine list. Manual mode
+still refreshes on connection and after machine actions. A stopped tunnel is
+normal with --local-only. 部分请求失败 means one request failed. The other
+result remains usable. The chart and table show the last 30 completed refreshes
+for this connection. Reconnecting, disconnecting or closing the window clears them.
+
+Machines (环境)
+Press Ctrl+F to search by ID, workspace, image, backend or state. Combine words
+with spaces and use the state filter. 清空筛选 restores the full list.
+Select a running machine with terminal support, such as local, then choose
+终端 and click 打开终端. 关闭终端 closes only that PTY. Changing the selected
+machine or connection, disconnecting or closing the window also closes it.
 There is no automatic reconnection or input replay.
+
+For Docker, start GAM with a scope and a preloaded GAM guest image. For example,
+append --docker --docker-scope personal --image gaoge-agent-machine:dev to the
+command above, substituting your image. In 工作区, use 创建工作区 if needed,
+then 刷新工作区. In 环境, click 创建机器…, enter the allowed image, select a
+container workspace and set limits in cores and MiB or edit the resource JSON.
+Click 提交创建, select the new machine marked 已创建 and click 启动. Clear any
+state filter and wait for 运行中 before opening a terminal.
 
 The workbench does not launch gam.exe or an independent shell. It does not
 install or control services. Background installation (--daemon or gam daemon
-install) and start/stop/restart are explicit CLI choices; nothing runs them
-automatically. No global GUI installation, NSIS installer, update or publication
-is performed. This local build is unsigned. OS service installation/logon
+install) and start/stop/restart are explicit CLI choices. No global GUI
+installation, NSIS installer, update or publication is performed.
+This local build is unsigned. OS service installation/logon
 autostart, GUI IME, DPI and multiple displays still require Windows validation.
 See licenses/PROVENANCE.txt and BUNDLE.json.

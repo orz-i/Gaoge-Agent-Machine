@@ -12,7 +12,7 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
 |---|---|---|
 | Go CLI & Machine Server | `cmd/gam/`, `internal/server/`, `machine/` | `gam version` reports `0.4.0`. The [M6 release notes](docs/releases/v0.4.0.md) cover the native Windows preparation baseline. The latest pre-release tag is `v0.3.0-rc.3`. |
 | Protocol & Go client | `api/v1/`, `client/` | The standalone `api/` module defines the v1 wire types and embeds the [JSON Schema](api/v1/schema.json). The client provides HTTP, SSE and terminal WebSocket access. |
-| Windows Workbench | [workbench/README.md](workbench/README.md) | Native MyGo GUI for machines, workspaces, files, tasks, terminals and negotiated desktop sessions. Connects to a running GAM service. |
+| Windows Workbench | [workbench/README.md](workbench/README.md) | Native MyGo GUI with local service discovery, [monitoring](workbench/README.md#监控与刷新) and configurable refresh. Manage machines, workspaces, files, tasks, terminals and negotiated desktop sessions on a running GAM service. |
 | Container backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine or Windows 11 WSL Containers. WSLC runs without Docker Desktop. |
 | Computer sessions | [docs/COMPUTER.md](docs/COMPUTER.md) | Local Chromium, opt-in Windows (UIA) and macOS 14+ (AX) host desktops, and private Xvfb sessions with Tk or restricted IDLE on Docker Linux. See the [M7 plan](docs/PLAN.md#10-m7-语义计算能力v05-规划) for remaining v0.5 work. |
 
