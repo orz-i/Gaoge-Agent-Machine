@@ -597,18 +597,17 @@ func TestOperationContinueOnErrorCancel(t *testing.T) {
 	}
 }
 
-func TestOperationBatchSubmissionIdempotency(t *testing.T) {
-	t.Parallel()
+func seedCompletedOperation(t testing.TB, id string, req OperationRequest) (*Operations, string, OperationReceipt) {
+	t.Helper()
 	store, err := OpenOperations(OperationConfig{Workspace: t.TempDir(), StateDir: filepath.Join(t.TempDir(), "state")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := OperationRequest{Commands: []Command{{Args: []string{"first"}}, {Args: []string{"second"}, Dir: "sub"}}, TimeoutMS: 1000, Input: []byte("input")}
 	normalized, err := normalizeOperation(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := store.dir("batch")
+	dir, err := store.dir(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,14 +618,22 @@ func TestOperationBatchSubmissionIdempotency(t *testing.T) {
 	if err := writeJSON(filepath.Join(dir, "request.json"), record); err != nil {
 		t.Fatal(err)
 	}
-	receipt := OperationReceipt{ID: "batch", State: OperationSucceeded, AcceptedAt: time.Now().UTC()}
+	receipt := OperationReceipt{ID: id, MachineID: store.machineID, Generation: store.generation, State: OperationSucceeded, AcceptedAt: time.Now().UTC()}
 	if err := writeJSON(filepath.Join(dir, "receipt.json"), receipt); err != nil {
 		t.Fatal(err)
 	}
+	return store, dir, receipt
+}
+
+func TestOperationBatchSubmissionIdempotency(t *testing.T) {
+	t.Parallel()
+	req := OperationRequest{Commands: []Command{{Args: []string{"first"}}, {Args: []string{"second"}, Dir: "sub"}}, TimeoutMS: 1000, Input: []byte("input")}
+	store, _, receipt := seedCompletedOperation(t, "batch", req)
 	if got, err := store.Submit(context.Background(), "batch", req); err != nil || !got.AcceptedAt.Equal(receipt.AcceptedAt) || got.State != OperationSucceeded {
 		t.Fatalf("duplicate submission: %+v, %v", got, err)
 	}
 	for _, change := range []func(*OperationRequest){
+		func(r *OperationRequest) { r.Input = []byte("other") },
 		func(r *OperationRequest) { r.TimeoutMS++ },
 		func(r *OperationRequest) { r.ContinueOnError = true },
 		func(r *OperationRequest) { r.Commands[1].Args = []string{"changed"} },
@@ -638,5 +645,40 @@ func TestOperationBatchSubmissionIdempotency(t *testing.T) {
 		if _, err := store.Submit(context.Background(), "batch", changed); !errors.Is(err, ErrOperationConflict) {
 			t.Fatalf("changed batch reused operation ID: %v", err)
 		}
+	}
+}
+
+func TestOperationRevalidatesStoredRequest(t *testing.T) {
+	t.Parallel()
+	const id = "done"
+	req := OperationRequest{Command: Command{Args: []string{"program"}}}
+	store, dir, _ := seedCompletedOperation(t, id, req)
+	if got, err := store.Submit(t.Context(), id, req); err != nil || got.State != OperationSucceeded {
+		t.Fatalf("duplicate Submit: %+v, %v", got, err)
+	}
+	file := filepath.Join(dir, "request.json")
+	if err := writeJSON(file, operationRecord{MachineID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Submit(t.Context(), id, req); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("Submit on different machine: %v", err)
+	}
+	if _, err := store.Query(id); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("Query on different machine: %v", err)
+	}
+	if _, err := store.ReadOutput(id, "stdout", 0, 1); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("ReadOutput on different machine: %v", err)
+	}
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Submit(t.Context(), id, req); !errors.Is(err, ErrOperationUnknown) || got.State != OperationUnknown {
+		t.Fatalf("Submit with corrupt request: %+v, %v", got, err)
+	}
+	if got, err := store.Query(id); err != nil || got.State != OperationUnknown {
+		t.Fatalf("Query with corrupt request: %+v, %v", got, err)
+	}
+	if got, err := store.ReadOutput(id, "stdout", 0, 1); err != nil || got.Complete {
+		t.Fatalf("ReadOutput with corrupt request: %+v, %v", got, err)
 	}
 }

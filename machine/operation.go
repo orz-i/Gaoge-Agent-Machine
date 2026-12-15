@@ -292,7 +292,7 @@ func unknownReceipt(id string, r OperationReceipt, err error) OperationReceipt {
 	return r
 }
 
-func (s *Operations) Query(id string) (receipt OperationReceipt, err error) {
+func (s *Operations) Query(id string) (OperationReceipt, error) {
 	dir, err := s.dir(id)
 	if err != nil {
 		return OperationReceipt{}, err
@@ -306,7 +306,11 @@ func (s *Operations) Query(id string) (receipt OperationReceipt, err error) {
 		}
 		return unknownReceipt(id, OperationReceipt{}, err), nil
 	}
-	var r OperationReceipt
+	return s.queryReceipt(id, dir)
+}
+
+// queryReceipt requires the caller to have validated the stored request in this call.
+func (s *Operations) queryReceipt(id, dir string) (r OperationReceipt, err error) {
 	file := filepath.Join(dir, "receipt.json")
 	if err = readJSON(file, &r); err != nil {
 		return unknownReceipt(id, r, err), nil

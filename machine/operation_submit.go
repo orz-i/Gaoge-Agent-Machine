@@ -55,7 +55,7 @@ func (s *Operations) existingOperation(id, dir string, record operationRecord) (
 	if !sameOperationRecord(old, record) {
 		return OperationReceipt{}, ErrOperationConflict
 	}
-	return s.Query(id)
+	return s.queryReceipt(id, dir)
 }
 
 func (s *Operations) submitNewOperation(ctx context.Context, id, dir string, record operationRecord) (receipt OperationReceipt, err error) {
