@@ -42,9 +42,6 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return s.readReceipt(r.Context(), m, id)
 	}
 	readOutput := func(stream string, offset int64, limit int) (machine.OutputChunk, error) {
-		if m.Backend != "local" {
-			limit = eventChunkSize
-		}
 		return s.readOutput(r.Context(), m, id, stream, offset, limit)
 	}
 	// Preflight both offsets before committing SSE headers. Every local poll
@@ -179,7 +176,7 @@ func newEventSender(ctx context.Context, w http.ResponseWriter) func(string, v1.
 	}
 }
 
-// Keep at most one local read per stream. Only its last frame inherits the
+// Keep at most one read per stream. Only its last frame inherits the
 // backend's Complete flag and final offset. Alternate streams as usual.
 type eventOutput struct {
 	pending        machine.OutputChunk
@@ -215,7 +212,7 @@ func sendOutputEvents(ctx context.Context, send func(string, v1.OutputEvent) boo
 		if chunks != nil {
 			out.pending = chunks[i]
 		} else if len(out.pending.Data) == 0 {
-			// Each local read revalidates the whole request, including stdin.
+			// Each read revalidates the request and may launch a guest process.
 			// Batch only after a full frame and a known terminal receipt.
 			limit := eventChunkSize
 			if terminal && out.full {

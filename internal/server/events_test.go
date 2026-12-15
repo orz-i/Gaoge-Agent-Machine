@@ -58,24 +58,27 @@ func TestEventSenderEncodingFailure(t *testing.T) {
 }
 
 func TestEventsCompletedReconnect(t *testing.T) {
-	block := bytes.Repeat([]byte("x"), 32<<10)
+	const size = 32 << 10
+	x := bytes.Repeat([]byte("x"), size)
+	y := bytes.Repeat([]byte{0xff, 0}, size/2)
 	backend := &eventsBackend{
-		stdout: []byte("old" + string(block) + "last"),
-		stderr: []byte("aberr"),
+		stdout: []byte("old" + string(x) + string(y) + "last"),
+		stderr: []byte("ab" + string(y) + string(x) + "err"),
 	}
 	backend.receipt = machine.OperationReceipt{ID: "op", State: machine.OperationFailed, Error: "exit 7"}
 	s := &Server{docker: backend}
-	w := httptest.NewRecorder()
+	w := &firstEventWriter{afterFirst: func() {
+		if backend.maxLimit != size || backend.stdoutReads != 1 || backend.stderrReads != 1 {
+			t.Fatalf("before first flush: limit=%d stdout=%d stderr=%d", backend.maxLimit, backend.stdoutReads, backend.stderrReads)
+		}
+	}}
 	s.events(w, eventsRequest("?stdout_offset=3&stderr_offset=2"))
-	if backend.maxLimit != 32<<10 {
-		t.Fatalf("container output read limit = %d", backend.maxLimit)
+	if backend.queries != 1 || backend.stdoutReads != 2 || backend.stderrReads != 2 || backend.maxLimit > 256<<10 {
+		t.Fatalf("queries=%d stdout=%d stderr=%d limit=%d", backend.queries, backend.stdoutReads, backend.stderrReads, backend.maxLimit)
 	}
-	if backend.queries != 1 || backend.stdoutReads != 2 || backend.stderrReads != 1 {
-		t.Fatalf("queries=%d stdout=%d stderr=%d", backend.queries, backend.stdoutReads, backend.stderrReads)
-	}
-	frames := strings.Split(strings.TrimSuffix(w.Body.String(), "\n\n"), "\n\n")
-	if len(frames) != 4 {
-		t.Fatalf("got %d events, want three output chunks then a receipt", len(frames))
+	frames := strings.Split(strings.TrimSuffix(w.body.String(), "\n\n"), "\n\n")
+	if len(frames) != 7 {
+		t.Fatalf("got %d events, want six output chunks then a receipt", len(frames))
 	}
 	for i, want := range []struct {
 		stream string
@@ -83,9 +86,12 @@ func TestEventsCompletedReconnect(t *testing.T) {
 		next   int64
 		done   bool
 	}{
-		{"stdout", block, 3 + 32<<10, false},
-		{"stderr", []byte("err"), 5, true},
-		{"stdout", []byte("last"), 7 + 32<<10, true},
+		{"stdout", x, 3 + size, false},
+		{"stderr", y, 2 + size, false},
+		{"stdout", y, 3 + 2*size, false},
+		{"stderr", x, 2 + 2*size, false},
+		{"stdout", []byte("last"), 7 + 2*size, true},
+		{"stderr", []byte("err"), 5 + 2*size, true},
 	} {
 		payload, ok := strings.CutPrefix(frames[i], "event: output\ndata: ")
 		var e v1.OutputEvent
@@ -94,8 +100,8 @@ func TestEventsCompletedReconnect(t *testing.T) {
 			t.Fatalf("unexpected output frame %d for %s", i, want.stream)
 		}
 	}
-	if !strings.HasPrefix(frames[3], "event: receipt\n") || !strings.Contains(frames[3], `"error":"exit 7"`) {
-		t.Fatalf("missing failed receipt: %s", frames[3])
+	if !strings.HasPrefix(frames[6], "event: receipt\n") || !strings.Contains(frames[6], `"error":"exit 7"`) {
+		t.Fatalf("missing failed receipt: %s", frames[6])
 	}
 }
 
