@@ -2,12 +2,9 @@ package tunnel
 
 import (
 	"context"
-	"encoding/binary"
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 type responseWriter struct {
@@ -78,12 +75,7 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 			return n, err
 		}
 		size := min(len(p), MaxChunkBytes)
-		frame := make([]byte, 3+len(w.id)+size)
-		frame[0] = 2
-		binary.BigEndian.PutUint16(frame[1:3], uint16(len(w.id)))
-		copy(frame[3:], w.id)
-		copy(frame[3+len(w.id):], p[:size])
-		if w.err = w.connection.write(websocket.BinaryMessage, frame, w.deadline); w.err != nil {
+		if w.err = w.connection.writeChunk(2, w.id, p[:size], w.deadline); w.err != nil {
 			return n, w.err
 		}
 		n += size

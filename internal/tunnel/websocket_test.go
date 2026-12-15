@@ -162,6 +162,33 @@ func TestTunnelWSFramingAndAutoDetection(t *testing.T) {
 	readWSControl(t, conn, "ws_close", 1000)
 }
 
+func TestTunnelResponseWriteDeadline(t *testing.T) {
+	// A small chunk flushes on Close, while a large one hits the socket during Write.
+	for _, size := range []int{1, MaxChunkBytes} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				if err := http.NewResponseController(w).SetWriteDeadline(time.Unix(1, 0)); err != nil {
+					t.Error(err)
+					return
+				}
+				n, err := w.Write(make([]byte, size))
+				var netErr net.Error
+				if n != 0 || !errors.As(err, &netErr) || !netErr.Timeout() || r.Context().Err() == nil {
+					t.Errorf("expired write returned (%d, %v), request context: %v", n, err, r.Context().Err())
+				}
+			})
+			conn := wsTransportFixture(t, Config{Handler: handler})
+			writeWSControl(t, conn, controlFrame{Type: "req_start", StreamID: "deadline", Method: "GET", Path: "/v1/test"})
+			readWSControl(t, conn, "res_start", http.StatusOK)
+			var netErr net.Error
+			if _, _, err := conn.ReadMessage(); err == nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+				t.Errorf("expected connection to close on failed write, got %v", err)
+			}
+		})
+	}
+}
+
 func TestTunnelWSFailuresAreIsolatedAndSanitized(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

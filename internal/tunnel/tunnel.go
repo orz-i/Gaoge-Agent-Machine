@@ -143,6 +143,7 @@ type connection struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	writeMu sync.Mutex
+	prefix  [3]byte // Binary chunk prefix, reused under writeMu.
 	mu      sync.Mutex
 	streams map[string]*requestStream
 	duplex  map[string]*wsStream
@@ -326,7 +327,7 @@ func decodeChunkLimit(data []byte, kind byte, limit int) (string, []byte, error)
 	return string(data[3 : 3+n]), data[3+n:], nil
 }
 
-func (s *connection) write(kind int, data []byte, deadline time.Time) error {
+func (s *connection) write(deadline time.Time, writeMessage func() error) error {
 	s.writeMu.Lock()
 	if deadline.IsZero() || deadline.After(time.Now().Add(writeTimeout)) {
 		deadline = time.Now().Add(writeTimeout)
@@ -336,7 +337,7 @@ func (s *connection) write(kind int, data []byte, deadline time.Time) error {
 		err = s.conn.SetWriteDeadline(deadline)
 	}
 	if err == nil {
-		err = s.conn.WriteMessage(kind, data)
+		err = writeMessage()
 	}
 	s.writeMu.Unlock()
 	if err != nil {
@@ -344,6 +345,28 @@ func (s *connection) write(kind int, data []byte, deadline time.Time) error {
 		closeTunnelConnection(s.conn)
 	}
 	return err
+}
+
+func (s *connection) writeChunk(kind byte, id string, data []byte, deadline time.Time) error {
+	return s.write(deadline, func() error {
+		w, err := s.conn.NextWriter(websocket.BinaryMessage)
+		if err != nil {
+			return err
+		}
+		s.prefix[0] = kind
+		binary.BigEndian.PutUint16(s.prefix[1:], uint16(len(id)))
+		if _, err = w.Write(s.prefix[:]); err == nil {
+			_, err = io.WriteString(w, id)
+		}
+		if err == nil {
+			_, err = w.Write(data)
+		}
+		// Close flushes the message and may be the first write to the socket.
+		if closeErr := w.Close(); err == nil {
+			err = closeErr
+		}
+		return err
+	})
 }
 
 func (s *connection) writeControl(kind int, data []byte) error {
@@ -362,7 +385,9 @@ func (s *connection) send(value any, deadline time.Time) error {
 	if err != nil {
 		return err
 	}
-	return s.write(websocket.TextMessage, data, deadline)
+	return s.write(deadline, func() error {
+		return s.conn.WriteMessage(websocket.TextMessage, data)
+	})
 }
 
 func (s *connection) stream(id string) *requestStream {

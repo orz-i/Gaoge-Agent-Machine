@@ -2,7 +2,6 @@ package tunnel
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"net/http"
 	"sync"
@@ -191,12 +190,7 @@ func (s *wsStream) WriteMessage(kind int, data []byte) error {
 	if !s.ready {
 		return errors.New("tunnel WebSocket stream is not ready")
 	}
-	frame := make([]byte, 3+len(s.id)+len(data))
-	frame[0] = chunkKind
-	binary.BigEndian.PutUint16(frame[1:3], uint16(len(s.id)))
-	copy(frame[3:], s.id)
-	copy(frame[3+len(s.id):], data)
-	return s.connection.write(websocket.BinaryMessage, frame, time.Time{})
+	return s.connection.writeChunk(chunkKind, s.id, data, time.Time{})
 }
 
 func (s *wsStream) Close() error {
