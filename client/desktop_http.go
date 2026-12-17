@@ -48,6 +48,8 @@ type desktopRequest struct {
 	message       any
 	token         string
 	authorization string
+	tokenHeader   string
+	authHeader    string
 	wantStatus    int
 	png           bool
 }
@@ -73,9 +75,17 @@ func (r desktopRequest) prepare(ctx context.Context, c *Client) (*http.Request, 
 		return nil, errors.New("invalid desktop request path")
 	}
 	req.GetBody = nil
+	tokenHeader := r.tokenHeader
+	if tokenHeader == "" {
+		tokenHeader = v1.DesktopControlTokenHeader
+	}
+	authHeader := r.authHeader
+	if authHeader == "" {
+		authHeader = desktopauth.AuthorizationHeader
+	}
 	for name, value := range map[string]string{
-		v1.ContentDigestHeader: digest, v1.DesktopControlTokenHeader: r.token,
-		desktopauth.AuthorizationHeader: r.authorization,
+		v1.ContentDigestHeader: digest, tokenHeader: r.token,
+		authHeader: r.authorization,
 	} {
 		if value != "" {
 			req.Header.Set(name, value)
@@ -104,7 +114,8 @@ func (r desktopRequest) rejection(status int, body []byte) error {
 	}
 	// Only an explicit, validated negative receipt is evidence of non-delivery.
 	_, action := r.message.(v1.DesktopStrictAction)
-	if (action || status == http.StatusRequestTimeout || status >= 500) && api.Detail.Delivery != v1.DesktopDeliveryNotDelivered {
+	_, mobileAction := r.message.(v1.MobileStrictAction)
+	if (action || mobileAction || status == http.StatusRequestTimeout || status >= 500) && api.Detail.Delivery != v1.DesktopDeliveryNotDelivered {
 		return r.failure(api)
 	}
 	if api.Detail.Code == v1.CodeCapabilityUnavailable {
