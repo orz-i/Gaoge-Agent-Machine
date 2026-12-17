@@ -51,6 +51,38 @@
         "updated_at": { "type": "string", "format": "date-time" }
       }
     },
+    "LocalRoot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "path", "default", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "path": { "type": "string" },
+        "default": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "AddLocalRootRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string" },
+        "name": { "type": "string" }
+      }
+    },
+    "ListLocalRootsResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roots"],
+      "properties": {
+        "roots": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LocalRoot" }
+        }
+      }
+    },
     "Entry": {
       "type": "object",
       "additionalProperties": false,
@@ -232,9 +264,11 @@
       "required": ["id", "backend", "state", "workspace", "terminal", "browser", "desktop"],
       "properties": {
         "id": { "type": "string" },
+        "name": { "type": "string" },
         "backend": { "type": "string" },
         "state": { "$ref": "#/$defs/State" },
         "workspace": { "type": "string" },
+        "local_path": { "type": "string" },
         "image": { "type": "string" },
         "terminal": { "type": "boolean" },
         "browser": { "type": "boolean" },

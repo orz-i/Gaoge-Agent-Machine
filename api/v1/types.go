@@ -196,9 +196,11 @@ type ContainerConfig struct {
 
 type Machine struct {
 	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
 	Backend      string `json:"backend"`
 	State        State  `json:"state"`
 	Workspace    string `json:"workspace"`
+	LocalPath    string `json:"local_path,omitempty"`
 	Image        string `json:"image,omitempty"`
 	Terminal     bool   `json:"terminal"`
 	Browser      bool   `json:"browser"`
