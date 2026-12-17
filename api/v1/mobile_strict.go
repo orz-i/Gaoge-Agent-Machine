@@ -27,6 +27,10 @@ const (
 	MobilePolicyShared   = DesktopPolicyShared
 	MobilePolicyIsolated = DesktopPolicyIsolated
 
+	MobileSettingsNamespaceSystem = "system"
+	MobileSettingsNamespaceSecure = "secure"
+	MobileSettingsNamespaceGlobal = "global"
+
 	MobilePrivilegeAppSandbox       = "app_sandbox"
 	MobilePrivilegeADBShell         = "adb_shell"
 	MobilePrivilegeDeviceOwner      = "device_owner"
@@ -41,6 +45,10 @@ const (
 	MobileTextChannelKeyEventsASCII = "key_events_ascii"
 	MobileTextChannelPinnedIME      = "pinned_ime"
 	MobileTextChannelClipboardPaste = "clipboard_paste"
+
+	MobileSharedChannelAudio         = "audio"
+	MobileSharedChannelClipboard     = "clipboard"
+	MobileSharedChannelNotifications = "notifications"
 )
 
 // MobileDiscovery is the expanded mobile listing and capability response.
@@ -98,6 +106,7 @@ type MobileActionSpec struct {
 	Key         string `json:"key,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	TextChannel string `json:"textChannel,omitempty"`
+	Namespace   string `json:"namespace,omitempty"`
 }
 
 type MobileSession struct {
@@ -109,6 +118,7 @@ type MobileSession struct {
 	ObservationNeeded bool            `json:"observationNeeded,omitempty"`
 	DisplayID         string          `json:"displayId,omitempty"`
 	Displays          []MobileDisplay `json:"displays,omitempty"`
+	SharedChannels    []string        `json:"sharedChannels,omitempty"`
 	ActivePackage     string          `json:"activePackage,omitempty"`
 	Width             int             `json:"width,omitempty"`
 	Height            int             `json:"height,omitempty"`
@@ -171,6 +181,7 @@ type MobileStrictAction struct {
 	CoordSpace    string  `json:"coordSpace,omitempty"`
 	Mode          string  `json:"mode,omitempty"`
 	TextChannel   string  `json:"textChannel,omitempty"`
+	Namespace     string  `json:"namespace,omitempty"`
 	X             *int    `json:"x,omitempty"`
 	Y             *int    `json:"y,omitempty"`
 	StartX        *int    `json:"startX,omitempty"`
@@ -179,6 +190,8 @@ type MobileStrictAction struct {
 	EndY          *int    `json:"endY,omitempty"`
 	DurationMS    *int    `json:"durationMs,omitempty"`
 	Text          *string `json:"text,omitempty"`
+	SettingKey    string  `json:"settingKey,omitempty"`
+	SettingValue  *string `json:"settingValue,omitempty"`
 	Key           string  `json:"key,omitempty"`
 	PackageName   string  `json:"packageName,omitempty"`
 	WindowID      string  `json:"windowId,omitempty"`

@@ -24,6 +24,8 @@ type RuntimeFlags struct {
 	AllowDeviceOwner      bool
 	AllowSystemPrivileged bool
 	AllowInsecureTCP      bool
+	AllowVirtualDisplay   bool
+	AllowSandbox          bool
 }
 
 type Target struct {
@@ -36,10 +38,16 @@ type Target struct {
 
 type mobileGrant struct {
 	Target
-	AllowInsecureTCP bool             `json:"allowInsecureTcp,omitempty"`
-	ExpiresAt        string           `json:"expiresAt"`
-	Accepted         v1.MobileProfile `json:"accepted"`
-	expires          time.Time
+	AllowInsecureTCP    bool             `json:"allowInsecureTcp,omitempty"`
+	AllowVirtualDisplay bool             `json:"allowVirtualDisplay,omitempty"`
+	Exclusive           bool             `json:"exclusive,omitempty"`
+	AllowFiles          bool             `json:"allowFiles,omitempty"`
+	AllowTerminal       bool             `json:"allowTerminal,omitempty"`
+	AllowOperations     bool             `json:"allowOperations,omitempty"`
+	GuestSHA256         string           `json:"guestSha256,omitempty"`
+	ExpiresAt           string           `json:"expiresAt"`
+	Accepted            v1.MobileProfile `json:"accepted"`
+	expires             time.Time
 }
 
 type document struct {
@@ -159,6 +167,12 @@ func (g *mobileGrant) validate() error {
 	if err := g.Validate(); err != nil {
 		return err
 	}
+	if g.GuestSHA256 != "" && !mobileSHA256.MatchString(g.GuestSHA256) {
+		return errors.New("invalid guestSha256")
+	}
+	if (g.AllowFiles || g.AllowTerminal || g.AllowOperations) && !mobileSHA256.MatchString(g.GuestSHA256) {
+		return errors.New("sandbox grants require guestSha256")
+	}
 	if !g.Accepted.Covers(g.Accepted) {
 		return errors.New("accepted mobile profile is not supported")
 	}
@@ -181,12 +195,10 @@ func (t Target) Validate() error {
 	if !mobileMachineID.MatchString(t.MachineID) || !validTargetText(t.BuildFingerprint, 256) || !validTargetText(t.WorkerVersion, 256) || !mobileSHA256.MatchString(t.WorkerSHA256) {
 		return errors.New("invalid mobile target identity")
 	}
-	switch t.Transport {
-	case "usb", "tls_mdns", "emulator", "tcp":
-		return nil
-	default:
+	if !validMobileTransport(t.Transport) {
 		return errors.New("invalid mobile transport")
 	}
+	return nil
 }
 
 func validTargetText(text string, limit int) bool {
@@ -201,10 +213,56 @@ func validTargetText(text string, limit int) bool {
 	return true
 }
 
+func validMobileTransport(transport string) bool {
+	switch transport {
+	case "usb", "tls_mdns", "emulator", "tcp":
+		return true
+	default:
+		return false
+	}
+}
+
 func (p Policy) MayDiscover(machineID string) bool {
 	now := time.Now()
 	for _, grant := range p.devices {
 		if grant.MachineID == machineID && p.permitted(grant) && now.Before(grant.expires) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsRootDiscovery reports whether an active root grant permits discovery.
+func (p Policy) AllowsRootDiscovery(machineID string) bool {
+	if !p.flags.AllowRoot {
+		return false
+	}
+	return p.hasActiveGrant(func(grant mobileGrant) bool {
+		return grant.MachineID == machineID && grant.Accepted.PrivilegeTier == v1.MobilePrivilegeRoot
+	})
+}
+
+// AllowsVirtualDisplay reports whether an active grant permits a shared managed display.
+func (p Policy) AllowsVirtualDisplay(machineID string) bool {
+	if !p.flags.AllowVirtualDisplay {
+		return false
+	}
+	return p.hasActiveGrant(func(grant mobileGrant) bool {
+		return grant.MachineID == machineID && grant.Accepted.Target == v1.MobileTargetManaged && grant.Accepted.InputPolicy == v1.MobilePolicyShared
+	})
+}
+
+// AllowsExclusive reports whether an active grant attests an exclusive managed target.
+func (p Policy) AllowsExclusive(machineID string) bool {
+	return p.hasActiveGrant(func(grant mobileGrant) bool {
+		return grant.MachineID == machineID && grant.Accepted.Target == v1.MobileTargetManaged && grant.Accepted.InputPolicy == v1.MobilePolicyIsolated && grant.Exclusive
+	})
+}
+
+func (p Policy) hasActiveGrant(match func(mobileGrant) bool) bool {
+	now := time.Now()
+	for _, grant := range p.devices {
+		if match(grant) && p.permitted(grant) && now.Before(grant.expires) {
 			return true
 		}
 	}
@@ -246,7 +304,63 @@ func (p Policy) permitted(grant mobileGrant) bool {
 			return false
 		}
 	}
+	if grant.Accepted.Target == v1.MobileTargetManaged {
+		switch grant.Accepted.InputPolicy {
+		case v1.MobilePolicyShared:
+			if !p.flags.AllowVirtualDisplay || !grant.AllowVirtualDisplay {
+				return false
+			}
+		case v1.MobilePolicyIsolated:
+			if !grant.Exclusive {
+				return false
+			}
+		}
+	}
 	return grant.Transport != "tcp" || p.flags.AllowInsecureTCP && grant.AllowInsecureTCP
+}
+
+// SandboxAccess lists the sandbox capabilities granted to one target.
+type SandboxAccess struct {
+	Files      bool
+	Terminal   bool
+	Operations bool
+}
+
+// SandboxTarget identifies an Android target and its attested guest.
+type SandboxTarget struct {
+	MachineID        string
+	BuildFingerprint string
+	Transport        string
+	GuestSHA256      string
+}
+
+// Validate checks the identity fields used to match sandbox grants.
+func (t SandboxTarget) Validate() error {
+	if !mobileMachineID.MatchString(t.MachineID) || !validTargetText(t.BuildFingerprint, 256) || !mobileSHA256.MatchString(t.GuestSHA256) {
+		return errors.New("invalid mobile sandbox target identity")
+	}
+	if !validMobileTransport(t.Transport) {
+		return errors.New("invalid mobile transport")
+	}
+	return nil
+}
+
+// SandboxFor combines active sandbox grants that match the exact target.
+func (p Policy) SandboxFor(target SandboxTarget) SandboxAccess {
+	if !p.flags.AllowSandbox || target.Validate() != nil {
+		return SandboxAccess{}
+	}
+	now := time.Now()
+	access := SandboxAccess{}
+	for _, grant := range p.devices {
+		if grant.MachineID != target.MachineID || grant.BuildFingerprint != target.BuildFingerprint || grant.Transport != target.Transport || grant.GuestSHA256 != target.GuestSHA256 || !p.permitted(grant) || !now.Before(grant.expires) {
+			continue
+		}
+		access.Files = access.Files || grant.AllowFiles
+		access.Terminal = access.Terminal || grant.AllowTerminal
+		access.Operations = access.Operations || grant.AllowOperations
+	}
+	return access
 }
 
 func (p Policy) scope(target Target, profile v1.MobileProfile, now time.Time) (v1.MobileProfile, bool) {

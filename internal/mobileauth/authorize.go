@@ -42,6 +42,31 @@ func (p Policy) AuthorizeControl(target Target, bound v1.MobileProfile, sessionI
 	return desktopauth.VerifyControlWithDomain(ControlDomain, p.operator, target.MachineID, sessionID, req.Owner, req.ExpectedEpoch, values)
 }
 
+// AuthorizeSandbox checks both the original and current policy snapshots.
+func (p Policy) AuthorizeSandbox(target SandboxTarget, kind string) error {
+	current, err := p.source.Read(p.flags)
+	if err != nil {
+		return err
+	}
+	if !sandboxAllows(p.SandboxFor(target), kind) || !sandboxAllows(current.SandboxFor(target), kind) {
+		return errors.New("sandbox grant revoked or unavailable")
+	}
+	return nil
+}
+
+func sandboxAllows(access SandboxAccess, kind string) bool {
+	switch kind {
+	case "files":
+		return access.Files
+	case "terminal":
+		return access.Terminal
+	case "operations":
+		return access.Operations
+	default:
+		return false
+	}
+}
+
 func SignControl(privateKey ed25519.PrivateKey, machineID, sessionID, owner string, epoch uint64) (string, error) {
 	return desktopauth.SignControlWithDomain(ControlDomain, privateKey, machineID, sessionID, owner, epoch)
 }

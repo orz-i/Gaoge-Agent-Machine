@@ -782,14 +782,15 @@
       "properties": {
         "kind": { "type": "string", "enum": ["tap", "long_press", "swipe", "type", "key", "invoke", "set_value", "launch_app", "stop_app", "pm_clear", "uinput_tap", "uinput_swipe", "settings_put"] },
         "coordSpace": { "type": "string", "const": "frame" }, "key": { "type": "string", "pattern": "^(back|home|recents|enter|delete|tab|escape|space|up|down|left|right|volume_up|volume_down|wake)$" },
-        "mode": { "type": "string", "const": "accessibility" }, "textChannel": { "$ref": "#/$defs/MobileTextChannel" }
+        "mode": { "type": "string", "const": "accessibility" }, "textChannel": { "$ref": "#/$defs/MobileTextChannel" }, "namespace": { "type": "string", "enum": ["system", "secure", "global"] }
       },
       "oneOf": [
         { "properties": { "kind": { "enum": ["tap", "long_press", "swipe", "uinput_tap", "uinput_swipe"] } }, "required": ["coordSpace"], "maxProperties": 2 },
         { "properties": { "kind": { "const": "type" } }, "required": ["textChannel"], "maxProperties": 2 },
         { "properties": { "kind": { "const": "key" } }, "required": ["key"], "maxProperties": 2 },
         { "properties": { "kind": { "enum": ["invoke", "set_value"] } }, "required": ["mode"], "maxProperties": 2 },
-        { "properties": { "kind": { "enum": ["launch_app", "stop_app", "pm_clear", "settings_put"] } }, "maxProperties": 1 }
+        { "properties": { "kind": { "enum": ["launch_app", "stop_app", "pm_clear"] } }, "maxProperties": 1 },
+        { "properties": { "kind": { "const": "settings_put" } }, "required": ["namespace"], "maxProperties": 2 }
       ]
     },
     "MobileProfile": {
@@ -805,7 +806,7 @@
         "actions": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/MobileActionSpec" } }
       },
       "allOf": [
-        { "if": { "properties": { "target": { "const": "managed" } } }, "then": { "properties": { "inputPolicy": { "const": "isolated" } } }, "else": { "properties": { "inputPolicy": { "enum": ["read_only", "targeted", "shared"] } } } },
+        { "if": { "properties": { "target": { "const": "managed" } } }, "then": { "properties": { "inputPolicy": { "enum": ["shared", "isolated"] } } }, "else": { "properties": { "inputPolicy": { "enum": ["read_only", "targeted", "shared"] } } } },
         { "if": { "properties": { "inputPolicy": { "const": "read_only" } } }, "then": { "properties": { "actions": { "maxItems": 0 } } }, "else": { "properties": { "actions": { "minItems": 1 } } } },
         { "if": { "properties": { "inputPolicy": { "const": "targeted" } } }, "then": { "properties": { "observations": { "contains": { "const": "tree" } }, "actions": { "items": { "required": ["mode"] } } } }, "else": { "properties": { "actions": { "items": { "not": { "required": ["mode"] } } } } } },
         { "if": { "properties": { "inputPolicy": { "enum": ["shared", "isolated"] }, "actions": { "contains": { "properties": { "kind": { "enum": ["tap", "long_press", "swipe", "uinput_tap", "uinput_swipe"] } } } } } }, "then": { "properties": { "observations": { "contains": { "const": "screenshot" } } } } },
@@ -815,7 +816,7 @@
     "MobileSupportedProfile": {
       "$ref": "#/$defs/MobileProfile",
       "allOf": [
-        { "if": { "properties": { "target": { "const": "managed" } } }, "then": { "properties": { "inputPolicy": { "const": "isolated" } } }, "else": { "properties": { "inputPolicy": { "enum": ["read_only", "targeted", "shared"] } } } },
+        { "if": { "properties": { "target": { "const": "managed" } } }, "then": { "properties": { "inputPolicy": { "enum": ["shared", "isolated"] } } }, "else": { "properties": { "inputPolicy": { "enum": ["read_only", "targeted", "shared"] } } } },
         { "if": { "properties": { "inputPolicy": { "const": "targeted" } } }, "then": { "properties": { "observations": { "contains": { "const": "tree" } }, "actions": { "items": { "required": ["mode"] } } } }, "else": { "properties": { "actions": { "items": { "not": { "required": ["mode"] } } } } } },
         { "if": { "properties": { "inputPolicy": { "enum": ["shared", "isolated"] }, "actions": { "contains": { "properties": { "kind": { "enum": ["tap", "long_press", "swipe", "uinput_tap", "uinput_swipe"] } } } } } }, "then": { "properties": { "observations": { "contains": { "const": "screenshot" } } } } }
       ]
@@ -846,7 +847,7 @@
         "id": { "type": "string" }, "machine_id": { "type": "string" }, "kind": { "type": "string" }, "expires_at": { "type": "string", "format": "date-time" },
         "bound": { "$ref": "#/$defs/MobileSupportedProfile" }, "control": { "$ref": "#/$defs/DesktopControl" },
         "controlOwner": { "type": "string" }, "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" },
-        "displayId": { "type": "string" }, "displays": { "$ref": "#/$defs/MobileStrictDisplays" }, "activePackage": { "type": "string" },
+        "displayId": { "type": "string" }, "displays": { "$ref": "#/$defs/MobileStrictDisplays" }, "sharedChannels": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["audio", "clipboard", "notifications"] } }, "activePackage": { "type": "string" },
         "width": { "type": "integer" }, "height": { "type": "integer" }, "rotation": { "type": "integer", "anyOf": [{ "const": 0 }, { "const": 90 }, { "const": 180 }, { "const": 270 }] }, "locked": { "type": "boolean" }
       },
       "if": { "required": ["bound"] },
@@ -855,7 +856,12 @@
         "properties": { "id": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }, "machine_id": { "minLength": 1 }, "kind": { "const": "mobile" }, "expires_at": { "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$" }, "displayId": { "$ref": "#/$defs/DesktopHeaderID" }, "width": { "minimum": 1 }, "height": { "minimum": 1 } },
         "if": { "properties": { "bound": { "properties": { "inputPolicy": { "const": "read_only" } } } } },
         "then": { "properties": { "control": { "properties": { "mode": { "const": "read_only" }, "token": { "const": "" } } } }, "not": { "anyOf": [{ "required": ["controlOwner"] }, { "required": ["controlEpoch"] }, { "required": ["observationNeeded"] }] } },
-        "else": { "required": ["controlOwner", "controlEpoch"], "properties": { "controlEpoch": { "minimum": 1 } }, "oneOf": [{ "properties": { "controlOwner": { "const": "agent" }, "control": { "properties": { "mode": { "const": "agent" } } } } }, { "properties": { "controlOwner": { "const": "manual" }, "control": { "properties": { "mode": { "const": "manual" } } } } }] }
+        "else": { "required": ["controlOwner", "controlEpoch"], "properties": { "controlEpoch": { "minimum": 1 } }, "oneOf": [{ "properties": { "controlOwner": { "const": "agent" }, "control": { "properties": { "mode": { "const": "agent" } } } } }, { "properties": { "controlOwner": { "const": "manual" }, "control": { "properties": { "mode": { "const": "manual" } } } } }] },
+        "allOf": [
+          { "if": { "properties": { "bound": { "properties": { "target": { "const": "managed" }, "inputPolicy": { "const": "shared" } } } } }, "then": { "required": ["sharedChannels"], "properties": { "sharedChannels": { "minItems": 1 } } } },
+           { "if": { "properties": { "bound": { "properties": { "inputPolicy": { "const": "isolated" } } } } }, "then": { "properties": { "sharedChannels": { "maxItems": 0 } } } },
+           { "if": { "properties": { "bound": { "properties": { "target": { "const": "interactive" } } } } }, "then": { "properties": { "sharedChannels": { "maxItems": 0 } } } }
+        ]
       }
     },
     "MobileWindow": {
@@ -871,9 +877,9 @@
     "MobileStrictAction": {
       "type": "object", "additionalProperties": false, "required": ["kind", "control_token", "expectedEpoch", "observationId"],
       "properties": {
-        "kind": { "type": "string", "enum": ["tap", "long_press", "swipe", "type", "key", "invoke", "set_value", "launch_app", "stop_app", "pm_clear", "uinput_tap", "uinput_swipe", "settings_put"] }, "coordSpace": { "type": "string", "const": "frame" }, "mode": { "type": "string", "const": "accessibility" }, "textChannel": { "$ref": "#/$defs/MobileTextChannel" },
+        "kind": { "type": "string", "enum": ["tap", "long_press", "swipe", "type", "key", "invoke", "set_value", "launch_app", "stop_app", "pm_clear", "uinput_tap", "uinput_swipe", "settings_put"] }, "coordSpace": { "type": "string", "const": "frame" }, "mode": { "type": "string", "const": "accessibility" }, "textChannel": { "$ref": "#/$defs/MobileTextChannel" }, "namespace": { "type": "string", "enum": ["system", "secure", "global"] },
         "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 }, "startX": { "type": "integer", "minimum": 0 }, "startY": { "type": "integer", "minimum": 0 }, "endX": { "type": "integer", "minimum": 0 }, "endY": { "type": "integer", "minimum": 0 }, "durationMs": { "type": "integer", "minimum": 1, "maximum": 5000 },
-        "text": { "type": "string", "maxLength": 4096, "pattern": "^[^\\x00]*$" }, "key": { "type": "string", "pattern": "^(back|home|recents|enter|delete|tab|escape|space|up|down|left|right|volume_up|volume_down|wake)$" }, "packageName": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$" }, "windowId": { "$ref": "#/$defs/DesktopHeaderID" }, "ref": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "control_token": { "$ref": "#/$defs/DesktopHeaderID" }, "expectedEpoch": { "type": "integer", "minimum": 1 }, "observationId": { "$ref": "#/$defs/DesktopHeaderID" }
+        "text": { "type": "string", "maxLength": 4096, "pattern": "^[^\\x00]*$" }, "settingKey": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]{1,128}$" }, "settingValue": { "type": "string", "maxLength": 4096, "pattern": "^[^\\x00]*$", "description": "At most 4096 UTF-8 bytes and no NUL." }, "key": { "type": "string", "pattern": "^(back|home|recents|enter|delete|tab|escape|space|up|down|left|right|volume_up|volume_down|wake)$" }, "packageName": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$" }, "windowId": { "$ref": "#/$defs/DesktopHeaderID" }, "ref": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "control_token": { "$ref": "#/$defs/DesktopHeaderID" }, "expectedEpoch": { "type": "integer", "minimum": 1 }, "observationId": { "$ref": "#/$defs/DesktopHeaderID" }
       },
       "oneOf": [
         { "properties": { "kind": { "enum": ["tap", "uinput_tap"] } }, "required": ["coordSpace", "x", "y"], "maxProperties": 7 },
@@ -884,7 +890,7 @@
         { "properties": { "kind": { "const": "invoke" } }, "required": ["mode", "windowId", "ref"], "maxProperties": 7 },
         { "properties": { "kind": { "const": "set_value" } }, "required": ["mode", "windowId", "ref", "text"], "maxProperties": 8 },
         { "properties": { "kind": { "enum": ["launch_app", "stop_app", "pm_clear"] } }, "required": ["packageName"], "maxProperties": 5 },
-        { "properties": { "kind": { "const": "settings_put" } }, "maxProperties": 4 }
+        { "properties": { "kind": { "const": "settings_put" } }, "required": ["namespace", "settingKey", "settingValue"], "maxProperties": 7 }
       ]
     },
     "MobileSnapshot": {

@@ -126,7 +126,7 @@ func (s MobileSession) validateObservation(id, displayID string, width, height, 
 }
 
 func (a MobileStrictAction) Spec() MobileActionSpec {
-	return MobileActionSpec{Kind: a.Kind, CoordSpace: a.CoordSpace, Mode: a.Mode, TextChannel: a.TextChannel, Key: a.Key}
+	return MobileActionSpec{Kind: a.Kind, CoordSpace: a.CoordSpace, Mode: a.Mode, TextChannel: a.TextChannel, Key: a.Key, Namespace: a.Namespace}
 }
 
 func (a MobileStrictAction) Validate() error {
@@ -134,6 +134,9 @@ func (a MobileStrictAction) Validate() error {
 		return errors.New("mobile action requires control_token, expectedEpoch and observationId")
 	}
 	if err := a.Spec().Validate(); err != nil {
+		return err
+	}
+	if err := a.validateMobileSettings(); err != nil {
 		return err
 	}
 	if err := a.validateArguments(); err != nil {
@@ -153,6 +156,22 @@ func (a MobileStrictAction) validateArguments() error {
 	default:
 		return a.rejectMobileCoordinates()
 	}
+}
+
+func (a MobileStrictAction) validateMobileSettings() error {
+	if a.Kind != "settings_put" {
+		if a.Namespace != "" || a.SettingKey != "" || a.SettingValue != nil {
+			return errors.New("unexpected mobile settings arguments")
+		}
+		return nil
+	}
+	if !mobileSettingKey.MatchString(a.SettingKey) {
+		return errors.New("mobile settings action requires a valid settingKey")
+	}
+	if a.SettingValue == nil || !validMobileActionText(*a.SettingValue) {
+		return errors.New("mobile settings action requires settingValue at most 4096 UTF-8 bytes without NUL")
+	}
+	return nil
 }
 
 func (a MobileStrictAction) validateMobileTap() error {
@@ -221,10 +240,14 @@ func (a MobileStrictAction) validateMobileText() error {
 	} else if a.Text != nil {
 		return errors.New("unexpected mobile text")
 	}
-	if a.Text != nil && (len(*a.Text) > 4096 || !utf8.ValidString(*a.Text) || strings.ContainsRune(*a.Text, 0)) {
+	if a.Text != nil && !validMobileActionText(*a.Text) {
 		return errors.New("mobile text must be at most 4096 UTF-8 bytes without NUL")
 	}
 	return nil
+}
+
+func validMobileActionText(text string) bool {
+	return len(text) <= 4096 && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
 }
 
 func (a MobileStrictAction) validateMobilePackage() error {

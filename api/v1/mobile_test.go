@@ -59,6 +59,13 @@ func mobileSession(profile v1.MobileProfile) v1.MobileSession {
 		session.ControlEpoch = 1
 		session.ObservationNeeded = true
 	}
+	if profile.Target == v1.MobileTargetManaged && profile.InputPolicy == v1.MobilePolicyShared {
+		session.SharedChannels = []string{
+			v1.MobileSharedChannelAudio,
+			v1.MobileSharedChannelClipboard,
+			v1.MobileSharedChannelNotifications,
+		}
+	}
 	return session
 }
 
@@ -118,12 +125,52 @@ func TestMobileProfilesRequireExactPrivilegeAndPackageScope(t *testing.T) {
 	}
 }
 
+func TestMobileTargetInputPolicySupport(t *testing.T) {
+	t.Parallel()
+	managedShared := mobileManagedProfile()
+	managedShared.InputPolicy = v1.MobilePolicyShared
+	interactiveShared := managedShared
+	interactiveShared.Target = v1.MobileTargetInteractive
+	interactiveTargeted := interactiveShared
+	interactiveTargeted.InputPolicy = v1.MobilePolicyTargeted
+	interactiveTargeted.Observations = []string{v1.MobileObservationScreenshot, v1.MobileObservationWindows, v1.MobileObservationTree}
+	interactiveTargeted.Actions = []v1.MobileActionSpec{{Kind: "invoke", Mode: "accessibility"}}
+	managedTargeted := interactiveTargeted
+	managedTargeted.Target = v1.MobileTargetManaged
+	managedReadOnly := managedShared
+	managedReadOnly.InputPolicy = v1.MobilePolicyReadOnly
+	managedReadOnly.Actions = []v1.MobileActionSpec{}
+	interactiveIsolated := interactiveShared
+	interactiveIsolated.InputPolicy = v1.MobilePolicyIsolated
+	for _, test := range []struct {
+		name    string
+		profile v1.MobileProfile
+		support bool
+	}{
+		{name: "managed isolated", profile: mobileManagedProfile(), support: true},
+		{name: "managed shared", profile: managedShared, support: true},
+		{name: "managed read only", profile: managedReadOnly},
+		{name: "managed targeted", profile: managedTargeted},
+		{name: "interactive shared", profile: interactiveShared, support: true},
+		{name: "interactive targeted", profile: interactiveTargeted, support: true},
+		{name: "interactive read only", profile: mobileInteractiveReadOnly(), support: true},
+		{name: "interactive isolated", profile: interactiveIsolated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.profile.Covers(test.profile); got != test.support {
+				t.Fatalf("profile supported = %v, want %v", got, test.support)
+			}
+		})
+	}
+}
+
 func TestMobileActionsAndObservationMetadata(t *testing.T) {
 	t.Parallel()
 	profile := mobileManagedProfile()
 	zero := 0
 	one := 1
 	text := ""
+	settingValue := "0"
 	valid := []v1.MobileStrictAction{
 		{Kind: "tap", CoordSpace: "frame", X: &zero, Y: &one, ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
 		{Kind: "long_press", CoordSpace: "frame", X: &zero, Y: &one, DurationMS: new(500), ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
@@ -133,6 +180,7 @@ func TestMobileActionsAndObservationMetadata(t *testing.T) {
 		{Kind: "invoke", Mode: "accessibility", WindowID: "window-1", Ref: "element-1", ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
 		{Kind: "set_value", Mode: "accessibility", WindowID: "window-1", Ref: "element-1", Text: &text, ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
 		{Kind: "launch_app", PackageName: "com.example.app", ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSystem, SettingKey: "screen_brightness", SettingValue: &settingValue, ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
 	}
 	for _, action := range valid {
 		if err := action.Validate(); err != nil {
@@ -147,6 +195,13 @@ func TestMobileActionsAndObservationMetadata(t *testing.T) {
 		{Kind: "key", Key: "ctrl+x", ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
 		{Kind: "set_value", Mode: "accessibility", WindowID: "window-1", Ref: "element-1", ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
 		{Kind: "launch_app", PackageName: "../bad", ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "settings_put", Namespace: "bad", SettingKey: "screen_brightness", SettingValue: &settingValue, ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSystem, SettingKey: "bad/key", SettingValue: &settingValue, ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSecure, SettingKey: "key", ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceGlobal, SettingKey: "key", SettingValue: new(strings.Repeat("x", 4097)), ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceGlobal, SettingKey: "key", SettingValue: new(string([]byte{0xff})), ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceGlobal, SettingKey: "key", SettingValue: new("x\x00y"), ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
+		{Kind: "tap", CoordSpace: "frame", X: &zero, Y: &one, SettingKey: "unexpected", ControlToken: "lease-1", ExpectedEpoch: 1, ObservationID: "observation-1"},
 	} {
 		if err := action.Validate(); err == nil {
 			t.Errorf("accepted invalid action %+v", action)
@@ -174,6 +229,83 @@ func TestMobileActionsAndObservationMetadata(t *testing.T) {
 	frame.Rotation = 90
 	if !errors.Is(frame.ValidateFor(session), v1.ErrOrientationChanged) {
 		t.Fatalf("rotation change was not stale: %v", frame.ValidateFor(session))
+	}
+}
+
+func TestMobileSettingsNamespaceIsPinnedInProfiles(t *testing.T) {
+	t.Parallel()
+	system := v1.MobileActionSpec{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSystem}
+	secure := v1.MobileActionSpec{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSecure}
+	profile := mobileManagedProfile()
+	profile.PrivilegeTier = v1.MobilePrivilegeRoot
+	profile.Actions = []v1.MobileActionSpec{system}
+	if !profile.Covers(profile) {
+		t.Fatal("valid root settings_put profile was unsupported")
+	}
+	require := profile
+	require.Actions = []v1.MobileActionSpec{secure}
+	if profile.Covers(require) {
+		t.Fatal("settings_put namespace was not pinned")
+	}
+	for _, action := range []v1.MobileActionSpec{
+		{Kind: "settings_put"},
+		{Kind: "settings_put", Namespace: "bad"},
+		{Kind: "tap", CoordSpace: "frame", Namespace: v1.MobileSettingsNamespaceSystem},
+	} {
+		if err := action.Validate(); err == nil {
+			t.Errorf("accepted invalid mobile action specification %+v", action)
+		}
+	}
+}
+
+func TestMobileSharedChannelsMatchSessionPolicy(t *testing.T) {
+	t.Parallel()
+	shared := mobileManagedProfile()
+	shared.InputPolicy = v1.MobilePolicyShared
+	request := v1.MobileStrictCreate{Width: 1080, Height: 2400, Require: shared}
+	session := mobileSession(shared)
+	if err := request.ValidateSession(session, session.MachineID, time.Now()); err != nil {
+		t.Fatalf("managed shared session: %v", err)
+	}
+	session.Control.Token = ""
+	discovery := v1.MobileDiscovery{
+		Mobiles:      []v1.MobileSession{session},
+		Capabilities: []v1.MobileProfile{shared},
+	}
+	if err := discovery.Validate(); err != nil {
+		t.Fatalf("managed shared listing: %v", err)
+	}
+	for _, channels := range [][]string{
+		nil,
+		{v1.MobileSharedChannelAudio, v1.MobileSharedChannelAudio},
+		{"camera"},
+	} {
+		bad := mobileSession(shared)
+		bad.SharedChannels = channels
+		if _, err := v1.EncodeMobileJSON(bad); err == nil {
+			t.Errorf("encoded managed shared session with channels %v", channels)
+		}
+		if err := request.ValidateBound(bad); err == nil {
+			t.Errorf("bound managed shared session with channels %v", channels)
+		}
+		bad.Control.Token = ""
+		listing := v1.MobileDiscovery{
+			Mobiles:      []v1.MobileSession{bad},
+			Capabilities: []v1.MobileProfile{shared},
+		}
+		if err := listing.Validate(); err == nil {
+			t.Errorf("listed managed shared session with channels %v", channels)
+		}
+	}
+	isolated := mobileSession(mobileManagedProfile())
+	isolated.SharedChannels = []string{v1.MobileSharedChannelAudio}
+	if _, err := v1.EncodeMobileJSON(isolated); err == nil {
+		t.Fatal("isolated session declared shared channels")
+	}
+	interactive := mobileSession(mobileInteractiveReadOnly())
+	interactive.SharedChannels = []string{v1.MobileSharedChannelClipboard}
+	if _, err := v1.EncodeMobileJSON(interactive); err == nil {
+		t.Fatal("interactive session declared shared channels")
 	}
 }
 

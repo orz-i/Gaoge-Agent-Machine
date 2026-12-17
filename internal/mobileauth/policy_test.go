@@ -54,7 +54,11 @@ func mobileGrantDocument(t *testing.T, public ed25519.PublicKey, grants ...mobil
 }
 
 func makeMobileGrant(target Target, profile v1.MobileProfile) mobileGrant {
-	return mobileGrant{Target: target, ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), Accepted: profile}
+	grant := mobileGrant{Target: target, ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), Accepted: profile}
+	if profile.Target == v1.MobileTargetManaged && profile.InputPolicy == v1.MobilePolicyIsolated {
+		grant.Exclusive = true
+	}
+	return grant
 }
 
 func writeMobilePolicy(t *testing.T, path string, doc document) {
@@ -97,6 +101,9 @@ func TestMobilePolicyRuntimeGates(t *testing.T) {
 	if policy.MayDiscover(rootTarget.MachineID) || policy.MayDiscover(tcpTarget.MachineID) {
 		t.Fatal("runtime flags did not deny privileged or insecure grants")
 	}
+	if policy.AllowsRootDiscovery(rootTarget.MachineID) {
+		t.Fatal("root discovery ignored its runtime flag")
+	}
 	policy, err = decodePolicy(mustMarshalMobileDocument(t, doc), RuntimeFlags{AllowRoot: true, AllowInsecureTCP: true})
 	if err != nil {
 		t.Fatal(err)
@@ -104,11 +111,172 @@ func TestMobilePolicyRuntimeGates(t *testing.T) {
 	if !policy.MayDiscover(rootTarget.MachineID) || policy.MayDiscover(tcpTarget.MachineID) {
 		t.Fatal("TCP grant ignored its policy flag")
 	}
+	if !policy.AllowsRootDiscovery(rootTarget.MachineID) {
+		t.Fatal("root discovery remained unavailable")
+	}
 	tcpGrant.AllowInsecureTCP = true
 	doc = mobileGrantDocument(t, public, makeMobileGrant(rootTarget, mobileGrantProfile(v1.MobilePrivilegeRoot)), tcpGrant)
 	policy, err = decodePolicy(mustMarshalMobileDocument(t, doc), RuntimeFlags{AllowRoot: true, AllowInsecureTCP: true})
 	if err != nil || !policy.MayDiscover(tcpTarget.MachineID) {
 		t.Fatalf("permitted TCP grant denied: %v", err)
+	}
+}
+
+func managedSharedProfile(tier string) v1.MobileProfile {
+	profile := mobileGrantProfile(tier)
+	profile.InputPolicy = v1.MobilePolicyShared
+	return profile
+}
+
+func sandboxTarget(target Target, guestSHA256 string) SandboxTarget {
+	return SandboxTarget{
+		MachineID:        target.MachineID,
+		BuildFingerprint: target.BuildFingerprint,
+		Transport:        target.Transport,
+		GuestSHA256:      guestSHA256,
+	}
+}
+
+func TestMobileVirtualDisplayAndExclusiveGates(t *testing.T) {
+	t.Parallel()
+	public, _ := mobileOperator(t)
+	sharedTarget := mobileTarget("usb")
+	sharedGrant := makeMobileGrant(sharedTarget, managedSharedProfile(v1.MobilePrivilegeAppSandbox))
+	sharedGrant.AllowVirtualDisplay = true
+	policy, err := decodePolicy(mustMarshalMobileDocument(t, mobileGrantDocument(t, public, sharedGrant)), RuntimeFlags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.MayDiscover(sharedTarget.MachineID) || policy.AllowsVirtualDisplay(sharedTarget.MachineID) {
+		t.Fatal("virtual display runtime flag did not deny a shared grant")
+	}
+	isolatedTarget := mobileTarget("usb")
+	isolatedTarget.MachineID = "android-" + strings.Repeat("c", 64)
+	isolatedGrant := makeMobileGrant(isolatedTarget, mobileGrantProfile(v1.MobilePrivilegeAppSandbox))
+	doc := mobileGrantDocument(t, public, sharedGrant, isolatedGrant)
+	flags := RuntimeFlags{AllowVirtualDisplay: true}
+	policy, err = decodePolicy(mustMarshalMobileDocument(t, doc), flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.MayDiscover(sharedTarget.MachineID) || !policy.AllowsVirtualDisplay(sharedTarget.MachineID) {
+		t.Fatal("permitted virtual display grant was denied")
+	}
+	if policy.AllowsVirtualDisplay(isolatedTarget.MachineID) || !policy.AllowsExclusive(isolatedTarget.MachineID) {
+		t.Fatal("exclusive managed grant was not evaluated independently")
+	}
+	isolatedGrant.Exclusive = false
+	doc = mobileGrantDocument(t, public, sharedGrant, isolatedGrant)
+	policy, err = decodePolicy(mustMarshalMobileDocument(t, doc), flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.MayDiscover(isolatedTarget.MachineID) || policy.AllowsExclusive(isolatedTarget.MachineID) {
+		t.Fatal("non-exclusive managed grant was permitted")
+	}
+	sharedGrant.AllowVirtualDisplay = false
+	policy, err = decodePolicy(mustMarshalMobileDocument(t, mobileGrantDocument(t, public, sharedGrant)), flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.MayDiscover(sharedTarget.MachineID) || policy.AllowsVirtualDisplay(sharedTarget.MachineID) {
+		t.Fatal("virtual display grant ignored its grant flag")
+	}
+}
+
+func TestMobileSandboxForAndTargetValidation(t *testing.T) {
+	t.Parallel()
+	public, _ := mobileOperator(t)
+	target := mobileTarget("usb")
+	guestSHA256 := "sha256:" + strings.Repeat("c", 64)
+	filesGrant := makeMobileGrant(target, mobileGrantProfile(v1.MobilePrivilegeAppSandbox))
+	filesGrant.AllowFiles = true
+	filesGrant.GuestSHA256 = guestSHA256
+	operationsGrant := makeMobileGrant(target, mobileGrantProfile(v1.MobilePrivilegeADBShell))
+	operationsGrant.AllowOperations = true
+	operationsGrant.GuestSHA256 = guestSHA256
+	policy, err := decodePolicy(mustMarshalMobileDocument(t, mobileGrantDocument(t, public, filesGrant, operationsGrant)), RuntimeFlags{AllowSandbox: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox := sandboxTarget(target, guestSHA256)
+	if err := sandbox.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := policy.SandboxFor(sandbox); got != (SandboxAccess{Files: true, Operations: true}) {
+		t.Fatalf("sandbox access = %+v", got)
+	}
+	for _, bad := range []SandboxTarget{
+		{MachineID: target.MachineID, BuildFingerprint: target.BuildFingerprint, Transport: target.Transport},
+		{MachineID: target.MachineID, BuildFingerprint: target.BuildFingerprint, Transport: target.Transport, GuestSHA256: "sha256:bad"},
+	} {
+		if got := policy.SandboxFor(bad); got != (SandboxAccess{}) {
+			t.Errorf("invalid sandbox target %+v received %+v", bad, got)
+		}
+	}
+	operationsGrant.AllowTerminal = true
+	operationsGrant.GuestSHA256 = ""
+	if _, err := decodePolicy(mustMarshalMobileDocument(t, mobileGrantDocument(t, public, operationsGrant)), RuntimeFlags{AllowSandbox: true}); err == nil {
+		t.Fatal("accepted sandbox grant without guestSha256")
+	}
+}
+
+func TestMobileAuthorizeSandboxRechecksCurrentPolicy(t *testing.T) {
+	t.Parallel()
+	public, _ := mobileOperator(t)
+	target := mobileTarget("usb")
+	guestSHA256 := "sha256:" + strings.Repeat("d", 64)
+	grant := makeMobileGrant(target, mobileGrantProfile(v1.MobilePrivilegeAppSandbox))
+	grant.AllowFiles = true
+	grant.GuestSHA256 = guestSHA256
+	doc := mobileGrantDocument(t, public, grant)
+	path := filepath.Join(t.TempDir(), "private", "mobile-policy.json")
+	writeMobilePolicy(t, path, doc)
+	source, err := Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := source.Read(RuntimeFlags{AllowSandbox: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox := sandboxTarget(target, guestSHA256)
+	if err := policy.AuthorizeSandbox(sandbox, "files"); err != nil {
+		t.Fatal(err)
+	}
+	grant.AllowFiles = false
+	doc = mobileGrantDocument(t, public, grant)
+	writeMobilePolicy(t, path, doc)
+	if err := policy.AuthorizeSandbox(sandbox, "files"); err == nil {
+		t.Fatal("revoked sandbox grant remained authorized")
+	}
+	grant.AllowFiles = true
+	grant.GuestSHA256 = ""
+	doc = mobileGrantDocument(t, public, grant)
+	writeMobilePolicy(t, path, doc)
+	if err := policy.AuthorizeSandbox(sandbox, "files"); err == nil {
+		t.Fatal("sandbox authorization ignored missing guestSha256")
+	}
+}
+
+func TestMobileSettingsNamespaceGrantIsExact(t *testing.T) {
+	t.Parallel()
+	public, _ := mobileOperator(t)
+	target := mobileTarget("usb")
+	profile := mobileGrantProfile(v1.MobilePrivilegeRoot)
+	profile.Actions = []v1.MobileActionSpec{{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSystem}}
+	grant := makeMobileGrant(target, profile)
+	policy, err := decodePolicy(mustMarshalMobileDocument(t, mobileGrantDocument(t, public, grant)), RuntimeFlags{AllowRoot: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Allows(target, profile, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	require := profile
+	require.Actions = []v1.MobileActionSpec{{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSecure}}
+	if err := policy.Allows(target, require, time.Now()); err == nil {
+		t.Fatal("settings namespace was not pinned in mobile policy")
 	}
 }
 

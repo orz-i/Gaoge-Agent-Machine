@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	mobilePackage = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
-	mobileKey     = regexp.MustCompile(`^(back|home|recents|enter|delete|tab|escape|space|up|down|left|right|volume_up|volume_down|wake)$`)
+	mobilePackage    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
+	mobileKey        = regexp.MustCompile(`^(back|home|recents|enter|delete|tab|escape|space|up|down|left|right|volume_up|volume_down|wake)$`)
+	mobileSettingKey = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 )
 
 var (
@@ -123,7 +124,14 @@ func (s MobileActionSpec) Validate() error {
 		want.Key = s.Key
 	case "invoke", "set_value":
 		want.Mode = "accessibility"
-	case "launch_app", "stop_app", "pm_clear", "settings_put":
+	case "launch_app", "stop_app", "pm_clear":
+	case "settings_put":
+		switch s.Namespace {
+		case MobileSettingsNamespaceSystem, MobileSettingsNamespaceSecure, MobileSettingsNamespaceGlobal:
+		default:
+			return errors.New("invalid mobile settings namespace")
+		}
+		want.Namespace = s.Namespace
 	default:
 		return errors.New("invalid mobile action kind")
 	}
@@ -136,7 +144,7 @@ func (s MobileActionSpec) Validate() error {
 // supported is narrower than requirement syntax. It is applied to both offers
 // and requirements so an invalid offer cannot create a new input path.
 func (p MobileProfile) supported() bool {
-	if p.Validate() != nil || (p.Target == MobileTargetManaged) != (p.InputPolicy == MobilePolicyIsolated) {
+	if p.Validate() != nil || !supportedMobileTargetPolicy(p.Target, p.InputPolicy) {
 		return false
 	}
 	targeted := p.InputPolicy == MobilePolicyTargeted
@@ -155,6 +163,17 @@ func (p MobileProfile) supported() bool {
 		return false
 	}
 	return !mobileHasAction(p.Actions, "launch_app") || len(p.AllowedPackages) > 0
+}
+
+func supportedMobileTargetPolicy(target, policy string) bool {
+	switch target {
+	case MobileTargetInteractive:
+		return policy == MobilePolicyReadOnly || policy == MobilePolicyTargeted || policy == MobilePolicyShared
+	case MobileTargetManaged:
+		return policy == MobilePolicyShared || policy == MobilePolicyIsolated
+	default:
+		return false
+	}
 }
 
 func mobilePrivilegeAllows(kind, tier string) bool {
@@ -326,6 +345,9 @@ func (s MobileSession) validateListing() error {
 	if s.Bound == nil || !s.Bound.supported() || s.Control.Token != "" {
 		return errors.New("invalid negotiated mobile listing")
 	}
+	if err := s.validateSharedChannels(); err != nil {
+		return err
+	}
 	if err := s.validateDisplay(); err != nil {
 		return err
 	}
@@ -334,6 +356,31 @@ func (s MobileSession) validateListing() error {
 	}
 	if s.Control.Mode != s.ControlOwner || s.ControlEpoch == 0 || s.ControlOwner != "agent" && s.ControlOwner != "manual" {
 		return errors.New("invalid listed mobile control state")
+	}
+	return nil
+}
+
+func (s MobileSession) validateSharedChannels() error {
+	seen := make(map[string]bool, len(s.SharedChannels))
+	for _, channel := range s.SharedChannels {
+		switch channel {
+		case MobileSharedChannelAudio, MobileSharedChannelClipboard, MobileSharedChannelNotifications:
+		default:
+			return errors.New("unknown mobile shared channel")
+		}
+		if seen[channel] {
+			return errors.New("repeated mobile shared channel")
+		}
+		seen[channel] = true
+	}
+	if s.Bound.Target == MobileTargetManaged && s.Bound.InputPolicy == MobilePolicyShared && len(s.SharedChannels) == 0 {
+		return errors.New("managed shared mobile requires sharedChannels")
+	}
+	if s.Bound.InputPolicy == MobilePolicyIsolated && len(s.SharedChannels) != 0 {
+		return errors.New("isolated mobile cannot declare sharedChannels")
+	}
+	if s.Bound.Target == MobileTargetInteractive && len(s.SharedChannels) != 0 {
+		return errors.New("interactive mobile cannot declare sharedChannels")
 	}
 	return nil
 }
@@ -409,6 +456,9 @@ func (r MobileStrictCreate) ValidateBound(s MobileSession) error {
 	if s.Bound == nil || !s.Bound.Covers(r.Require) || !r.Require.Covers(*s.Bound) {
 		return errors.New("mobile binding differs from requirement")
 	}
+	if err := s.validateSharedChannels(); err != nil {
+		return err
+	}
 	if s.Locked {
 		return ErrMobileLocked
 	}
@@ -445,6 +495,9 @@ func (s MobileSession) validateCreated() error {
 		return errors.New("negotiated mobile binding required")
 	}
 	if _, err := s.expiry(); err != nil {
+		return err
+	}
+	if err := s.validateSharedChannels(); err != nil {
 		return err
 	}
 	if err := s.validateDisplay(); err != nil {
