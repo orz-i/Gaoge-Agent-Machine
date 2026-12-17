@@ -316,8 +316,10 @@ Container Machines on Windows support two runtimes:
 
 `deploy/install-gam-task.ps1` registers the serve command as a Scheduled Task
 of the current user that starts at logon (no administrator rights, no Windows
-service); run it with `-WhatIf` first to see the command. The task runs only
-while you are logged on, in its own console window.
+service); run it with `-WhatIf` first to see the command. It passes
+`--detach-console` by default so no console window lingers after startup; stop
+the task with `Stop-ScheduledTask`. Pass `-ShowConsole` to keep the console
+window open.
 
 Integration tests read the same environment variables as on Unix, plus
 `GAM_WSLC_GUEST_IMAGE` for real WSLC tests:

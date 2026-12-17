@@ -220,7 +220,7 @@ Run a native GAM binary on macOS, Linux, or Windows 10/11 (`amd64` verified nati
 
 Plain HTTP listeners remain loopback-only. Explicit private-node mutual TLS is available with operator-managed certificates, or a trusted external access layer can forward the loopback connection. For outbound enrollment behind NAT, see `gam connect` below. Do not place an untrusted workload in the operator's native environment. Same-identity guest state is not an adversarial audit log.
 
-The sample `deploy/gam.service` is a systemd user unit using `KillMode=process` so durable workers survive HTTP service restarts. On Windows, `deploy/install-gam-task.ps1` registers an equivalent current-user logon Scheduled Task; detached Operation workers break away from the caller Job when permitted. Use Operation cancellation for active tasks; host shutdown or loss of a worker can leave an `unknown` outcome.
+The sample `deploy/gam.service` is a systemd user unit using `KillMode=process` so durable workers survive HTTP service restarts. On Windows, `deploy/install-gam-task.ps1` registers an equivalent current-user logon Scheduled Task and passes `--detach-console` by default; `-ShowConsole` keeps the console window. Detached Operation workers break away from the caller Job when permitted. Use Operation cancellation for active tasks; host shutdown or loss of a worker can leave an `unknown` outcome.
 
 ## Outbound reverse tunnel (`gam connect`)
 
@@ -292,6 +292,12 @@ listener and its child have exited, remove `GaogeAgentMachineConnect` in Windows
 Task Scheduler, then run `gam daemon install` to create the direct task. Keep
 the private state/config and credentials. This implementation does not
 automatically migrate an unverified legacy child.
+
+On Windows, `gam daemon run` detaches a console window it exclusively owns at
+startup while preserving a shared interactive terminal when invoked directly.
+The `Interactive` logon task therefore runs without leaving a console window
+open. Daemon control commands run `powershell.exe` and `schtasks.exe` without
+creating a console window.
 
 The local listener alone handles `POST /v1/management/shutdown`; the tunnel's
 core handler returns 404 for it. The request requires the private local bearer
