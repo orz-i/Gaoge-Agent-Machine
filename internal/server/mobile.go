@@ -18,6 +18,8 @@ type androidBackend interface {
 	ListDevices(context.Context) ([]android.DeviceInfo, error)
 	InspectDevice(context.Context, string) (android.DeviceInfo, error)
 	Discover(context.Context, string, android.DiscoverOptions) (v1.MobileDiscovery, android.DeviceTarget, string, error)
+	InstanceFingerprint(android.DeviceInfo, int) string
+	GuestSHA256(string) (string, error)
 	StartStrictSession(context.Context, machine.StrictMobileOptions, android.DeviceInfo, android.DeviceTarget) (*machine.StrictMobileSession, v1.MobileSession, error)
 	Close() error
 }
@@ -45,6 +47,11 @@ type mobileOffers struct {
 	discovery v1.MobileDiscovery
 	device    android.DeviceInfo
 	rawTarget android.DeviceTarget
+	instances map[string]string
+}
+
+func (o mobileOffers) instanceFor(tier string) string {
+	return o.instances[tier]
 }
 
 func toMobileAuthTarget(t android.DeviceTarget) mobileauth.Target {
@@ -57,10 +64,10 @@ func toMobileAuthTarget(t android.DeviceTarget) mobileauth.Target {
 	}
 }
 
-func androidMachineInfo(dev android.DeviceInfo) v1.Machine {
+func androidMachineInfo(dev android.DeviceInfo, terminal bool) v1.Machine {
 	return v1.Machine{
 		ID: dev.ID, Backend: "android", Workspace: "", State: dev.State,
-		Terminal: false, Browser: false, Desktop: false,
+		Terminal: terminal, Browser: false, Desktop: false,
 		OS: "android", Arch: dev.Arch, DefaultShell: DefaultShellForBackend("android"),
 	}
 }
@@ -84,7 +91,56 @@ func (s *Server) androidTarget(ctx context.Context, id string) (v1.Machine, erro
 	if dev.ID != id || !s.androidDiscoverable(policy, dev) {
 		return v1.Machine{}, errNotFound
 	}
-	return androidMachineInfo(dev), nil
+	return androidMachineInfo(dev, s.androidSandboxFor(policy, dev).Terminal), nil
+}
+
+func (s *Server) androidSandboxFor(policy mobileauth.Policy, dev android.DeviceInfo) mobileauth.SandboxAccess {
+	if s.android == nil || s.androidGuest == nil || !s.mobileFlags.AllowSandbox || dev.Arch == "" {
+		return mobileauth.SandboxAccess{}
+	}
+	sha, err := s.android.GuestSHA256(dev.Arch)
+	if err != nil {
+		return mobileauth.SandboxAccess{}
+	}
+	return policy.SandboxFor(mobileauth.SandboxTarget{
+		MachineID: dev.ID, BuildFingerprint: dev.BuildFingerprint,
+		Transport: dev.Transport, GuestSHA256: sha,
+	})
+}
+
+func (s *Server) authorizeAndroidSandbox(ctx context.Context, mid, kind string) (v1.Machine, error) {
+	if s.android == nil || s.androidGuest == nil || !s.mobileFlags.AllowSandbox {
+		return v1.Machine{}, errDisabled
+	}
+	policy, err := s.mobilePolicy.Read(s.mobileFlags)
+	if err != nil {
+		return v1.Machine{}, errors.Join(errDenied, err)
+	}
+	if !policy.MayDiscover(mid) {
+		return v1.Machine{}, errNotFound
+	}
+	dev, err := s.android.InspectDevice(ctx, mid)
+	if err != nil {
+		return v1.Machine{}, err
+	}
+	if dev.ID != mid || !s.androidDiscoverable(policy, dev) {
+		return v1.Machine{}, errNotFound
+	}
+	if dev.State != machine.Running {
+		return v1.Machine{}, errors.New("machine must be running")
+	}
+	sha, err := s.android.GuestSHA256(dev.Arch)
+	if err != nil {
+		return v1.Machine{}, errors.Join(errDisabled, err)
+	}
+	target := mobileauth.SandboxTarget{
+		MachineID: dev.ID, BuildFingerprint: dev.BuildFingerprint,
+		Transport: dev.Transport, GuestSHA256: sha,
+	}
+	if err := policy.AuthorizeSandbox(target, kind); err != nil {
+		return v1.Machine{}, errors.Join(errDenied, err)
+	}
+	return androidMachineInfo(dev, kind == "terminal"), nil
 }
 
 func (c *computerSession) reauthorizeMobile(ctx context.Context, bound v1.MobileProfile) error {
@@ -99,7 +155,11 @@ func (o mobileOffers) canList(ctx context.Context, c *computerSession, bound v1.
 	if err := c.reauthorizeMobile(ctx, bound); err != nil {
 		return false
 	}
-	if expanded && c.mobileGrant.instance != "" && (o.instance != c.mobileGrant.instance || o.target != c.mobileGrant.target) {
+	if c.mobileGrant.instance != "" && o.instanceFor(bound.PrivilegeTier) != c.mobileGrant.instance {
+		c.cancel()
+		return false
+	}
+	if expanded && o.target != c.mobileGrant.target {
 		c.cancel()
 		return false
 	}
@@ -188,6 +248,13 @@ func (s *Server) mobileDiscovery(ctx context.Context, mid string, expanded bool,
 		return o, errNotFound
 	}
 	o.device = dev
+	o.instances = make(map[string]string, 2)
+	for _, tier := range []string{v1.MobilePrivilegeADBShell, v1.MobilePrivilegeRoot} {
+		uid, ok := android.UIDForPrivilegeTier(tier)
+		if ok {
+			o.instances[tier] = s.android.InstanceFingerprint(dev, uid)
+		}
+	}
 	if !expanded || dev.State != machine.Running {
 		return o, nil
 	}
@@ -196,7 +263,12 @@ func (s *Server) mobileDiscovery(ctx context.Context, mid string, expanded bool,
 
 func (o mobileOffers) discover(ctx context.Context, s *Server, mid string) (mobileOffers, error) {
 	p := o.policy
-	offers, rawTarget, instance, err := s.android.Discover(ctx, mid, android.DiscoverOptions{AllowedPackages: p.AllowedPackages(mid)})
+	offers, rawTarget, instance, err := s.android.Discover(ctx, mid, android.DiscoverOptions{
+		AllowedPackages:     p.AllowedPackages(mid),
+		AllowRoot:           p.AllowsRootDiscovery(mid),
+		AllowVirtualDisplay: p.AllowsVirtualDisplay(mid),
+		AllowExclusive:      p.AllowsExclusive(mid),
+	})
 	if err != nil {
 		return o, err
 	}
@@ -261,6 +333,10 @@ func (s *Server) startStrictMobile(c *computerSession, req v1.MobileStrictCreate
 	if o.instance == "" {
 		return v1.ErrCapabilityUnavailable
 	}
+	instance := o.instanceFor(req.Require.PrivilegeTier)
+	if instance == "" {
+		return v1.ErrCapabilityUnavailable
+	}
 	if err := o.policy.Allows(o.target, req.Require, time.Now()); err != nil {
 		return errors.Join(errDenied, err)
 	}
@@ -268,6 +344,7 @@ func (s *Server) startStrictMobile(c *computerSession, req v1.MobileStrictCreate
 		return err
 	}
 	c.mobileGrant = o.mobileGrant
+	c.mobileGrant.instance = instance
 	opts := machine.StrictMobileOptions{
 		Info: c.info, Request: req, Discovery: o.discovery,
 		Reauthorize: func(ctx context.Context) error { return c.mobileGrant.check(ctx, req.Require) },
@@ -291,7 +368,7 @@ func (s *Server) checkMobileRegistration(c *computerSession, o mobileOffers, req
 	if err != nil {
 		return err
 	}
-	if current.target != o.target || current.instance != o.instance || current.discovery.Match(req) != nil {
+	if current.target != o.target || current.instanceFor(req.Require.PrivilegeTier) != c.mobileGrant.instance || current.discovery.Match(req) != nil {
 		return machine.ErrMobileEvidenceLost
 	}
 	if err := c.mobile.Check(c.ctx); err != nil {

@@ -45,10 +45,19 @@ func (s *Server) withTerminal(parent context.Context, routeID string, serve func
 
 func (s *Server) terminalTarget(ctx context.Context, routeID string) (v1.Machine, error) {
 	m, err := s.target(ctx, routeID)
-	if err == nil && !m.Terminal {
+	if err != nil {
+		return m, err
+	}
+	if m.Backend == "android" {
+		_, err = s.authorizeAndroidSandbox(ctx, routeID, "terminal")
+		if err != nil {
+			return m, err
+		}
+	}
+	if !m.Terminal {
 		return m, errDisabled
 	}
-	return m, err
+	return m, nil
 }
 
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +168,7 @@ func (s *Server) startTerminal(ctx context.Context, m v1.Machine, command machin
 	if m.Backend == "local" {
 		return s.local.StartTerminal(ctx, command, size)
 	}
-	return s.docker.StartTerminal(ctx, m.ID, command, size)
+	return s.remoteIO(m.Backend).StartTerminal(ctx, m.ID, command, size)
 }
 
 func closeConnResource(resource io.Closer, name string) {

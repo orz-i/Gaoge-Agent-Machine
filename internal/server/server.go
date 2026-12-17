@@ -42,29 +42,33 @@ var (
 )
 
 type Config struct {
-	Token                   string
-	Workspace               string
-	StateDir                string
-	WorkerPath              string
-	MaxUploadBytes          int64  // 0 selects machine.MaxUploadBytes; maximum is machine.MaxUploadCeilingBytes.
-	ContainerRuntime        string // "", "docker" (default), or "wslc" (Windows WSL Containers)
-	DockerScope             string // explicit operator-configured, persistent resource scope
-	DockerHost              string
-	WSLCOptions             machine.WSLCOptions
-	AllowedImages           []string
-	AllowBridge             bool
-	AllowHostDesktop        bool
-	DesktopPolicyFile       string // Empty preserves legacy access only. A file makes all desktop grants explicit.
-	AllowAndroid            bool
-	ADBExecutable           string
-	AndroidAgentJAR         string
-	MobilePolicyFile        string
-	AllowAndroidRoot        bool
-	AllowAndroidDeviceOwner bool
-	AllowAndroidInsecureTCP bool
-	BrowserExecutable       string
-	BrowserOrigins          []string
-	ConnectStatus           func() v1.ConnectStatus // Optional connect runtime snapshot; must support concurrent calls.
+	Token                      string
+	Workspace                  string
+	StateDir                   string
+	WorkerPath                 string
+	MaxUploadBytes             int64  // 0 selects machine.MaxUploadBytes; maximum is machine.MaxUploadCeilingBytes.
+	ContainerRuntime           string // "", "docker" (default), or "wslc" (Windows WSL Containers)
+	DockerScope                string // explicit operator-configured, persistent resource scope
+	DockerHost                 string
+	WSLCOptions                machine.WSLCOptions
+	AllowedImages              []string
+	AllowBridge                bool
+	AllowHostDesktop           bool
+	DesktopPolicyFile          string // Empty preserves legacy access only. A file makes all desktop grants explicit.
+	AllowAndroid               bool
+	ADBExecutable              string
+	AndroidAgentJAR            string
+	AndroidGuestDir            string
+	EmulatorExecutable         string
+	MobilePolicyFile           string
+	AllowAndroidRoot           bool
+	AllowAndroidDeviceOwner    bool
+	AllowAndroidInsecureTCP    bool
+	AllowAndroidVirtualDisplay bool
+	AllowAndroidSandbox        bool
+	BrowserExecutable          string
+	BrowserOrigins             []string
+	ConnectStatus              func() v1.ConnectStatus // Optional connect runtime snapshot; must support concurrent calls.
 }
 
 type Server struct {
@@ -73,6 +77,7 @@ type Server struct {
 	ops                    *machine.Operations
 	docker                 machine.ContainerBackend
 	android                androidBackend
+	androidGuest           guestIOBackend
 	containerRuntime       string
 	images                 map[string]bool
 	allowBridge            bool
@@ -171,7 +176,9 @@ func validateBrowserConfig(cfg Config) error {
 }
 
 func validateAndroidConfig(cfg Config) error {
-	hasFlags := cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.MobilePolicyFile != "" || cfg.AllowAndroidRoot || cfg.AllowAndroidDeviceOwner || cfg.AllowAndroidInsecureTCP
+	hasFlags := cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.AndroidGuestDir != "" || cfg.EmulatorExecutable != "" ||
+		cfg.MobilePolicyFile != "" || cfg.AllowAndroidRoot || cfg.AllowAndroidDeviceOwner || cfg.AllowAndroidInsecureTCP ||
+		cfg.AllowAndroidVirtualDisplay || cfg.AllowAndroidSandbox
 	if !cfg.AllowAndroid {
 		if hasFlags {
 			return errors.New("android flags require AllowAndroid")
@@ -222,9 +229,11 @@ func (s *Server) configurePolicies(cfg Config) error {
 		s.mobilePolicy = mobilePolicy
 	}
 	s.mobileFlags = mobileauth.RuntimeFlags{
-		AllowRoot:        cfg.AllowAndroidRoot,
-		AllowDeviceOwner: cfg.AllowAndroidDeviceOwner,
-		AllowInsecureTCP: cfg.AllowAndroidInsecureTCP,
+		AllowRoot:           cfg.AllowAndroidRoot,
+		AllowDeviceOwner:    cfg.AllowAndroidDeviceOwner,
+		AllowInsecureTCP:    cfg.AllowAndroidInsecureTCP,
+		AllowVirtualDisplay: cfg.AllowAndroidVirtualDisplay,
+		AllowSandbox:        cfg.AllowAndroidSandbox,
 	}
 	for _, raw := range cfg.BrowserOrigins {
 		origin, err := browserOrigin(raw)
@@ -274,16 +283,51 @@ func (s *Server) openBackends(cfg Config) error {
 	}
 	if cfg.AllowAndroid {
 		backend, err := android.Open(android.Options{
-			ADBExecutable:    cfg.ADBExecutable,
-			AgentJAR:         cfg.AndroidAgentJAR,
-			AllowInsecureTCP: cfg.AllowAndroidInsecureTCP,
+			ADBExecutable:       cfg.ADBExecutable,
+			AgentJAR:            cfg.AndroidAgentJAR,
+			GuestDir:            cfg.AndroidGuestDir,
+			EmulatorExecutable:  cfg.EmulatorExecutable,
+			AllowRoot:           cfg.AllowAndroidRoot,
+			AllowVirtualDisplay: cfg.AllowAndroidVirtualDisplay,
+			AllowSandbox:        cfg.AllowAndroidSandbox,
+			AllowInsecureTCP:    cfg.AllowAndroidInsecureTCP,
 		})
 		if err != nil {
 			return err
 		}
 		s.android = backend
+		if cfg.AllowAndroidSandbox {
+			s.androidGuest = machine.NewAndroidGuest(backend)
+		}
 	}
 	return nil
+}
+
+type guestIOBackend interface {
+	List(context.Context, string, string) ([]machine.Entry, error)
+	MkdirAll(context.Context, string, string) error
+	RemoveFile(context.Context, string, string) error
+	UploadWithLimit(context.Context, string, string, io.Reader, int64) (int64, error)
+	Download(context.Context, string, string, io.Writer) (int64, error)
+	SearchFiles(context.Context, string, machine.SearchFilesRequest) (machine.SearchFilesResponse, error)
+	PatchFile(context.Context, string, machine.PatchFileRequest) (machine.PatchFileResponse, error)
+	SubmitOperation(context.Context, string, string, machine.OperationRequest) (machine.OperationReceipt, error)
+	QueryOperation(context.Context, string, string) (machine.OperationReceipt, error)
+	CancelOperation(context.Context, string, string) (machine.OperationReceipt, error)
+	ReadOperationOutput(context.Context, string, string, string, int64, int) (machine.OutputChunk, error)
+	StartTerminal(context.Context, string, machine.Command, machine.TerminalSize) (*machine.ContainerTerminal, error)
+}
+
+var (
+	_ guestIOBackend = machine.ContainerBackend(nil)
+	_ guestIOBackend = (*machine.AndroidGuest)(nil)
+)
+
+func (s *Server) remoteIO(backend string) guestIOBackend {
+	if backend == "android" {
+		return s.androidGuest
+	}
+	return s.docker
 }
 
 // BeginShutdown cancels active requests, including upgraded connections.
@@ -525,15 +569,24 @@ type ioTarget struct {
 }
 
 func (s *Server) getIOTarget(w http.ResponseWriter, r *http.Request) (ioTarget, bool) {
+	return s.getIOTargetKind(w, r, "files")
+}
+
+func (s *Server) getIOTargetKind(w http.ResponseWriter, r *http.Request, kind string) (ioTarget, bool) {
 	if s.local != nil && r.PathValue("machine") == "local" {
 		return ioTarget{ID: "local", Backend: "local"}, true
 	}
+	id := r.PathValue("machine")
+	if s.android != nil && androidMachineID.MatchString(id) {
+		m, err := s.authorizeAndroidSandbox(r.Context(), id, kind)
+		if err != nil {
+			respondError(w, err, nil)
+			return ioTarget{}, false
+		}
+		return ioTarget{ID: m.ID, Backend: "android"}, true
+	}
 	m, ok := s.getTarget(w, r)
 	if !ok {
-		return ioTarget{}, false
-	}
-	if m.Backend == "android" {
-		respondError(w, errDisabled, nil)
 		return ioTarget{}, false
 	}
 	return ioTarget{ID: m.ID, Backend: m.Backend}, true
@@ -687,7 +740,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 	if m.Backend == "local" {
 		entries, err = s.local.List(name)
 	} else {
-		entries, err = s.docker.List(r.Context(), m.ID, name)
+		entries, err = s.remoteIO(m.Backend).List(r.Context(), m.ID, name)
 	}
 	if err != nil {
 		respondError(w, err, nil)
@@ -728,15 +781,17 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	opts := machine.UploadOptions{MaxBytes: s.maxUploadBytes, IfMatchSHA256: ifMatch}
 	if m.Backend == "local" {
 		n, digest, err = s.local.UploadWithOptions(pathParam(r), body, opts)
-	} else if checked, ok := s.docker.(machine.CheckedUploadBackend); ok && ifMatch != "" {
-		n, digest, err = checked.UploadWithOptions(r.Context(), m.ID, pathParam(r), body, opts)
-	} else if ifMatch != "" {
-		err = errDisabled
+	} else if guest := s.remoteIO(m.Backend); ifMatch != "" {
+		if checked, ok := guest.(machine.CheckedUploadBackend); ok {
+			n, digest, err = checked.UploadWithOptions(r.Context(), m.ID, pathParam(r), body, opts)
+		} else {
+			err = errDisabled
+		}
 	} else {
 		// Preserve the existing guest protocol and third-party backends for
 		// unchecked uploads, computing the digest as their source is consumed.
 		hash := sha256.New()
-		n, err = s.docker.UploadWithLimit(r.Context(), m.ID, pathParam(r), io.TeeReader(body, hash), s.maxUploadBytes)
+		n, err = guest.UploadWithLimit(r.Context(), m.ID, pathParam(r), io.TeeReader(body, hash), s.maxUploadBytes)
 		digest = hex.EncodeToString(hash.Sum(nil))
 	}
 	if err != nil {
@@ -780,7 +835,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	if m.Backend == "local" {
 		_, err = s.local.Download(pathParam(r), d)
 	} else {
-		_, err = s.docker.Download(r.Context(), m.ID, pathParam(r), d)
+		_, err = s.remoteIO(m.Backend).Download(r.Context(), m.ID, pathParam(r), d)
 	}
 	if err != nil {
 		if !d.started {
@@ -812,9 +867,9 @@ func (s *Server) changePath(w http.ResponseWriter, r *http.Request, mkdir bool) 
 		}
 	} else {
 		if mkdir {
-			err = s.docker.MkdirAll(r.Context(), m.ID, name)
+			err = s.remoteIO(m.Backend).MkdirAll(r.Context(), m.ID, name)
 		} else {
-			err = s.docker.RemoveFile(r.Context(), m.ID, name)
+			err = s.remoteIO(m.Backend).RemoveFile(r.Context(), m.ID, name)
 		}
 	}
 	if err != nil {
@@ -832,7 +887,7 @@ func (s *Server) operationTarget(w http.ResponseWriter, r *http.Request) (ioTarg
 		fail(w, 400, "invalid_id", errors.New("invalid operation ID"), nil)
 		return ioTarget{}, "", false
 	}
-	m, ok := s.getIOTarget(w, r)
+	m, ok := s.getIOTargetKind(w, r, "operations")
 	return m, id, ok
 }
 
@@ -854,7 +909,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	if m.Backend == "local" {
 		receipt, err = s.ops.Submit(r.Context(), id, req)
 	} else {
-		receipt, err = s.docker.SubmitOperation(r.Context(), m.ID, id, req)
+		receipt, err = s.remoteIO(m.Backend).SubmitOperation(r.Context(), m.ID, id, req)
 	}
 	sendReceipt(w, receipt, err)
 }
@@ -875,7 +930,7 @@ func (s *Server) readReceipt(ctx context.Context, m ioTarget, id string) (machin
 	if m.Backend == "local" {
 		return s.ops.Query(id)
 	}
-	return s.docker.QueryOperation(ctx, m.ID, id)
+	return s.remoteIO(m.Backend).QueryOperation(ctx, m.ID, id)
 }
 
 func (s *Server) query(w http.ResponseWriter, r *http.Request) {
@@ -899,7 +954,7 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	if m.Backend == "local" {
 		receipt, err = s.ops.Cancel(ctx, id)
 	} else {
-		receipt, err = s.docker.CancelOperation(ctx, m.ID, id)
+		receipt, err = s.remoteIO(m.Backend).CancelOperation(ctx, m.ID, id)
 	}
 	sendReceipt(w, receipt, err)
 }
@@ -908,7 +963,7 @@ func (s *Server) readOutput(ctx context.Context, m ioTarget, id, stream string, 
 	if m.Backend == "local" {
 		return s.ops.ReadOutput(id, stream, offset, limit)
 	}
-	return s.docker.ReadOperationOutput(ctx, m.ID, id, stream, offset, limit)
+	return s.remoteIO(m.Backend).ReadOperationOutput(ctx, m.ID, id, stream, offset, limit)
 }
 
 func number(r *http.Request, name string, def int64) (int64, error) {

@@ -56,37 +56,54 @@ func commandExitCode(err error, stderr io.Writer) int {
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		_, err := fmt.Fprintln(stdout, "usage: gam version | serve ... | connect [--local-only] ... | daemon <install|start|stop|restart|uninstall|status> ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm,search-files,patch-file} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
+		_, err := fmt.Fprintln(stdout, "usage: gam version | serve ... | connect [--local-only] ... | daemon <install|start|stop|restart|uninstall|status> ... | android ... | container ... | operation ... | info --workspace DIR | {ls,read,write,mkdir,rm,search-files,patch-file} --workspace DIR PATH | {run,tty} --workspace DIR [--dir DIR] [--timeout 5s] -- COMMAND [ARG...]")
 		return err
 	}
-	switch args[0] {
-	case "serve":
-		return runServe(ctx, args[1:], stdout, stderr)
-	case "connect":
-		return runConnect(ctx, args[1:], stdout, stderr)
-	case "daemon":
-		return runDaemon(ctx, args[1:], stdout, stderr)
-	case "search-files", "patch-file":
-		return runCodingFile(ctx, args, stdin, stdout, stderr)
-	case "container":
-		return runContainer(ctx, args[1:], stdin, stdout, stderr)
-	case "operation":
-		return runOperation(ctx, args[1:], stdin, stdout, stderr)
-	case "operation-worker":
-		return runOperationWorker(args[1:])
-	case "terminal-worker":
-		if len(args) != 1 {
-			return errors.New("invalid guest terminal arguments")
-		}
+	local := func(command string, rest []string) error {
+		return runLocal(ctx, append([]string{command}, rest...), stdin, stdout, stderr)
+	}
+	coding := func(command string, rest []string) error {
+		return runCodingFile(ctx, append([]string{command}, rest...), stdin, stdout, stderr)
+	}
+	handlers := map[string]func([]string) error{
+		"serve":            func(rest []string) error { return runServe(ctx, rest, stdout, stderr) },
+		"connect":          func(rest []string) error { return runConnect(ctx, rest, stdout, stderr) },
+		"daemon":           func(rest []string) error { return runDaemon(ctx, rest, stdout, stderr) },
+		"android":          func(rest []string) error { return runAndroid(ctx, rest, stdin, stdout, stderr) },
+		"search-files":     func(rest []string) error { return coding("search-files", rest) },
+		"patch-file":       func(rest []string) error { return coding("patch-file", rest) },
+		"container":        func(rest []string) error { return runContainer(ctx, rest, stdin, stdout, stderr) },
+		"operation":        func(rest []string) error { return runOperation(ctx, rest, stdin, stdout, stderr) },
+		"operation-worker": func(rest []string) error { return runOperationWorker(rest) },
+		"terminal-worker":  func(rest []string) error { return runTerminalWorker(ctx, rest, stdin, stdout, stderr) },
+		"version": func([]string) error {
+			_, err := fmt.Fprintln(stdout, version)
+			return err
+		},
+	}
+	for _, command := range []string{"info", "ls", "read", "write", "mkdir", "rm", "run", "tty"} {
+		handlers[command] = func(rest []string) error { return local(command, rest) }
+	}
+	if handler, ok := handlers[args[0]]; ok {
+		return handler(args[1:])
+	}
+	return fmt.Errorf("unknown command %q", args[0])
+}
+
+func runTerminalWorker(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("terminal-worker", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	workspace := flags.String("workspace", "", "guest workspace path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("invalid guest terminal arguments")
+	}
+	if *workspace == "" {
 		return machine.RunGuestTerminal(ctx, stdin, stdout)
-	case "version":
-		_, err := fmt.Fprintln(stdout, version)
-		return err
-	case "info", "ls", "read", "write", "mkdir", "rm", "run", "tty":
-		return runLocal(ctx, args, stdin, stdout, stderr)
-	default:
-		return fmt.Errorf("unknown command %q", args[0])
 	}
+	return machine.RunGuestTerminalInWorkspace(ctx, *workspace, stdin, stdout)
 }
 
 func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (err error) {

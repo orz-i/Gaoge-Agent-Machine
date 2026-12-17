@@ -5,27 +5,31 @@ import "strconv"
 // RuntimeOptions is the durable, non-secret subset of the service settings.
 // Pairing credentials, management tokens and callbacks live only in the CLI.
 type RuntimeOptions struct {
-	LocalListen             string
-	AllowInsecureHTTP       bool
-	AllowHostDesktop        bool
-	DesktopPolicyFile       string `json:"DesktopPolicyFile,omitempty"`
-	AllowAndroid            bool
-	ADBExecutable           string
-	AndroidAgentJAR         string
-	MobilePolicyFile        string `json:"MobilePolicyFile,omitempty"`
-	AllowAndroidRoot        bool
-	AllowAndroidDeviceOwner bool
-	AllowAndroidInsecureTCP bool
-	ContainerRuntime        string
-	DockerScope             string
-	DockerHost              string
-	AllowedImages           []string
-	BrowserExecutable       string
-	BrowserOrigins          []string
-	DisableBrowser          bool
-	WSLCSession             string
-	WSLCWorkspaceVHDBytes   int64
-	WSLCAllowUnboundedPids  bool
+	LocalListen                string
+	AllowInsecureHTTP          bool
+	AllowHostDesktop           bool
+	DesktopPolicyFile          string `json:"DesktopPolicyFile,omitempty"`
+	AllowAndroid               bool
+	ADBExecutable              string
+	AndroidAgentJAR            string
+	AndroidGuestDir            string
+	EmulatorExecutable         string
+	MobilePolicyFile           string `json:"MobilePolicyFile,omitempty"`
+	AllowAndroidRoot           bool
+	AllowAndroidDeviceOwner    bool
+	AllowAndroidInsecureTCP    bool
+	AllowAndroidVirtualDisplay bool
+	AllowAndroidSandbox        bool
+	ContainerRuntime           string
+	DockerScope                string
+	DockerHost                 string
+	AllowedImages              []string
+	BrowserExecutable          string
+	BrowserOrigins             []string
+	DisableBrowser             bool
+	WSLCSession                string
+	WSLCWorkspaceVHDBytes      int64
+	WSLCAllowUnboundedPids     bool
 }
 
 // Only systemd and launchd start a separate connect process. Keep its argument
@@ -75,23 +79,49 @@ func (r RuntimeOptions) appendAndroidArgs(args []string) []string {
 	if r.AllowAndroid {
 		args = append(args, "--allow-android")
 	}
-	if r.ADBExecutable != "" {
-		args = append(args, "--adb-executable", r.ADBExecutable)
+	for _, option := range []struct{ flag, value string }{
+		{"--adb-executable", r.ADBExecutable},
+		{"--android-agent-jar", r.AndroidAgentJAR},
+		{"--mobile-policy-file", r.MobilePolicyFile},
+	} {
+		if option.value != "" {
+			args = append(args, option.flag, option.value)
+		}
 	}
-	if r.AndroidAgentJAR != "" {
-		args = append(args, "--android-agent-jar", r.AndroidAgentJAR)
+	if r.AllowAndroid {
+		for _, option := range []struct{ flag, value string }{
+			{"--android-guest-dir", r.AndroidGuestDir},
+			{"--emulator-executable", r.EmulatorExecutable},
+		} {
+			if option.value != "" {
+				args = append(args, option.flag, option.value)
+			}
+		}
 	}
-	if r.MobilePolicyFile != "" {
-		args = append(args, "--mobile-policy-file", r.MobilePolicyFile)
+	for _, option := range []struct {
+		flag    string
+		enabled bool
+	}{
+		{"--allow-android-root", r.AllowAndroidRoot},
+		{"--allow-android-device-owner", r.AllowAndroidDeviceOwner},
+		{"--allow-android-insecure-tcp", r.AllowAndroidInsecureTCP},
+	} {
+		if option.enabled {
+			args = append(args, option.flag)
+		}
 	}
-	if r.AllowAndroidRoot {
-		args = append(args, "--allow-android-root")
-	}
-	if r.AllowAndroidDeviceOwner {
-		args = append(args, "--allow-android-device-owner")
-	}
-	if r.AllowAndroidInsecureTCP {
-		args = append(args, "--allow-android-insecure-tcp")
+	if r.AllowAndroid {
+		for _, option := range []struct {
+			flag    string
+			enabled bool
+		}{
+			{"--allow-android-virtual-display", r.AllowAndroidVirtualDisplay},
+			{"--allow-android-sandbox", r.AllowAndroidSandbox},
+		} {
+			if option.enabled {
+				args = append(args, option.flag)
+			}
+		}
 	}
 	return args
 }

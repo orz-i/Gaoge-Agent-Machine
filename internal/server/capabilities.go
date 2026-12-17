@@ -35,7 +35,7 @@ func (s *Server) Capabilities(ctx context.Context) ([]string, []v1.Machine, erro
 			}
 			for _, dev := range list {
 				if s.androidDiscoverable(policy, dev) {
-					items = append(items, androidMachineInfo(dev))
+					items = append(items, androidMachineInfo(dev, s.androidSandboxFor(policy, dev).Terminal))
 				}
 			}
 		}

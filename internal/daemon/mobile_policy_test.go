@@ -15,27 +15,65 @@ func TestMobilePolicyRuntimeArgsAndValidation(t *testing.T) {
 	root := t.TempDir()
 	policy := filepath.Join(root, "mobile policy.json")
 	jar := filepath.Join(root, "gam-android-agent.jar")
+	guestDir := filepath.Join(root, "android guest")
+	emulator := filepath.Join(root, "emulator")
 	c := testConfig(root)
 	c.ExtraArgs = nil
 	c.Runtime = &RuntimeOptions{
-		LocalListen:             "127.0.0.1:0",
-		AllowAndroid:            true,
-		ADBExecutable:           "/usr/bin/adb",
-		AndroidAgentJAR:         jar,
-		MobilePolicyFile:        policy,
-		AllowAndroidRoot:        true,
-		AllowAndroidDeviceOwner: true,
-		AllowAndroidInsecureTCP: true,
+		LocalListen:                "127.0.0.1:0",
+		AllowAndroid:               true,
+		ADBExecutable:              "/usr/bin/adb",
+		AndroidAgentJAR:            jar,
+		AndroidGuestDir:            guestDir,
+		EmulatorExecutable:         emulator,
+		MobilePolicyFile:           policy,
+		AllowAndroidRoot:           true,
+		AllowAndroidDeviceOwner:    true,
+		AllowAndroidInsecureTCP:    true,
+		AllowAndroidVirtualDisplay: true,
+		AllowAndroidSandbox:        true,
 	}
 	args := c.ConnectArgs()
 	for _, want := range []string{
 		"--allow-android", "--adb-executable", "/usr/bin/adb",
-		"--android-agent-jar", jar, "--mobile-policy-file", policy,
+		"--android-agent-jar", jar, "--android-guest-dir", guestDir,
+		"--emulator-executable", emulator, "--mobile-policy-file", policy,
 		"--allow-android-root", "--allow-android-device-owner", "--allow-android-insecure-tcp",
+		"--allow-android-virtual-display", "--allow-android-sandbox",
 	} {
 		if !slices.Contains(args, want) {
 			t.Errorf("missing %q in connect args %q", want, args)
 		}
+	}
+	data, err := json.Marshal(c.Runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded RuntimeOptions
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.AndroidGuestDir != guestDir || decoded.EmulatorExecutable != emulator ||
+		!decoded.AllowAndroidVirtualDisplay || !decoded.AllowAndroidSandbox {
+		t.Fatalf("Android runtime options did not survive JSON serialization: %+v", decoded)
+	}
+	disabled := (RuntimeOptions{
+		AndroidGuestDir: guestDir, EmulatorExecutable: emulator,
+		AllowAndroidVirtualDisplay: true, AllowAndroidSandbox: true,
+	}).appendAndroidArgs(nil)
+	for _, name := range []string{"--android-guest-dir", "--emulator-executable", "--allow-android-virtual-display", "--allow-android-sandbox"} {
+		if slices.Contains(disabled, name) {
+			t.Errorf("runtime emitted %s without AllowAndroid: %q", name, disabled)
+		}
+	}
+	c.Runtime.AndroidGuestDir = guestDir + "\n"
+	if _, err := RenderSystemdUnit(c); err == nil {
+		t.Fatal("accepted Android guest directory with newline")
+	}
+	c.Runtime.AndroidGuestDir = guestDir
+	c.Runtime.EmulatorExecutable = emulator + "\x00"
+	if _, err := RenderSystemdUnit(c); err == nil {
+		t.Fatal("accepted emulator executable with NUL")
 	}
 	for _, bad := range []string{"relative.json", policy + "\n", policy + "\x00"} {
 		c.Runtime.MobilePolicyFile = bad

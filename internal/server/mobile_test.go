@@ -8,8 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,6 +40,7 @@ const (
 	testAndroidTCPID    = "android-3333333333333333333333333333333333333333333333333333333333333333"
 	testAndroidRootID   = "android-4444444444444444444444444444444444444444444444444444444444444444"
 	testAndroidSHA256   = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	testAndroidGuestSHA = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	testAndroidFP       = "google/panther/panther:14/UQ1A.240105.004/11206848:user/release-keys"
 	testAndroidInstance = "inst-android-1"
 )
@@ -157,14 +160,16 @@ func (d *mockMobileDriver) Close() error {
 }
 
 type mockAndroidBackend struct {
-	mu          sync.Mutex
-	devices     map[string]android.DeviceInfo
-	offers      []v1.MobileProfile
-	driver      *mockMobileDriver
-	discoveries atomic.Int32
-	listErr     error
-	instance    string
-	closed      atomic.Bool
+	mu           sync.Mutex
+	devices      map[string]android.DeviceInfo
+	offers       []v1.MobileProfile
+	driver       *mockMobileDriver
+	discoveries  atomic.Int32
+	listErr      error
+	guestSHA256  string
+	guestErr     error
+	discoverOpts android.DiscoverOptions
+	closed       atomic.Bool
 }
 
 func (b *mockAndroidBackend) ListDevices(context.Context) ([]android.DeviceInfo, error) {
@@ -190,10 +195,11 @@ func (b *mockAndroidBackend) InspectDevice(_ context.Context, id string) (androi
 	return dev, nil
 }
 
-func (b *mockAndroidBackend) Discover(_ context.Context, id string, _ android.DiscoverOptions) (v1.MobileDiscovery, android.DeviceTarget, string, error) {
+func (b *mockAndroidBackend) Discover(_ context.Context, id string, opts android.DiscoverOptions) (v1.MobileDiscovery, android.DeviceTarget, string, error) {
 	b.discoveries.Add(1)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.discoverOpts = opts
 	dev, ok := b.devices[id]
 	if !ok {
 		return v1.MobileDiscovery{}, android.DeviceTarget{}, "", os.ErrNotExist
@@ -214,12 +220,29 @@ func (b *mockAndroidBackend) Discover(_ context.Context, id string, _ android.Di
 			Platform: "android", Model: dev.Model, OSVersion: dev.OSVersion,
 			SDKInt: dev.SDKInt, Transport: dev.Transport, SerialSuffix: dev.SerialSuffix,
 		},
-	}, target, b.instance, nil
+	}, target, b.InstanceFingerprint(dev, 2000), nil
+}
+
+func (b *mockAndroidBackend) InstanceFingerprint(dev android.DeviceInfo, uid int) string {
+	return dev.BootID + "-uid-" + fmt.Sprint(uid)
+}
+
+func (b *mockAndroidBackend) GuestSHA256(string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.guestErr != nil {
+		return "", b.guestErr
+	}
+	if b.guestSHA256 != "" {
+		return b.guestSHA256, nil
+	}
+	return testAndroidSHA256, nil
 }
 
 func (b *mockAndroidBackend) StartStrictSession(ctx context.Context, opts machine.StrictMobileOptions, _ android.DeviceInfo, _ android.DeviceTarget) (*machine.StrictMobileSession, v1.MobileSession, error) {
 	b.mu.Lock()
 	driver := b.driver
+	driver.binding.MachineID = opts.Info.MachineID
 	driver.binding.Bound = opts.Request.Require
 	b.mu.Unlock()
 	return machine.NewStrictMobileSession(ctx, opts, driver)
@@ -228,6 +251,108 @@ func (b *mockAndroidBackend) StartStrictSession(ctx context.Context, opts machin
 func (b *mockAndroidBackend) Close() error {
 	b.closed.Store(true)
 	return nil
+}
+
+type mockAndroidGuest struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (g *mockAndroidGuest) record(name string) {
+	g.mu.Lock()
+	g.calls = append(g.calls, name)
+	g.mu.Unlock()
+}
+
+func (g *mockAndroidGuest) called(name string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, call := range g.calls {
+		if call == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *mockAndroidGuest) callCount(name string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	count := 0
+	for _, call := range g.calls {
+		if call == name {
+			count++
+		}
+	}
+	return count
+}
+
+func (g *mockAndroidGuest) List(context.Context, string, string) ([]machine.Entry, error) {
+	g.record("list")
+	return []machine.Entry{{Name: "android.txt"}}, nil
+}
+
+func (g *mockAndroidGuest) MkdirAll(context.Context, string, string) error {
+	g.record("mkdir")
+	return nil
+}
+
+func (g *mockAndroidGuest) RemoveFile(context.Context, string, string) error {
+	g.record("remove")
+	return nil
+}
+
+func (g *mockAndroidGuest) UploadWithLimit(_ context.Context, _, _ string, src io.Reader, _ int64) (int64, error) {
+	g.record("upload")
+	data, err := io.ReadAll(src)
+	return int64(len(data)), err
+}
+
+func (g *mockAndroidGuest) UploadWithOptions(_ context.Context, _, _ string, src io.Reader, _ machine.UploadOptions) (int64, string, error) {
+	g.record("checked-upload")
+	data, err := io.ReadAll(src)
+	return int64(len(data)), strings.Repeat("a", 64), err
+}
+
+func (g *mockAndroidGuest) Download(_ context.Context, _, _ string, dst io.Writer) (int64, error) {
+	g.record("download")
+	n, err := io.WriteString(dst, "android guest")
+	return int64(n), err
+}
+
+func (g *mockAndroidGuest) SearchFiles(context.Context, string, machine.SearchFilesRequest) (machine.SearchFilesResponse, error) {
+	g.record("search")
+	return machine.SearchFilesResponse{Matches: []machine.SearchFileMatch{}}, nil
+}
+
+func (g *mockAndroidGuest) PatchFile(_ context.Context, _ string, req machine.PatchFileRequest) (machine.PatchFileResponse, error) {
+	g.record("patch")
+	return machine.PatchFileResponse{Path: req.Path, Replacements: 1}, nil
+}
+
+func (g *mockAndroidGuest) SubmitOperation(_ context.Context, _, id string, _ machine.OperationRequest) (machine.OperationReceipt, error) {
+	g.record("submit")
+	return machine.OperationReceipt{ID: id, State: machine.OperationRunning}, nil
+}
+
+func (g *mockAndroidGuest) QueryOperation(_ context.Context, _, id string) (machine.OperationReceipt, error) {
+	g.record("query")
+	return machine.OperationReceipt{ID: id, State: machine.OperationRunning}, nil
+}
+
+func (g *mockAndroidGuest) CancelOperation(_ context.Context, _, id string) (machine.OperationReceipt, error) {
+	g.record("cancel")
+	return machine.OperationReceipt{ID: id, State: machine.OperationCancelled}, nil
+}
+
+func (g *mockAndroidGuest) ReadOperationOutput(context.Context, string, string, string, int64, int) (machine.OutputChunk, error) {
+	g.record("output")
+	return machine.OutputChunk{Data: []byte("output"), NextOffset: 6, Complete: true}, nil
+}
+
+func (g *mockAndroidGuest) StartTerminal(context.Context, string, machine.Command, machine.TerminalSize) (*machine.ContainerTerminal, error) {
+	g.record("terminal")
+	return nil, nil
 }
 
 func testMobileSharedProfile() v1.MobileProfile {
@@ -323,9 +448,8 @@ func newMobileFixture(t *testing.T, withLocal, allowRoot, allowTCP bool) *mobile
 	}
 	driver := newMockMobileDriver(testAndroidID)
 	backend := &mockAndroidBackend{
-		instance: testAndroidInstance,
-		driver:   driver,
-		offers:   []v1.MobileProfile{testMobileSharedProfile(), testMobileReadOnlyProfile(), testMobileRootProfile()},
+		driver: driver,
+		offers: []v1.MobileProfile{testMobileSharedProfile(), testMobileReadOnlyProfile(), testMobileRootProfile()},
 		devices: map[string]android.DeviceInfo{
 			testAndroidID: {
 				ID: testAndroidID, Serial: "12345678", Transport: "usb", TransportID: "1",
@@ -385,6 +509,34 @@ func mobilePolicyGrant(id, transport string, allowTCP bool, profile v1.MobilePro
 	return g
 }
 
+func mobileSandboxGrant(allowFiles, allowOperations, allowTerminal bool, guestSHA string) map[string]any {
+	grant := mobilePolicyGrant(testAndroidID, "usb", false, testMobileSharedProfile())
+	grant["allowFiles"] = allowFiles
+	grant["allowOperations"] = allowOperations
+	grant["allowTerminal"] = allowTerminal
+	if guestSHA != "" {
+		grant["guestSha256"] = guestSHA
+	}
+	return grant
+}
+
+func newAndroidSandboxFixture(
+	t *testing.T, enabled, allowFiles, allowOperations, allowTerminal bool, policySHA string,
+) (*mobileFixture, *mockAndroidGuest) {
+	t.Helper()
+	f := newMobileFixture(t, false, false, false)
+	f.mobileFlags.AllowSandbox = enabled
+	guest := &mockAndroidGuest{}
+	if enabled {
+		f.androidGuest = guest
+	}
+	f.backend.mu.Lock()
+	f.backend.guestSHA256 = testAndroidGuestSHA
+	f.backend.mu.Unlock()
+	f.writePolicy(t, mobileSandboxGrant(allowFiles, allowOperations, allowTerminal, policySHA))
+	return f, guest
+}
+
 func (f *mobileFixture) writePolicy(t *testing.T, grants ...map[string]any) {
 	t.Helper()
 	if grants == nil {
@@ -407,10 +559,14 @@ func (f *mobileFixture) req(method, path string, body []byte, headers http.Heade
 }
 
 func (f *mobileFixture) openShared(t *testing.T) v1.MobileSession {
+	return f.openProfile(t, testAndroidID, testMobileSharedProfile())
+}
+
+func (f *mobileFixture) openProfile(t *testing.T, mid string, profile v1.MobileProfile) v1.MobileSession {
 	t.Helper()
-	body := desktopJSON(t, v1.MobileStrictCreate{DisplayID: "0", Require: testMobileSharedProfile()})
+	body := desktopJSON(t, v1.MobileStrictCreate{DisplayID: "0", Require: profile})
 	headers := http.Header{v1.ContentDigestHeader: {v1.MobileContentDigest(body)}}
-	w := f.req(http.MethodPost, "/v1/machines/"+testAndroidID+"/mobiles/strict", body, headers)
+	w := f.req(http.MethodPost, "/v1/machines/"+mid+"/mobiles/strict", body, headers)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("open strict mobile: %d %s", w.Code, w.Body)
 	}
@@ -440,10 +596,220 @@ func TestAndroidConfigValidation(t *testing.T) {
 			t.Fatalf("accepted stray android config without AllowAndroid: %+v", cfg)
 		}
 	}
+	for _, cfg := range []Config{
+		{AllowAndroidVirtualDisplay: true},
+		{AllowAndroidSandbox: true},
+		{AndroidGuestDir: "guest"},
+		{EmulatorExecutable: "emulator"},
+	} {
+		if err := validateAndroidConfig(cfg); err == nil {
+			t.Errorf("accepted new Android config without AllowAndroid: %+v", cfg)
+		}
+	}
 	// Sole Android backend succeeds without Workspace or DockerScope.
 	f := newMobileFixture(t, false, false, false)
 	if f.local != nil || f.docker != nil || f.android == nil {
 		t.Fatal("expected Android as sole backend")
+	}
+}
+
+func TestAndroidStrictUsesPerTierInstanceFingerprints(t *testing.T) {
+	f := newMobileFixture(t, false, true, false)
+	f.writePolicy(t,
+		mobilePolicyGrant(testAndroidID, "usb", false, testMobileSharedProfile()),
+		mobilePolicyGrant(testAndroidID, "usb", false, testMobileReadOnlyProfile()),
+		mobilePolicyGrant(testAndroidID, "usb", false, testMobileRootProfile()),
+	)
+	shellSession := f.openShared(t)
+	shellComputer := f.computerSessions(testAndroidID, "mobile")[0]
+	dev, err := f.backend.InspectDevice(t.Context(), testAndroidID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shellInstance := f.backend.InstanceFingerprint(dev, 2000)
+	if shellComputer.mobileGrant.instance != shellInstance {
+		t.Fatalf("adb_shell instance = %q, want %q", shellComputer.mobileGrant.instance, shellInstance)
+	}
+	if w := f.req(http.MethodDelete, "/v1/machines/"+testAndroidID+"/mobiles/"+shellSession.ID, nil, nil); w.Code != http.StatusNoContent {
+		t.Fatalf("close adb_shell session: %d %s", w.Code, w.Body)
+	}
+
+	rootSession := f.openProfile(t, testAndroidID, testMobileRootProfile())
+	rootComputer := f.computerSessions(testAndroidID, "mobile")[0]
+	rootInstance := f.backend.InstanceFingerprint(dev, 0)
+	if rootComputer.mobileGrant.instance != rootInstance || rootInstance == shellInstance {
+		t.Fatalf("root instance = %q, adb_shell instance = %q", rootComputer.mobileGrant.instance, shellInstance)
+	}
+	if !f.backend.discoverOpts.AllowRoot {
+		t.Fatal("root Discover option was not enabled by the root policy grant")
+	}
+	listed := f.req(http.MethodGet, "/v1/machines/"+testAndroidID+"/mobiles?include=capabilities", nil, nil)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list root session: %d %s", listed.Code, listed.Body)
+	}
+	var discovery v1.MobileDiscovery
+	if err := v1.DecodeMobileJSON(listed.Body.Bytes(), &discovery); err != nil || len(discovery.Mobiles) != 1 || discovery.Mobiles[0].ID != rootSession.ID {
+		t.Fatalf("root session was not listed: %+v %v", discovery.Mobiles, err)
+	}
+
+	req := v1.MobileStrictCreate{DisplayID: "0", Require: testMobileRootProfile()}
+	offers, err := f.mobileDiscovery(t.Context(), testAndroidID, true, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.backend.mu.Lock()
+	dev.BootID = "boot-root-changed"
+	f.backend.devices[testAndroidID] = dev
+	f.backend.mu.Unlock()
+	if err := f.checkMobileRegistration(rootComputer, offers, req, rootSession); !errors.Is(err, machine.ErrMobileEvidenceLost) {
+		t.Fatalf("registration accepted changed root instance: %v", err)
+	}
+	listed = f.req(http.MethodGet, "/v1/machines/"+testAndroidID+"/mobiles?include=capabilities", nil, nil)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list after root instance change: %d %s", listed.Code, listed.Body)
+	}
+	if err := v1.DecodeMobileJSON(listed.Body.Bytes(), &discovery); err != nil || len(discovery.Mobiles) != 0 {
+		t.Fatalf("changed root instance remained listed: %+v %v", discovery.Mobiles, err)
+	}
+}
+
+func TestAndroidSandboxAuthorizationFailures(t *testing.T) {
+	disabled, _ := newAndroidSandboxFixture(t, false, true, true, true, testAndroidGuestSHA)
+	desktopRejectionBody(t, disabled.req(http.MethodGet, "/v1/machines/"+testAndroidID+"/files", nil, nil), http.StatusConflict, "disabled")
+
+	for _, tc := range []struct {
+		name               string
+		allowFiles         bool
+		allowOperations    bool
+		allowTerminal      bool
+		method, path, body string
+	}{
+		{
+			name: "files", allowFiles: false, allowOperations: true, allowTerminal: true,
+			method: http.MethodGet, path: "/files",
+		},
+		{
+			name: "operations", allowFiles: true, allowOperations: false, allowTerminal: true,
+			method: http.MethodPut, path: "/operations/op1", body: `{"command":{"args":["true"]}}`,
+		},
+		{
+			name: "terminal", allowFiles: true, allowOperations: true, allowTerminal: false,
+			method: http.MethodGet, path: "/terminal",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newAndroidSandboxFixture(t, true, tc.allowFiles, tc.allowOperations, tc.allowTerminal, testAndroidGuestSHA)
+			desktopRejectionBody(t, f.req(tc.method, "/v1/machines/"+testAndroidID+tc.path, []byte(tc.body), nil), http.StatusForbidden, "denied")
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		policySHA string
+		guestErr  error
+		status    int
+		code      string
+	}{
+		{name: "mismatched guest digest", policySHA: "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", status: http.StatusForbidden, code: "denied"},
+		{name: "missing guest digest", status: http.StatusForbidden, code: "denied"},
+		{name: "guest digest unavailable", policySHA: testAndroidGuestSHA, guestErr: errors.New("guest missing"), status: http.StatusConflict, code: "disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newAndroidSandboxFixture(t, true, true, true, true, tc.policySHA)
+			if tc.guestErr != nil {
+				f.backend.mu.Lock()
+				f.backend.guestErr = tc.guestErr
+				f.backend.mu.Unlock()
+			}
+			w := f.req(http.MethodGet, "/v1/machines/"+testAndroidID+"/files", nil, nil)
+			desktopRejectionBody(t, w, tc.status, tc.code)
+		})
+	}
+}
+
+func TestAndroidSandboxRoutesAndRevocation(t *testing.T) {
+	f, guest := newAndroidSandboxFixture(t, true, true, true, true, testAndroidGuestSHA)
+	base := "/v1/machines/" + testAndroidID
+
+	for _, path := range []string{base, "/v1/machines"} {
+		w := f.req(http.MethodGet, path, nil, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("inspect %s: %d %s", path, w.Code, w.Body)
+		}
+		var machines []v1.Machine
+		if path == base {
+			var m v1.Machine
+			if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+				t.Fatal(err)
+			}
+			machines = append(machines, m)
+		} else if err := json.Unmarshal(w.Body.Bytes(), &machines); err != nil {
+			t.Fatal(err)
+		}
+		if len(machines) == 0 || !machines[0].Terminal {
+			t.Fatalf("Android terminal capability not reflected by %s: %+v", path, machines)
+		}
+	}
+
+	for _, tc := range []struct {
+		method, path, body string
+		headers            http.Header
+		status             int
+	}{
+		{method: http.MethodGet, path: "/files?path=.", status: http.StatusOK},
+		{method: http.MethodPut, path: "/file?path=upload.txt", body: "upload", headers: http.Header{"If-Match-SHA256": {strings.Repeat("a", 64)}}, status: http.StatusOK},
+		{method: http.MethodGet, path: "/file?path=download.txt", status: http.StatusOK},
+		{method: http.MethodPost, path: "/directories?path=new-dir", status: http.StatusNoContent},
+		{method: http.MethodDelete, path: "/file?path=remove.txt", status: http.StatusNoContent},
+		{method: http.MethodPost, path: "/files/search", body: `{"query":"needle"}`, status: http.StatusOK},
+		{method: http.MethodPost, path: "/files/patch", body: `{"path":"code.go","old_text":"old","new_text":"new"}`, status: http.StatusOK},
+		{method: http.MethodPut, path: "/operations/op1", body: `{"command":{"args":["echo","ok"]}}`, status: http.StatusOK},
+		{method: http.MethodGet, path: "/operations/op1", status: http.StatusOK},
+		{method: http.MethodPost, path: "/operations/op1/cancel", status: http.StatusOK},
+		{method: http.MethodGet, path: "/operations/op1/output", status: http.StatusOK},
+	} {
+		w := f.req(tc.method, base+tc.path, []byte(tc.body), tc.headers)
+		if w.Code != tc.status {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+	for _, methodPath := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/start"},
+		{http.MethodPost, "/stop"},
+		{http.MethodDelete, ""},
+	} {
+		desktopRejectionBody(t, f.req(methodPath.method, base+methodPath.path, nil, nil), http.StatusForbidden, "denied")
+	}
+
+	machineInfo, err := f.terminalTarget(t.Context(), testAndroidID)
+	if err != nil || !machineInfo.Terminal {
+		t.Fatalf("terminal target = %+v, %v", machineInfo, err)
+	}
+	if _, err := f.startTerminal(t.Context(), machineInfo, machine.Command{Args: []string{"/system/bin/sh"}}, machine.TerminalSize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatalf("start Android guest terminal: %v", err)
+	}
+	for _, call := range []string{"list", "checked-upload", "download", "mkdir", "remove", "search", "patch", "submit", "query", "cancel", "output", "terminal"} {
+		if !guest.called(call) {
+			t.Errorf("Android guest did not receive %s", call)
+		}
+	}
+
+	listCalls := guest.callCount("list")
+	f.writePolicy(t, mobileSandboxGrant(false, false, false, testAndroidGuestSHA))
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, base + "/files", ""},
+		{http.MethodPut, base + "/operations/op2", `{"command":{"args":["true"]}}`},
+		{http.MethodGet, base + "/terminal", ""},
+	} {
+		desktopRejectionBody(t, f.req(tc.method, tc.path, []byte(tc.body), nil), http.StatusForbidden, "denied")
+	}
+	if guest.callCount("list") != listCalls {
+		t.Fatal("revoked Android file grant reached the guest")
 	}
 }
 

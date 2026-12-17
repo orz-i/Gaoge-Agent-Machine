@@ -574,6 +574,7 @@ func cloneMobileSession(session v1.MobileSession) v1.MobileSession {
 		session.Bound = &bound
 	}
 	session.Displays = slices.Clone(session.Displays)
+	session.SharedChannels = slices.Clone(session.SharedChannels)
 	return session
 }
 

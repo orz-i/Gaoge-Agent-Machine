@@ -20,7 +20,7 @@ func (s *Server) searchFiles(w http.ResponseWriter, r *http.Request) {
 	if m.Backend == "local" {
 		out, err = s.local.SearchFiles(r.Context(), req)
 	} else {
-		out, err = s.docker.SearchFiles(r.Context(), m.ID, req)
+		out, err = s.remoteIO(m.Backend).SearchFiles(r.Context(), m.ID, req)
 	}
 	if err != nil {
 		respondError(w, err, nil)
@@ -43,7 +43,7 @@ func (s *Server) patchFile(w http.ResponseWriter, r *http.Request) {
 	if m.Backend == "local" {
 		out, err = s.local.PatchFile(r.Context(), req)
 	} else {
-		out, err = s.docker.PatchFile(r.Context(), m.ID, req)
+		out, err = s.remoteIO(m.Backend).PatchFile(r.Context(), m.ID, req)
 	}
 	if err != nil {
 		respondError(w, err, nil)

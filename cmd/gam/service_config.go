@@ -60,10 +60,14 @@ func (cfg *serviceConfig) bindFlags(flags *flag.FlagSet) {
 	flags.BoolVar(&cfg.AllowAndroid, "allow-android", false, "enable strict Android mobile backend (requires --mobile-policy-file)")
 	flags.StringVar(&cfg.ADBExecutable, "adb-executable", "", "optional explicit adb executable path")
 	flags.StringVar(&cfg.AndroidAgentJAR, "android-agent-jar", "", "optional explicit Android agent JAR path")
+	flags.StringVar(&cfg.AndroidGuestDir, "android-guest-dir", "", "optional explicit Android guest binary directory")
+	flags.StringVar(&cfg.EmulatorExecutable, "emulator-executable", "", "optional explicit Android emulator executable path")
 	bindPolicyFileFlag(flags, "mobile-policy-file", "mobile", "private mobile policy `file` outside the workspace (required with --allow-android)", &cfg.MobilePolicyFile)
-	flags.BoolVar(&cfg.AllowAndroidRoot, "allow-android-root", false, "explicitly allow mobile policy grants with privilegeTier=root (Phase 1 policy gate; execution requires Phase 2)")
+	flags.BoolVar(&cfg.AllowAndroidRoot, "allow-android-root", false, "enable live privilegeTier=root discovery and execution when granted by policy and the device is rooted")
 	flags.BoolVar(&cfg.AllowAndroidDeviceOwner, "allow-android-device-owner", false, "explicitly allow mobile policy grants with privilegeTier=device_owner")
 	flags.BoolVar(&cfg.AllowAndroidInsecureTCP, "allow-android-insecure-tcp", false, "explicitly allow unauthenticated ADB TCP devices (insecure; prefer USB or TLS mDNS)")
+	flags.BoolVar(&cfg.AllowAndroidVirtualDisplay, "allow-android-virtual-display", false, "allow Android policy grants for shared managed virtual displays")
+	flags.BoolVar(&cfg.AllowAndroidSandbox, "allow-android-sandbox", false, "allow Android policy grants for guest file, operation, and terminal sandbox access")
 	flags.Var((*imageFlags)(&cfg.BrowserOrigins), "browser-origin", usage("allowed explicitly requested HTTP(S) navigation origin (repeatable)", "allowed HTTP(S) navigation origin (repeatable or comma-separated)"))
 }
 
@@ -103,6 +107,12 @@ func (cfg *serviceConfig) parse(flags *flag.FlagSet, args []string) error {
 			return err
 		}
 	}
+	if cfg.AndroidGuestDir != "" {
+		var err error
+		if cfg.AndroidGuestDir, err = absolutePath(cfg.AndroidGuestDir); err != nil {
+			return err
+		}
+	}
 	if flags.Name() == "serve" {
 		return cfg.validateServePolicies()
 	}
@@ -124,7 +134,7 @@ func (cfg serviceConfig) emptyMobilePolicy() bool {
 }
 
 func (cfg serviceConfig) hasAndroidOptions() bool {
-	return cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.MobilePolicyFile != "" || cfg.AllowAndroidRoot || cfg.AllowAndroidDeviceOwner || cfg.AllowAndroidInsecureTCP
+	return cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.AndroidGuestDir != "" || cfg.EmulatorExecutable != "" || cfg.MobilePolicyFile != "" || cfg.AllowAndroidRoot || cfg.AllowAndroidDeviceOwner || cfg.AllowAndroidInsecureTCP || cfg.AllowAndroidVirtualDisplay || cfg.AllowAndroidSandbox
 }
 
 func (cfg serviceConfig) validateAndroidFlags() error {
@@ -159,16 +169,20 @@ func (cfg serviceConfig) serverConfig() (server.Config, error) {
 		Workspace: cfg.workspace, StateDir: cfg.stateDir, MaxUploadBytes: cfg.maxUploadBytes,
 		ContainerRuntime: cfg.ContainerRuntime, DockerScope: cfg.DockerScope, DockerHost: cfg.DockerHost,
 		AllowedImages: cfg.AllowedImages, AllowBridge: cfg.allowBridge,
-		DesktopPolicyFile:       cfg.DesktopPolicyFile,
-		AllowAndroid:            cfg.AllowAndroid,
-		ADBExecutable:           cfg.ADBExecutable,
-		AndroidAgentJAR:         cfg.AndroidAgentJAR,
-		MobilePolicyFile:        cfg.MobilePolicyFile,
-		AllowAndroidRoot:        cfg.AllowAndroidRoot,
-		AllowAndroidDeviceOwner: cfg.AllowAndroidDeviceOwner,
-		AllowAndroidInsecureTCP: cfg.AllowAndroidInsecureTCP,
-		WSLCOptions:             machine.WSLCOptions{Session: cfg.WSLCSession, WorkspaceVHDBytes: cfg.WSLCWorkspaceVHDBytes, AllowUnboundedPids: cfg.WSLCAllowUnboundedPids},
-		BrowserExecutable:       cfg.BrowserExecutable, BrowserOrigins: cfg.BrowserOrigins, AllowHostDesktop: cfg.AllowHostDesktop,
+		DesktopPolicyFile:          cfg.DesktopPolicyFile,
+		AllowAndroid:               cfg.AllowAndroid,
+		ADBExecutable:              cfg.ADBExecutable,
+		AndroidAgentJAR:            cfg.AndroidAgentJAR,
+		AndroidGuestDir:            cfg.AndroidGuestDir,
+		EmulatorExecutable:         cfg.EmulatorExecutable,
+		MobilePolicyFile:           cfg.MobilePolicyFile,
+		AllowAndroidRoot:           cfg.AllowAndroidRoot,
+		AllowAndroidDeviceOwner:    cfg.AllowAndroidDeviceOwner,
+		AllowAndroidInsecureTCP:    cfg.AllowAndroidInsecureTCP,
+		AllowAndroidVirtualDisplay: cfg.AllowAndroidVirtualDisplay,
+		AllowAndroidSandbox:        cfg.AllowAndroidSandbox,
+		WSLCOptions:                machine.WSLCOptions{Session: cfg.WSLCSession, WorkspaceVHDBytes: cfg.WSLCWorkspaceVHDBytes, AllowUnboundedPids: cfg.WSLCAllowUnboundedPids},
+		BrowserExecutable:          cfg.BrowserExecutable, BrowserOrigins: cfg.BrowserOrigins, AllowHostDesktop: cfg.AllowHostDesktop,
 	}
 	if err := configureBrowser(&config, cfg.DisableBrowser); err != nil {
 		return server.Config{}, err

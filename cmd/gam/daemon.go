@@ -161,6 +161,12 @@ func mergeAndroidInstallOverrides(saved, requested connectOptions) connectOption
 	if requested.explicit["android-agent-jar"] {
 		saved.AndroidAgentJAR = requested.AndroidAgentJAR
 	}
+	if requested.explicit["android-guest-dir"] {
+		saved.AndroidGuestDir = requested.AndroidGuestDir
+	}
+	if requested.explicit["emulator-executable"] {
+		saved.EmulatorExecutable = requested.EmulatorExecutable
+	}
 	if requested.explicit["mobile-policy-file"] {
 		saved.MobilePolicyFile = requested.MobilePolicyFile
 	}
@@ -172,6 +178,12 @@ func mergeAndroidInstallOverrides(saved, requested connectOptions) connectOption
 	}
 	if requested.explicit["allow-android-insecure-tcp"] {
 		saved.AllowAndroidInsecureTCP = requested.AllowAndroidInsecureTCP
+	}
+	if requested.explicit["allow-android-virtual-display"] {
+		saved.AllowAndroidVirtualDisplay = requested.AllowAndroidVirtualDisplay
+	}
+	if requested.explicit["allow-android-sandbox"] {
+		saved.AllowAndroidSandbox = requested.AllowAndroidSandbox
 	}
 	return saved
 }

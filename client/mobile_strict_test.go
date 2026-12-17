@@ -118,6 +118,19 @@ func mobileTestSession(id string, req v1.MobileStrictCreate, redacted bool) v1.M
 	return s
 }
 
+func TestStrictMobileSessionClonesSharedChannels(t *testing.T) {
+	req := mobileTestRequest(false)
+	req.Require.Target = v1.MobileTargetManaged
+	session := mobileTestSession("ms-shared", req, false)
+	session.SharedChannels = []string{v1.MobileSharedChannelAudio, v1.MobileSharedChannelClipboard}
+	h := &StrictMobile{state: &mobileState{session: session}}
+	returned := h.Session()
+	returned.SharedChannels[0] = "changed"
+	if h.Session().SharedChannels[0] != v1.MobileSharedChannelAudio {
+		t.Fatal("Session() leaked mutable shared channel slice")
+	}
+}
+
 func mobileTestPNG(t *testing.T, width, height int) []byte {
 	t.Helper()
 	var buf bytes.Buffer

@@ -78,7 +78,7 @@ func validateRuntimeOptions(r *RuntimeOptions) ([]string, error) {
 	}
 	values := []string{
 		r.LocalListen, r.ContainerRuntime, r.DockerScope, r.DockerHost, r.BrowserExecutable, r.WSLCSession,
-		r.DesktopPolicyFile, r.ADBExecutable, r.AndroidAgentJAR, r.MobilePolicyFile,
+		r.DesktopPolicyFile, r.ADBExecutable, r.AndroidAgentJAR, r.AndroidGuestDir, r.EmulatorExecutable, r.MobilePolicyFile,
 	}
 	values = append(values, r.AllowedImages...)
 	values = append(values, r.BrowserOrigins...)
