@@ -1,6 +1,7 @@
 # Reproducible checkouts, including hosts configured with core.autocrlf=true.
 * text=auto
 *.go text eol=lf
+*.java text eol=lf
 go.mod text eol=lf
 go.sum text eol=lf
 *.sh text eol=lf

@@ -15,6 +15,7 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
 | Windows Workbench | [workbench/README.md](workbench/README.md) | Native MyGo GUI with local service discovery, [monitoring](workbench/README.md#监控与刷新) and configurable refresh. Manage machines, workspaces, files, tasks, terminals and negotiated desktop sessions on a running GAM service. |
 | Container backends | `machine/` (`docker`, `wslc`) | Linux OCI containers via Docker Engine or Windows 11 WSL Containers. WSLC runs without Docker Desktop. |
 | Computer sessions | [docs/COMPUTER.md](docs/COMPUTER.md) | Local Chromium, opt-in Windows (UIA) and macOS 14+ (AX) host desktops, and private Xvfb sessions with Tk or restricted IDLE on Docker Linux. See the [M7 plan](docs/PLAN.md#10-m7-语义计算能力v05-规划) for remaining v0.5 work. |
+| Android mobile (Phase 1) | [docs/MOBILE.md](docs/MOBILE.md) | Opt-in, strict-only HTTP sessions over host ADB (`adb_shell`, `UID 2000`) with fail-closed `mobile-policy.json` and minimal `app_process` DEX worker. |
 
 ## Platforms
 
