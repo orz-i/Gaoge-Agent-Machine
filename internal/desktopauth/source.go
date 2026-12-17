@@ -12,6 +12,8 @@ import (
 
 const maxPolicyBytes = 1 << 20
 
+const ControlDomainDesktop = "gam.desktop.control.v1"
+
 // Source pins the directory. The operator can atomically replace the policy
 // at this path. No successful decision is cached.
 type Source struct {
@@ -27,6 +29,34 @@ func Open(path, workspace string) (Source, error) {
 	if path == "" {
 		return Source{compat: true}, nil
 	}
+	s, err := newPrivateSource(path, workspace)
+	if err != nil {
+		return Source{}, err
+	}
+	if _, err := s.Read(false); err != nil {
+		return Source{}, err
+	}
+	return s, nil
+}
+
+// OpenPrivateFile opens a required policy file after pinning its parent
+// directory and checking that it is outside the workspace. The caller owns
+// the document format; this helper only performs the hardened file checks.
+func OpenPrivateFile(path, workspace string) (Source, error) {
+	if path == "" {
+		return Source{}, errors.New("private policy path is required")
+	}
+	s, err := newPrivateSource(path, workspace)
+	if err != nil {
+		return Source{}, err
+	}
+	if _, err := s.readPrivate(); err != nil {
+		return Source{}, err
+	}
+	return s, nil
+}
+
+func newPrivateSource(path, workspace string) (Source, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return Source{}, err
@@ -43,11 +73,7 @@ func Open(path, workspace string) (Source, error) {
 	if err := checkLocation(dir, resolved, 0, workspace); err != nil {
 		return Source{}, err
 	}
-	s := Source{path: absolute, resolvedDir: resolved, parent: parent}
-	if _, err := s.Read(false); err != nil {
-		return Source{}, err
-	}
-	return s, nil
+	return Source{path: absolute, resolvedDir: resolved, parent: parent}, nil
 }
 
 // CheckLocation also applies to daemon files that select a desktop policy.
@@ -129,6 +155,13 @@ func (s Source) Read(allowHost bool) (Policy, error) {
 	}
 	p.source = s
 	return p, nil
+}
+
+// ReadRaw returns the pinned file bytes without interpreting the document.
+// Mobile authorization uses this to decode its own policy schema while sharing
+// the desktop package's file identity and privacy checks.
+func (s Source) ReadRaw() ([]byte, error) {
+	return s.readPrivate()
 }
 
 func (s Source) readPrivate() (data []byte, err error) {

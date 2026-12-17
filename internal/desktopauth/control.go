@@ -19,10 +19,19 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 // transfer. The operator keeps the private key separate from the service and
 // automation credentials. epoch is the current epoch, before the transfer.
 func SignControl(privateKey ed25519.PrivateKey, machineID, sessionID, owner string, epoch uint64) (string, error) {
+	return SignControlWithDomain(ControlDomainDesktop, privateKey, machineID, sessionID, owner, epoch)
+}
+
+// SignControlWithDomain signs one transfer using a protocol-specific domain.
+// The key validation and message format are shared by desktop and mobile.
+func SignControlWithDomain(domain string, privateKey ed25519.PrivateKey, machineID, sessionID, owner string, epoch uint64) (string, error) {
 	if len(privateKey) != ed25519.PrivateKeySize || !privateKey.Equal(ed25519.NewKeyFromSeed(privateKey.Seed())) {
-		return "", errors.New("invalid desktop operator private key")
+		if domain == ControlDomainDesktop {
+			return "", errors.New("invalid desktop operator private key")
+		}
+		return "", errors.New("invalid operator private key")
 	}
-	message, err := controlMessage(machineID, sessionID, owner, epoch)
+	message, err := controlMessage(domain, machineID, sessionID, owner, epoch)
 	if err != nil {
 		return "", err
 	}
@@ -33,18 +42,40 @@ func SignControl(privateKey ed25519.PrivateKey, machineID, sessionID, owner stri
 // against the target's configured operator key. Also check the session grant,
 // live epoch and (on return to agent) manual token under the lease.
 func VerifyControl(publicKey ed25519.PublicKey, machineID, sessionID, owner string, epoch uint64, values []string) error {
-	message, err := controlMessage(machineID, sessionID, owner, epoch)
+	return VerifyControlWithDomain(ControlDomainDesktop, publicKey, machineID, sessionID, owner, epoch, values)
+}
+
+// VerifyControlWithDomain verifies exactly one authorization value for the
+// selected protocol domain.
+func VerifyControlWithDomain(domain string, publicKey ed25519.PublicKey, machineID, sessionID, owner string, epoch uint64, values []string) error {
+	message, err := controlMessage(domain, machineID, sessionID, owner, epoch)
 	if err != nil {
 		return err
 	}
 	if len(values) != 1 || len(values[0]) != base64.StdEncoding.EncodedLen(ed25519.SignatureSize) || !validPublicKey(publicKey) {
-		return errors.New("missing or invalid desktop operator authorization")
+		if domain == ControlDomainDesktop {
+			return errors.New("missing or invalid desktop operator authorization")
+		}
+		return errors.New("missing or invalid operator authorization")
 	}
 	signature, err := base64.StdEncoding.Strict().DecodeString(values[0])
 	if err != nil || !ed25519.Verify(publicKey, message, signature) {
-		return errors.New("invalid desktop operator signature")
+		if domain == ControlDomainDesktop {
+			return errors.New("invalid desktop operator signature")
+		}
+		return errors.New("invalid operator signature")
 	}
 	return nil
+}
+
+// ParseOperatorPublicKey accepts only canonical standard base64 for a valid
+// RFC 8032 Ed25519 public key.
+func ParseOperatorPublicKey(encoded string) (ed25519.PublicKey, error) {
+	key, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || !validPublicKey(key) || base64.StdEncoding.EncodeToString(key) != encoded {
+		return nil, errors.New("operatorPublicKey must be a base64 Ed25519 public key")
+	}
+	return ed25519.PublicKey(key), nil
 }
 
 // Ed25519.Verify assumes a trusted public key. Reject non-canonical, off-curve
@@ -75,9 +106,12 @@ func validPublicKey(key ed25519.PublicKey) bool {
 }
 
 // The domain and field delimiters are fixed. IDs cannot contain newlines.
-func controlMessage(machineID, sessionID, owner string, epoch uint64) ([]byte, error) {
-	if !identifier.MatchString(machineID) || !identifier.MatchString(sessionID) || (owner != "manual" && owner != "agent") || epoch == 0 {
-		return nil, errors.New("invalid desktop control identity, owner or epoch")
+func controlMessage(domain, machineID, sessionID, owner string, epoch uint64) ([]byte, error) {
+	if !identifier.MatchString(domain) || !identifier.MatchString(machineID) || !identifier.MatchString(sessionID) || (owner != "manual" && owner != "agent") || epoch == 0 {
+		if domain == ControlDomainDesktop {
+			return nil, errors.New("invalid desktop control identity, owner or epoch")
+		}
+		return nil, errors.New("invalid control domain, identity, owner or epoch")
 	}
-	return []byte("gam.desktop.control.v1\n" + machineID + "\n" + sessionID + "\n" + owner + "\n" + strconv.FormatUint(epoch, 10)), nil
+	return []byte(domain + "\n" + machineID + "\n" + sessionID + "\n" + owner + "\n" + strconv.FormatUint(epoch, 10)), nil
 }
