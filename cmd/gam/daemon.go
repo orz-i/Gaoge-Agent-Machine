@@ -214,6 +214,7 @@ func runDaemonControl(ctx context.Context, action string, stdout io.Writer, mana
 // runDaemonService is the direct Windows task action. It stays in this process;
 // the task manager can terminate GAM without leaving an unmanaged connect child.
 func runDaemonService(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	detachOwnConsole(&stdout, &stderr)
 	flags := flag.NewFlagSet("daemon run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	path := flags.String("config", "", "private saved daemon configuration")

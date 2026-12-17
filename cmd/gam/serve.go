@@ -64,12 +64,13 @@ func listenLoopback(addr string) (net.Listener, error) {
 }
 
 type serveOptions struct {
-	listen    string
-	tlsCert   string
-	tlsKey    string
-	clientCA  string
-	tokenFile string
-	config    server.Config
+	listen        string
+	tlsCert       string
+	tlsKey        string
+	clientCA      string
+	tokenFile     string
+	detachConsole bool
+	config        server.Config
 }
 
 func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
@@ -81,6 +82,7 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	flags.StringVar(&opts.tlsKey, "tls-key", "", "server private key PEM")
 	flags.StringVar(&opts.clientCA, "client-ca", "", "trusted client CA PEM; required with TLS")
 	flags.StringVar(&opts.tokenFile, "token-file", "", "private file containing operator bearer token")
+	flags.BoolVar(&opts.detachConsole, "detach-console", false, "detach a dedicated Windows console window at startup (no-op on other platforms)")
 	var cfg serviceConfig
 	cfg.bindFlags(flags)
 	flags.Int64Var(&cfg.maxUploadBytes, "max-upload-bytes", machine.MaxUploadBytes, "file upload limit in bytes (0: 256 MiB default; maximum: 512 MiB)")
@@ -110,6 +112,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) (err
 	opts, err := parseServeOptions(args, stderr)
 	if err != nil {
 		return err
+	}
+	if opts.detachConsole {
+		detachOwnConsole(&stdout, &stderr)
 	}
 	opts.config.Token, err = readServiceToken(opts.tokenFile)
 	if err != nil {
