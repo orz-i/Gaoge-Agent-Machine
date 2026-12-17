@@ -187,6 +187,74 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
 
 ## Verification record (2026-12-17)
 
+### Verified on physical Android 14 device (USB)
+
+- **Host**: Windows 11 (build `26200`, `amd64`), USB ADB.
+- **Device**: OnePlus 8T (`KB2000`, `...a6a3`), Android 14 (SDK 34, ColorOS 14,
+  `arm64-v8a`, security patch `2024-08-05`,
+  `OnePlus/OnePlus8T_CH/OnePlus8T:14/UKQ1.230924.001/R.1983865_1_2:user/release-keys`),
+  `1080x2400`, `480 dpi` (`scaleFactor: 3`), `uid=2000(shell)`, non-root.
+- **Agent artifact**: `.cache/android-agent/gam-android-agent.jar` (33,005 bytes,
+  `sha256:6d2319206c251db755b053f99736f669b8402cbd0716357222d3473ede67016a`).
+- **Go integration test** (`TestAndroidIntegration -race`, `10.65s`, PASS):
+  `ListDevices`, `Discover`, `offers.Validate()`, `StartStrictSession`
+  (`read_only`), `Screenshot`, `Snapshot`, and `sess.Close()` passed with zero
+  race-detector findings, zero leaked ADB forwards, and zero stray `app_process`
+  workers.
+- **Uninterrupted `gam serve` HTTP E2E** (`51/51` checks passed in 44 s, zero
+  `gam serve` stderr output, zero leaked ADB forwards or `app_process` workers):
+  - `GET /v1/machines` -> `200` (246 ms, `backend: "android"`, `arch: "arm64"`,
+    `terminal/browser/desktop: false`).
+  - Route guards & header checks: `GET /files` -> `409`, `GET /operations/op1`
+    -> `409`, `POST /start` -> `403`, legacy `POST /mobiles` -> `405`,
+    unexpected `X-Desktop-Control-Token` -> `400`.
+  - `GET /mobiles?include=capabilities` -> `200` (789 ms, all 3 `adb_shell`
+    profiles: `read_only`, `shared`, `targeted`; `root` policy grant even with
+    `--allow-android-root` was rejected on `POST /mobiles/strict` with `409
+    capability_unavailable`).
+  - Missing/mismatched `Content-Digest` -> `400`; `shared` requesting
+    `invoke(accessibility)` -> `409`; concurrent second session -> `409`.
+  - `read_only`: open `201` (2326 ms), `GET /screenshot` `200` (2264 ms,
+    2,085,918 B PNG, `1080x2400`, `480 dpi`, `scaleFactor: 3`),
+    `GET /snapshot` `200` (530 ms), `includeTree=true` `200` (588 ms), rejected
+    control-token header (`400`), action (`400`), and control transfer (`403`),
+    `DELETE -> 204` (146 ms).
+  - `shared` (against `com.coloros.calculator` and `com.android.settings`): open
+    `201` (2206 ms), listing redacted `control.token`, missing token -> `403`,
+    missing/reused `observationId` -> `409 observation_required`, disallowed
+    `launch_app` (`com.android.chrome`) -> `409 capability_unavailable`,
+    `launch_app` calculator (`200`, 940 ms, `delivery: "verified"`), screenshot
+    in calculator (`200`, 1015 ms, 117,172 B PNG), tree at `maxDepth=12` (`200`,
+    579 ms, 75 elements — note `maxDepth=8` truncated at `drawer_layout` with 14
+    elements), `tap` (`200`, 869 ms), `launch_app` settings (`200`, 949 ms),
+    `swipe` (`200`, 963 ms), `key: "home"` (`200`, 1364 ms), `DELETE -> 204`
+    (106 ms).
+  - Ed25519 control transfer (`gam.mobile.control.v1`): missing signature ->
+    `403`, wrong domain (`gam.desktop.control.v1`) -> `403`, wrong epoch ->
+    `403`, `agent -> manual` (`200`, 170 ms, epoch 2), revoked `agent` token ->
+    `403`, manual `snapshot` (`200`, 508 ms), handback missing manual token ->
+    `400`, `manual -> agent` (`200`, 196 ms, epoch 3).
+  - `targeted` (`observations: ["windows", "tree"]`): open `201` (2255 ms),
+    unnegotiated `screenshot` -> `409`, `invoke(accessibility)` (`200`, 679 ms),
+    `DELETE -> 204` (116 ms).
+- **Physical readback checks** (against `com.coloros.calculator`):
+  - `targeted invoke` on `digit_7` (`200`, 820 ms) -> `formula` read back `'7'`.
+  - `shared tap` on `digit_9` (`200`, 736 ms) -> `formula` read back `'9'`.
+  - `shared long_press` on `del` (700 ms; `200`, 1383 ms) -> cleared to `''`.
+  - `targeted set_value` `'42'` on `formula` (`200`, 698 ms,
+    `delivery: "verified"`) -> read back `'42'`.
+  - `shared type(key_events_ascii)` `'34'` (`200`, 783 ms) -> read back `'34'`.
+  - `shared type(accessibility_set_text)` `'12'` without an actively
+    input-focused `EditText` failed closed with `409 element_stale`
+    (`delivery: "not_delivered"`).
+- **Real-device bug fixed during verification**: `startDriverProcess` previously
+  bound `adb shell app_process` to the session context; because `DELETE` calls
+  `c.cancel()` before `c.close()`, `exec.CommandContext` killed `adb` before the
+  graceful `close` handshake finished and returned `503`. Decoupling the worker
+  process onto its own driver-owned context in
+  [`machine/android/driver.go`](../machine/android/driver.go) resolved all three
+  `DELETE` paths to `204`.
+
 ### Verified on local Android 16 AVD
 
 - **Host**: Windows 11 (build `26200`, `amd64`), NVIDIA GeForce RTX 2070, WHPX,
@@ -242,13 +310,13 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
   run, and `DELETE /mobiles/{session}` -> `204` was verified via `httptest`
   (`internal/server/mobile_test.go`) while live `sess.Close()` / driver teardown
   was verified in `TestAndroidIntegration -race`.
-- **Writable paths on real devices**: `targeted`, `shared`, `type`, `tap`,
-  `long_press`, `swipe`, `key`, `launch_app`, `FLAG_SECURE` blocking, rotation
-  invalidation, and Ed25519 control transfer were verified via Go `-race` unit,
-  mock-driver, and `httptest` suites—not yet executed against a live device.
-- **Other transports & devices**: Physical USB Android devices, wireless TLS
-  mDNS (`tls_mdns`), plaintext `tcp` opt-in, and Linux/macOS host `adb` runs are
-  unverified live (only unit-tested and cross-compiled).
+- **Remaining real-device gaps**: Live `FLAG_SECURE` screenshot blocking,
+  live screen-rotation `orientation_changed` invalidation, and
+  `type(accessibility_set_text)` against an actively input-focused `EditText`
+  were not exercised on the physical phone (covered by Go `-race` unit/mock
+  tests). Wireless TLS mDNS (`tls_mdns`), plaintext `tcp` opt-in, and
+  Linux/macOS host `adb` runs remain unverified live (unit-tested and
+  cross-compiled only).
 - **Deferred work**: Live `root` execution, `VirtualDisplay` (`managed` /
   `isolated`), Files, Terminal, Durable Operations, AVD/Cuttlefish/Redroid
   lifecycle management, standalone on-device app, Workbench UI, and downstream
