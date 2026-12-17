@@ -1,4 +1,4 @@
-# Android Mobile Support (Phase 1)
+# Android Mobile Support (Phase 1 & Phase 2)
 
 Android devices are exposed as GAM-managed compute targets (`backend: "android"`,
 `os: "android"`) controlled by a host running `gam serve` or `gam connect` over
@@ -11,27 +11,60 @@ semantics, and `verified` / `unverified` / `not_delivered` / `outcome_unknown`
 delivery reporting as negotiated desktops (see [API.md](API.md) and
 [COMPUTER.md](COMPUTER.md)).
 
-## Phase 1 scope
+## Scope (Phase 1 & Phase 2)
 
 - **Topology**: Host-managed Android over ADB (`usb`, `tls_mdns`, `emulator`,
-  and opt-in `tcp`). Virtual Android sandboxes (AVD/Cuttlefish/Redroid lifecycle
-  management) are Phase 2; a standalone on-device Android app is Phase 3.
-- **Session surface**: Negotiated GUI sessions on primary display `0`
-  (`target: "interactive"`) with `inputPolicy` in `read_only`, `targeted`, or
-  `shared`.
-- **Privilege execution**: Phase 1 executes `adb_shell` (`UID 2000`) only.
-  Non-`adb_shell` tiers (`app_sandbox`, `device_owner`, `root`,
-  `system_privileged`) exist in the protocol and policy skeleton for future
-  phases, and [`Backend.StartStrictSession`](../machine/android/backend.go)
-  rejects them with `capability_unavailable`.
-- **Disabled machine surfaces**: On Android machines, `terminal`, `browser`, and
-  `desktop` are reported as `false`. Files, operations, events, terminals,
-  browsers, and desktops return `409 disabled`; lifecycle mutations (`start`,
-  `stop`, `remove`) return `403 denied`; legacy `POST /mobiles` returns `405`.
-  `VirtualDisplay` (`target: "managed"`, `inputPolicy: "isolated"`), Files,
-  Terminal, and Durable Operations are deferred to Phase 2.
-- **Downstream independence**: Only `Gaoge-Agent-Machine` is modified in Phase 1.
-  The Workbench GUI and downstream `Gaoge` backend capability enums do not yet
+  and opt-in `tcp`). Phase 2 adds lightweight CLI helpers (`gam android devices`,
+  `gam android pair`, and `gam android avd list|start|stop`). Redroid (Docker
+  `--privileged`), Cuttlefish, and a standalone on-device Android app (Phase 3)
+  remain deferred.
+- **Session surface**:
+  - `target: "interactive"` (primary display `0`) with `inputPolicy` in
+    `read_only`, `targeted`, or `shared`.
+  - `target: "managed"` with `inputPolicy: "shared"` for best-effort Android
+    `VirtualDisplay` sessions (requires `--allow-android-virtual-display` and
+    per-grant `"allowVirtualDisplay": true`; `MobileSession.sharedChannels` must
+    be explicitly populated with `["audio", "clipboard", "notifications"]`).
+  - `target: "managed"` with `inputPolicy: "isolated"` strictly reserved for
+    operator-attested exclusive devices/VMs (requires per-grant
+    `"exclusive": true`; `sharedChannels` must remain empty).
+- **Privilege execution**:
+  - `adb_shell` (`UID 2000`): supported under `--allow-android` + policy.
+  - `root` (`UID 0`): supported in Phase 2 when **both** `--allow-android-root`
+    and a policy grant permit it, **and** live `ProbeRoot` (`id -u`,
+    `su 0 id -u`, or `su -c 'id -u'`) confirms `uid=0`. Adds `stop_app`,
+    `pm_clear`, and `settings_put` (exact `namespace` pinned to `system`,
+    `secure`, or `global`). `uinput_tap` and `uinput_swipe` are **not**
+    advertised in `Discover` and explicitly return `action_unsupported` (never
+    silently falling back to `injectInputEvent`).
+  - `ProbeRoot` is never invoked for `adb_shell`-only discovery or sessions. If
+    root is unavailable on a device, `Discover` omits `root` profiles without
+    failing `adb_shell`, and requesting `root` fails with `capability_unavailable`.
+  - `app_sandbox`, `device_owner`, and `system_privileged` remain policy/protocol
+    skeletons only and are rejected by `StartStrictSession`.
+- **Opt-in Android sandbox (Files, Terminal, Durable Operations)**:
+  - Disabled by default (`terminal`, `browser`, and `desktop` are `false`;
+    `/files*` and `/operations*` return `409 disabled`).
+  - Enabled per device when `--allow-android-sandbox` is passed, the static
+    Linux guest binary (`gam-linux-arm64` or `gam-linux-amd64`) is available in
+    `--android-guest-dir` (or `GAM_ANDROID_GUEST_DIR` / next to `gam`), and an
+    active policy grant pins its exact `guestSha256` alongside `allowFiles`,
+    `allowTerminal`, and/or `allowOperations`.
+  - Reuses the standard guest file/coding/operation/terminal protocol via
+    `/data/local/tmp/gam-guest-<sha[:16]>` (mode `0500`, `sha256sum`-verified),
+    workspace `/data/local/tmp/gam-workspace` (`0700`), and operation state dir
+    `/data/local/tmp/gam-state` (`0700`) over `adb shell -T` with POSIX
+    single-quoted `argv` (rejecting NUL bytes). Operations pass the device
+    `boot_id` via `--generation` instead of `--guest-generation`, and terminals
+    invoke `terminal-worker --workspace /data/local/tmp/gam-workspace`.
+  - `Machine.terminal` is `true` only when the matching `guestSha256` and
+    `allowTerminal: true` are active; `AuthorizeSandbox` re-reads the policy
+    file so revocations take effect immediately.
+  - `browser` and `desktop` remain `false` (`409 disabled`); physical lifecycle
+    mutations (`start`, `stop`, `remove`) return `403 denied`; legacy
+    `POST /mobiles` returns `405`.
+- **Downstream independence**: Only `Gaoge-Agent-Machine` is modified. The
+  Workbench GUI and downstream `Gaoge` backend capability enums do not yet
   surface Android machines.
 
 ## Privilege tiers
@@ -41,13 +74,13 @@ of a `privileged` boolean
 ([`api/v1/mobile_strict.go`](../api/v1/mobile_strict.go)). Profile matching is
 exact: a request never silently upgrades or downgrades across tiers.
 
-| Tier | Intent | Runtime gate | Phase 1 execution |
+| Tier | Intent | Runtime gate | Execution status |
 |---|---|---|---|
 | `app_sandbox` | On-device unprivileged app | Policy only | Not implemented (Phase 3) |
 | `adb_shell` | Host ADB shell (`UID 2000`) | `--allow-android` + policy | **Supported** |
 | `device_owner` | Managed Device Owner | `--allow-android-device-owner` + policy | Policy skeleton only (rejected at start) |
-| `root` | Privileged `UID 0` (`uinput_*`, `settings_put`, `stop_app`, `pm_clear`) | `--allow-android-root` + policy | Policy skeleton only (Phase 2) |
-| `system_privileged` | Priv-app / system partition | Denied (no CLI flag in Phase 1) | Policy skeleton only |
+| `root` | Privileged `UID 0` (`stop_app`, `pm_clear`, `settings_put`) | `--allow-android-root` + policy + live `uid=0` probe | **Implemented** (`uinput_*` explicitly `action_unsupported`; unverified on a live rooted device) |
+| `system_privileged` | Priv-app / system partition | Denied (no CLI flag) | Policy skeleton only |
 
 ## Profile split (`read_only`, `targeted`, `shared`)
 
@@ -72,9 +105,12 @@ desktop strict contract:
   empty policy file denies all Android discovery and session creation.
 - **Target pinning**: Every policy grant pins `machineId`
   (`android-<sha256("gam.android.v1\n" + stableSerial)>`), `buildFingerprint`,
-  `workerVersion` (`android-agent-1`), `workerSha256`, `transport`, `expiresAt`,
-  and the exact accepted `MobileProfile`. Writable grants (`targeted`, `shared`)
-  additionally require `operatorPublicKey` and non-empty `allowedPackages`.
+  `workerVersion` (`android-agent-2`), `workerSha256`, `transport`, `expiresAt`,
+  and the exact accepted `MobileProfile`. Writable grants (`targeted`, `shared`,
+  `isolated`) additionally require `operatorPublicKey` and non-empty
+  `allowedPackages`. Sandbox grants (`allowFiles`, `allowTerminal`,
+  `allowOperations`) additionally require `guestSha256`. Instance fingerprints
+  are tracked per `privilegeTier` (`uid=0` vs `uid=2000`).
 - **Insecure TCP opt-in**: Plaintext ADB TCP (`host:port`) devices are hidden
   and rejected unless **both** `--allow-android-insecure-tcp` and per-device
   `"allowInsecureTcp": true` are set.
@@ -136,7 +172,7 @@ owner/SYSTEM/Administrators ACL only on Windows). Minimal read-only example:
     {
       "machineId": "android-<64-hex>",
       "buildFingerprint": "google/sdk_gphone64_x86_64/emu64xa:16/BP41.250916.009.A1/14246511:user/release-keys",
-      "workerVersion": "android-agent-1",
+      "workerVersion": "android-agent-2",
       "workerSha256": "sha256:<64-hex>",
       "transport": "emulator",
       "expiresAt": "2030-01-01T00:00:00Z",
@@ -165,6 +201,35 @@ gam serve --listen 127.0.0.1:8789 `
 If `--android-agent-jar` is omitted, GAM checks `GAM_ANDROID_AGENT_JAR` and then
 `gam-android-agent.jar` next to the `gam` binary.
 
+Optional Phase 2 flags (all require `--allow-android` and `--mobile-policy-file`,
+and are also supported by `gam connect` and persisted by `gam daemon install`):
+
+- `--allow-android-root`: allow `privilegeTier=root` discovery/execution when
+  granted by policy and confirmed `uid=0` on the device.
+- `--allow-android-virtual-display`: allow `managed` + `shared` `VirtualDisplay`
+  sessions when granted by policy (`"allowVirtualDisplay": true`).
+- `--allow-android-sandbox`: enable opt-in Files, Terminal, and Durable
+  Operations via the pinned static Linux `gam` guest binary.
+- `--android-guest-dir DIR`: directory holding `gam-linux-arm64` /
+  `gam-linux-amd64` (defaults to `GAM_ANDROID_GUEST_DIR`, then next to `gam`).
+- `--emulator-executable PATH`: optional explicit Android `emulator` binary path.
+
+### CLI helpers
+
+```powershell
+# Print pinned machineId, buildFingerprint, workerSha256, and guestSha256
+gam android devices --android-agent-jar .\.cache\android-agent\gam-android-agent.jar `
+  --android-guest-dir .\.cache\quality\reports\build --json
+
+# Wireless TLS pairing (reads pairing code from stdin; never argv)
+"123456" | gam android pair --addr 192.168.1.50:37123
+
+# Lightweight AVD helpers (no disk mutations)
+gam android avd list --json
+gam android avd start --name Medium_Phone_API_36.1 --no-snapshot-save
+gam android avd stop --serial emulator-5554
+```
+
 ### HTTP routes
 
 All routes live under `/v1/machines/{machine}`:
@@ -187,7 +252,43 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
 
 ## Verification record (2026-12-17)
 
-### Verified on physical Android 14 device (USB)
+### Phase 2 automated verification (mock/unit/build/lint)
+
+- **Artifacts built**:
+  - `.cache/android-agent/gam-android-agent.jar` (`android-agent-2`, 39,136 bytes,
+    `sha256:982c22834b6e0001aa4efe80c9bd2a774ca34e1f082fcaadb76f5aaf293953ea`; 7
+    LF-only `.java` files).
+  - `.cache/quality/reports/build/gam-linux-arm64` (18,730,924 bytes,
+    `sha256:e2d6d05c02798c78ce952e89573cfa05332e712450aed29eb3fd51d3f4443840`).
+  - `.cache/quality/reports/build/gam-linux-amd64` (20,101,733 bytes,
+    `sha256:87d51e8004ebb6525e6f36fb2d2d4ce55a49b359b3eb856373255d83eb7137a3`).
+- **Quality gates (all passed)**:
+  - `go run ./tools/quality fmt`
+  - `go run ./tools/quality dup` (258 production Go files, 52,476 lines, 0 clones)
+  - `go run ./tools/quality lint` (`0 issues.` × 2)
+  - `go run ./tools/quality api` (API race and protocol contracts)
+  - `go run ./tools/quality scripts` (10 shell files; 15 PowerShell files)
+  - `go run ./tools/quality build` (6 `CGO_ENABLED=0` targets)
+  - `go -C workbench build ./...`
+  - `go -C api` WASI (`wasip1/wasm`) and JS (`js/wasm`) cross-builds
+  - `go mod verify` and `go -C api mod verify`
+- **Race tests (`go test -race -count=1`, all passed)**:
+  - `./internal/mobileauth` (1.134 s), `./internal/daemon` (2.038 s),
+    `./internal/server` (60.566 s), `./client` (6.028 s), `./cmd/gam` (25.474 s),
+    `./machine/internal/mobile` (1.143 s), `./machine/android` (3.479 s), and
+    `./machine -run "TestAndroidGuest|TestGuestTerminal|TestContainerFileCoding|TestGuest"`
+    (13.385 s, run on commit `2b6b0c4`).
+- **Local CLI smoke**: `gam-windows-amd64.exe android devices --json` returned
+  `[]` (no ADB device connected at verification time), and
+  `gam-windows-amd64.exe android avd list --json` returned
+  `["Medium_Phone_API_36.1"]` against the local SDK `emulator.exe`. Earlier
+  feasibility probe
+  on the OnePlus 8T (prior to Phase 2 implementation and before disconnect)
+  confirmed `gam-linux-arm64` executes `version` and `ls --workspace` under
+  `/data/local/tmp` (`0500` binary, `0700` workspace) with `/dev/ptmx`
+  `crw-rw-rw-`.
+
+### Verified on physical Android 14 device (USB, Phase 1 / `android-agent-1`)
 
 - **Host**: Windows 11 (build `26200`, `amd64`), USB ADB.
 - **Device**: OnePlus 8T (`KB2000`, `...a6a3`), Android 14 (SDK 34, ColorOS 14,
@@ -310,14 +411,32 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
   run, and `DELETE /mobiles/{session}` -> `204` was verified via `httptest`
   (`internal/server/mobile_test.go`) while live `sess.Close()` / driver teardown
   was verified in `TestAndroidIntegration -race`.
-- **Remaining real-device gaps**: Live `FLAG_SECURE` screenshot blocking,
+- **Phase 2 live-device gaps**: No physical Android device was connected after
+  Phase 2 implementation finished (`adb devices -l` was empty), and no rooted
+  Android device is available locally. The following are verified by unit/mock
+  tests and cross-builds only, **not** yet on a live Android device:
+  - `android-agent-2` live session lifecycle, `VirtualDisplay` (`managed` +
+    `shared` and `managed` + `isolated`), `InputEvent.setDisplayId` reflection,
+    and `am start --display`.
+  - Live `root` (`UID 0`) discovery, `su 0` / `su -c` launch, `stop_app`,
+    `pm_clear`, and `settings_put` execution/readback (plus non-root `root`-tier
+    rejection against `android-agent-2`).
+  - Live end-to-end Android Files, Terminal, and Durable Operations via
+    `gam-linux-arm64` / `gam-linux-amd64` over `adb shell -T` (only the standalone
+    `gam-linux-arm64 version` / `ls` feasibility probe ran earlier).
+  - Live `gam android pair` (wireless TLS pairing) and `gam android avd start` /
+    `stop`.
+- **Tooling gap**: `govulncheck` is not installed in `%PATH%`, so
+  `go run ./tools/quality security` could not complete beyond `go mod verify`.
+- **Remaining Phase 1 real-device gaps**: Live `FLAG_SECURE` screenshot blocking,
   live screen-rotation `orientation_changed` invalidation, and
   `type(accessibility_set_text)` against an actively input-focused `EditText`
   were not exercised on the physical phone (covered by Go `-race` unit/mock
   tests). Wireless TLS mDNS (`tls_mdns`), plaintext `tcp` opt-in, and
   Linux/macOS host `adb` runs remain unverified live (unit-tested and
   cross-compiled only).
-- **Deferred work**: Live `root` execution, `VirtualDisplay` (`managed` /
-  `isolated`), Files, Terminal, Durable Operations, AVD/Cuttlefish/Redroid
-  lifecycle management, standalone on-device app, Workbench UI, and downstream
-  `Gaoge` capability enum updates.
+- **Deferred work**: `uinput_tap` / `uinput_swipe` native helper (requires a
+  rooted device to verify kernel `/dev/uinput` `ioctl` structs), `device_owner`
+  and `system_privileged` executors, Redroid / Cuttlefish lifecycle management,
+  standalone on-device app (Phase 3), Workbench UI, and downstream `Gaoge`
+  capability enum updates.
