@@ -75,6 +75,12 @@ func validateDesktopWire(message any) error {
 			return errors.New("desktop snapshot requires displays and windows lists")
 		}
 		return validateDesktopDisplays(v.Displays)
+	case MobileSession:
+		return v.validateCreated()
+	case MobileSnapshot:
+		return validateMobileWire(v)
+	case MobileActionResult:
+		return validateMobileWire(v)
 	case DesktopControlResult:
 		return v.validateTransfer()
 	case DesktopActionResult:
@@ -235,6 +241,8 @@ func strictDesktopArguments(v reflect.Value) bool {
 	switch v.Interface().(type) {
 	case DesktopStrictCreate, DesktopProfile, DesktopActionSpec, DesktopStrictAction, DesktopStrictControl:
 		return true
+	case MobileStrictCreate, MobileProfile, MobileActionSpec, MobileStrictAction:
+		return true
 	}
 	return false
 }
@@ -249,6 +257,13 @@ func checkDesktopFields(v reflect.Value, remaining map[string]desktopJSONField) 
 		for _, name := range []string{"controlOwner", "controlEpoch", "observationNeeded"} {
 			if _, absent := remaining[name]; !absent {
 				return errors.New("unexpected control fields on read_only desktop")
+			}
+		}
+	}
+	if s, ok := v.Interface().(MobileSession); ok && s.Bound != nil && s.Bound.InputPolicy == MobilePolicyReadOnly {
+		for _, name := range []string{"controlOwner", "controlEpoch", "observationNeeded"} {
+			if _, absent := remaining[name]; !absent {
+				return errors.New("unexpected control fields on read_only mobile")
 			}
 		}
 	}
