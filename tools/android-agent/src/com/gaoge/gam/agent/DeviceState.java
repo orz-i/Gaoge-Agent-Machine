@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Reads the primary display, lock/secure state, and accessibility windows. */
+/** Reads the target display, lock/secure state, and accessibility windows. */
 final class DeviceState {
     private static final int PRIMARY_DISPLAY_ID = 0;
     private static final long DUMPSYS_TIMEOUT_MS = 3000L;
@@ -51,18 +51,35 @@ final class DeviceState {
                     Pattern.CASE_INSENSITIVE);
     private static final Pattern DISPLAY_ID_PATTERN = Pattern.compile(
             "(?:displayid|mdisplayid)\\s*[=:]\\s*(\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Method WINDOW_DISPLAY_ID_METHOD =
+            findMethod(AccessibilityWindowInfo.class, "getDisplayId");
 
     private final UiAutomation uiAutomation;
     private final boolean automationConnected;
     private final String automationDiagnostics;
     private final int uid;
+    private final int targetDisplayId;
+    private final VirtualDisplayHost virtualDisplayHost;
 
     DeviceState(UiAutomation uiAutomation, boolean automationConnected,
-            String automationDiagnostics, int uid) {
+            String automationDiagnostics, int uid, int targetDisplayId,
+            VirtualDisplayHost virtualDisplayHost) {
         this.uiAutomation = uiAutomation;
         this.automationConnected = automationConnected;
         this.automationDiagnostics = automationDiagnostics == null ? "" : automationDiagnostics;
         this.uid = uid;
+        this.targetDisplayId = targetDisplayId;
+        this.virtualDisplayHost = virtualDisplayHost;
+    }
+
+    DeviceState(UiAutomation uiAutomation, boolean automationConnected,
+            String automationDiagnostics, int uid) {
+        this(uiAutomation, automationConnected, automationDiagnostics, uid,
+                PRIMARY_DISPLAY_ID, null);
+    }
+
+    int targetDisplayId() {
+        return targetDisplayId;
     }
 
     static final class Display {
@@ -179,7 +196,7 @@ final class DeviceState {
         StringBuilder diagnostics = new StringBuilder(automationDiagnostics);
         Display display = readDisplay(diagnostics);
         boolean locked = readLocked(diagnostics);
-        SecureResult secureResult = readSecure(display.id, diagnostics);
+        SecureResult secureResult = readSecure(targetDisplayId, diagnostics);
         boolean secure = secureResult.secure || !secureResult.known;
 
         List<WindowRecord> windows = readWindows(diagnostics);
@@ -212,7 +229,7 @@ final class DeviceState {
             Method getInstance = findMethod(globalClass, "getInstance");
             Object global = getInstance.invoke(null);
             Method getDisplayInfo = findMethod(globalClass, "getDisplayInfo", int.class);
-            Object info = getDisplayInfo.invoke(global, PRIMARY_DISPLAY_ID);
+            Object info = getDisplayInfo.invoke(global, targetDisplayId);
             if (info == null) {
                 throw new IllegalStateException("display info is unavailable");
             }
@@ -221,12 +238,26 @@ final class DeviceState {
             int rawRotation = readInt(info, "rotation", 0);
             int dpi = readInt(info, "logicalDensityDpi", 0);
             String name = readString(info, "name", "Built-in Screen");
-            return new Display(PRIMARY_DISPLAY_ID, name, width, height,
+            if (targetDisplayId != PRIMARY_DISPLAY_ID && (width <= 0 || height <= 0)) {
+                return virtualDisplayFallback();
+            }
+            return new Display(targetDisplayId, name, width, height,
                     rotationDegrees(rawRotation), dpi);
         } catch (Throwable e) {
             appendDiagnostic(diagnostics, "display: " + safeMessage(e));
+            if (targetDisplayId != PRIMARY_DISPLAY_ID) {
+                return virtualDisplayFallback();
+            }
             return new Display(PRIMARY_DISPLAY_ID, "Built-in Screen", 0, 0, 0, 0);
         }
+    }
+
+    private Display virtualDisplayFallback() {
+        if (virtualDisplayHost == null) {
+            return new Display(targetDisplayId, "Virtual Display", 0, 0, 0, 0);
+        }
+        return new Display(targetDisplayId, "Virtual Display", virtualDisplayHost.width(),
+                virtualDisplayHost.height(), 0, virtualDisplayHost.dpi());
     }
 
     private boolean readLocked(StringBuilder diagnostics) {
@@ -261,23 +292,35 @@ final class DeviceState {
             appendDiagnostic(diagnostics, "keyguard reflection: " + safeMessage(e));
         }
 
-        String policy = runCommand(new String[]{"dumpsys", "window", "policy"},
+        CommandResult policy = runCommand(new String[]{"dumpsys", "window", "policy"},
                 DUMPSYS_TIMEOUT_MS, MAX_DUMPSYS_BYTES);
-        if (policy == null) {
+        if (policy == null || policy.timedOut || policy.exitCode != 0) {
             appendDiagnostic(diagnostics, "keyguard dumpsys unavailable");
             return false;
         }
-        return parseKeyguard(policy);
+        return parseKeyguard(policy.output);
     }
 
     private SecureResult readSecure(int displayId, StringBuilder diagnostics) {
-        String windows = runCommand(new String[]{"dumpsys", "window", "windows"},
+        CommandResult windows = runCommand(new String[]{"dumpsys", "window", "windows"},
                 DUMPSYS_TIMEOUT_MS, MAX_DUMPSYS_BYTES);
-        if (windows == null) {
+        if (windows == null || windows.timedOut || windows.exitCode != 0
+                || windows.outputTruncated) {
             appendDiagnostic(diagnostics, "secure window dumpsys unavailable");
             return new SecureResult(false, false);
         }
-        return new SecureResult(true, parseSecureWindow(windows, displayId));
+        boolean foundWindow = false;
+        for (String line : windows.output.split("\\r?\\n")) {
+            if (isWindowHeader(line)) {
+                foundWindow = true;
+                break;
+            }
+        }
+        if (!foundWindow) {
+            appendDiagnostic(diagnostics, "secure window dumpsys format is unavailable");
+            return new SecureResult(false, false);
+        }
+        return new SecureResult(true, parseSecureWindow(windows.output, displayId));
     }
 
     private List<WindowRecord> readWindows(StringBuilder diagnostics) {
@@ -296,6 +339,14 @@ final class DeviceState {
                     continue;
                 }
                 try {
+                    int windowDisplayId = windowDisplayId(window);
+                    if (targetDisplayId == PRIMARY_DISPLAY_ID && windowDisplayId < 0) {
+                        windowDisplayId = PRIMARY_DISPLAY_ID;
+                    }
+                    if (targetDisplayId != PRIMARY_DISPLAY_ID
+                            && windowDisplayId != targetDisplayId) {
+                        continue;
+                    }
                     Rect bounds = new Rect();
                     window.getBoundsInScreen(bounds);
                     String packageName = "";
@@ -310,7 +361,7 @@ final class DeviceState {
                     }
                     CharSequence title = window.getTitle();
                     result.add(new WindowRecord(window.getId(), toString(title), packageName,
-                            window.getDisplayId(), window.getLayer(), window.isActive(),
+                            windowDisplayId, window.getLayer(), window.isActive(),
                             window.isFocused(), bounds));
                 } catch (Throwable e) {
                     appendDiagnostic(diagnostics, "window read: " + safeMessage(e));
@@ -427,7 +478,7 @@ final class DeviceState {
         return trimmed.startsWith("Window #") && trimmed.contains("Window{");
     }
 
-    private static String runCommand(String[] argv, long timeoutMs, int maximumBytes) {
+    static CommandResult runCommand(String[] argv, long timeoutMs, int maximumBytes) {
         Process process = null;
         Thread reader = null;
         final BoundedOutput output = new BoundedOutput(maximumBytes);
@@ -460,18 +511,23 @@ final class DeviceState {
             reader.start();
             if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
-                return null;
+                return new CommandResult(-1, true, output.toStringUtf8(),
+                        output.isTruncated());
             }
             if (reader != null) {
                 reader.join(500L);
             }
-            if (process.exitValue() != 0) {
-                return null;
+            return new CommandResult(process.exitValue(), false, output.toStringUtf8(),
+                    output.isTruncated());
+        } catch (InterruptedException e) {
+            if (process != null) {
+                process.destroyForcibly();
             }
-            return output.toStringUtf8();
+            Thread.currentThread().interrupt();
+            return null;
         } catch (Throwable ignored) {
             if (process != null) {
-                process.destroy();
+                process.destroyForcibly();
             }
             return null;
         } finally {
@@ -490,6 +546,18 @@ final class DeviceState {
             } catch (Throwable ignoredAgain) {
                 return null;
             }
+        }
+    }
+
+    static int windowDisplayId(AccessibilityWindowInfo window) {
+        if (WINDOW_DISPLAY_ID_METHOD == null) {
+            return -1;
+        }
+        try {
+            Object value = WINDOW_DISPLAY_ID_METHOD.invoke(window);
+            return value instanceof Number ? ((Number) value).intValue() : -1;
+        } catch (Throwable ignored) {
+            return -1;
         }
     }
 
@@ -609,6 +677,20 @@ final class DeviceState {
         }
     }
 
+    static final class CommandResult {
+        final int exitCode;
+        final boolean timedOut;
+        final String output;
+        final boolean outputTruncated;
+
+        CommandResult(int exitCode, boolean timedOut, String output, boolean outputTruncated) {
+            this.exitCode = exitCode;
+            this.timedOut = timedOut;
+            this.output = output;
+            this.outputTruncated = outputTruncated;
+        }
+    }
+
     private static final class BoundedOutput {
         private final ByteArrayOutputStream output = new ByteArrayOutputStream();
         private final int maximum;
@@ -636,6 +718,10 @@ final class DeviceState {
                 return "";
             }
             return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+
+        synchronized boolean isTruncated() {
+            return truncated;
         }
     }
 }

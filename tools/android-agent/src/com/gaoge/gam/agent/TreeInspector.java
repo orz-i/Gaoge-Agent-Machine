@@ -36,11 +36,17 @@ import java.util.Map;
 final class TreeInspector {
     private final UiAutomation uiAutomation;
     private final boolean automationConnected;
+    private final int targetDisplayId;
     private final Map<String, NodeRef> refs = new HashMap<String, NodeRef>();
 
     TreeInspector(UiAutomation uiAutomation, boolean automationConnected) {
+        this(uiAutomation, automationConnected, 0);
+    }
+
+    TreeInspector(UiAutomation uiAutomation, boolean automationConnected, int targetDisplayId) {
         this.uiAutomation = uiAutomation;
         this.automationConnected = automationConnected;
+        this.targetDisplayId = targetDisplayId;
     }
 
     static final class NodeRef {
@@ -117,7 +123,9 @@ final class TreeInspector {
             AccessibilityWindowInfo target = null;
             if (windows != null) {
                 for (AccessibilityWindowInfo window : windows) {
-                    if (window != null && window.getId() == targetWindowId) {
+                    if (window != null && window.getId() == targetWindowId
+                            && (targetDisplayId == 0
+                                    || DeviceState.windowDisplayId(window) == targetDisplayId)) {
                         target = window;
                         break;
                     }

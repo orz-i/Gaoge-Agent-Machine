@@ -24,17 +24,26 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.TimeUnit;
 
-/** Captures a bounded PNG using UiAutomation and then screencap as a fallback. */
+/** Captures a bounded PNG from the selected display. */
 final class DisplayCapture {
     private static final int MAX_PNG_BYTES = Framing.MAX_PAYLOAD_BYTES;
     private static final long SCREENCAP_TIMEOUT_MS = 5000L;
 
     private final UiAutomation uiAutomation;
     private final boolean automationConnected;
+    private final VirtualDisplayHost virtualDisplay;
+    private final int targetDisplayId;
 
     DisplayCapture(UiAutomation uiAutomation, boolean automationConnected) {
+        this(uiAutomation, automationConnected, null, 0);
+    }
+
+    DisplayCapture(UiAutomation uiAutomation, boolean automationConnected,
+            VirtualDisplayHost virtualDisplay, int targetDisplayId) {
         this.uiAutomation = uiAutomation;
         this.automationConnected = automationConnected;
+        this.virtualDisplay = virtualDisplay;
+        this.targetDisplayId = targetDisplayId;
     }
 
     static final class CaptureResult {
@@ -62,6 +71,19 @@ final class DisplayCapture {
     }
 
     CaptureResult capture() {
+        if (virtualDisplay != null) {
+            CaptureResult result = virtualDisplay.capturePng(MAX_PNG_BYTES);
+            if (result.png != null) {
+                return result;
+            }
+            if ("virtual display has no frame yet".equals(result.error)) {
+                return captureWithScreencap(targetDisplayId);
+            }
+            return result;
+        }
+        if (targetDisplayId != 0) {
+            return captureWithScreencap(targetDisplayId);
+        }
         if (automationConnected && uiAutomation != null) {
             try {
                 Bitmap bitmap = uiAutomation.takeScreenshot();
@@ -85,15 +107,19 @@ final class DisplayCapture {
                 // The screencap path below is the deliberate compatibility fallback.
             }
         }
-        return captureWithScreencap();
+        return captureWithScreencap(0);
     }
 
-    private CaptureResult captureWithScreencap() {
+    private CaptureResult captureWithScreencap(int displayId) {
         Process process = null;
         Thread reader = null;
         BoundedByteArrayOutputStream output = new BoundedByteArrayOutputStream(MAX_PNG_BYTES);
         try {
-            process = new ProcessBuilder("/system/bin/screencap", "-p")
+            String[] command = displayId == 0
+                    ? new String[]{"/system/bin/screencap", "-p"}
+                    : new String[]{"/system/bin/screencap", "-p", "-d",
+                            Integer.toString(displayId)};
+            process = new ProcessBuilder(command)
                     .redirectErrorStream(false)
                     .start();
             final InputStream stdout = process.getInputStream();
@@ -186,7 +212,7 @@ final class DisplayCapture {
                 | (bytes[23] & 0xff);
     }
 
-    private static final class BoundedByteArrayOutputStream extends ByteArrayOutputStream {
+    static final class BoundedByteArrayOutputStream extends ByteArrayOutputStream {
         private final int maximum;
         private boolean exceeded;
 

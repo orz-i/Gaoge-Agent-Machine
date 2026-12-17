@@ -52,7 +52,7 @@ import java.util.regex.Pattern;
 
 /** Entry point and authenticated local-socket protocol dispatcher. */
 public final class Main {
-    static final String VERSION = "android-agent-1";
+    static final String VERSION = "android-agent-2";
     private static final int SHELL_UID = 2000;
     private static final int ROOT_UID = 0;
     private static final long AUTH_TIMEOUT_MS = 5000L;
@@ -108,12 +108,24 @@ public final class Main {
         LocalServerSocket server = null;
         LocalSocket client = null;
         UiAutomationSession automationSession = null;
+        VirtualDisplayHost virtualDisplayHost = null;
         boolean readySent = false;
         try {
             prepareMainLooper();
+            if (parsed.displayWidth > 0) {
+                try {
+                    virtualDisplayHost = new VirtualDisplayHost(parsed.displayWidth,
+                            parsed.displayHeight, parsed.displayDpi);
+                } catch (Throwable ignored) {
+                    return 3;
+                }
+            }
+            int targetDisplayId = virtualDisplayHost == null
+                    ? 0 : virtualDisplayHost.getDisplayId();
             server = new LocalServerSocket(parsed.socketName);
             readyOutput.println("READY pid=" + Process.myPid() + " uid=" + uid
-                    + " version=" + VERSION + " sdk=" + Build.VERSION.SDK_INT);
+                    + " version=" + VERSION + " sdk=" + Build.VERSION.SDK_INT
+                    + (targetDisplayId == 0 ? "" : " displayId=" + targetDisplayId));
             readyOutput.flush();
             readySent = true;
 
@@ -132,23 +144,28 @@ public final class Main {
             put(hello, "uid", uid);
             put(hello, "pid", Process.myPid());
             put(hello, "sdkInt", Build.VERSION.SDK_INT);
+            put(hello, "displayId", Integer.toString(targetDisplayId));
             Framing.writeFrame(output, hello, new byte[0], writeLock);
 
             automationSession = connectUiAutomation();
             DeviceState deviceState = new DeviceState(automationSession.automation,
-                    automationSession.connected, automationSession.diagnostics, uid);
+                    automationSession.connected, automationSession.diagnostics, uid,
+                    targetDisplayId, virtualDisplayHost);
             TreeInspector treeInspector = new TreeInspector(automationSession.automation,
-                    automationSession.connected);
+                    automationSession.connected, targetDisplayId);
             InputInjector inputInjector = new InputInjector(automationSession.automation,
-                    automationSession.connected, treeInspector);
+                    automationSession.connected, treeInspector, uid, targetDisplayId);
             DisplayCapture displayCapture = new DisplayCapture(automationSession.automation,
-                    automationSession.connected);
+                    automationSession.connected, virtualDisplayHost, targetDisplayId);
             serveClient(client, input, output, writeLock, deviceState, treeInspector,
-                    inputInjector, displayCapture, automationSession);
+                    inputInjector, displayCapture, automationSession, virtualDisplayHost);
             return 0;
         } catch (Throwable ignored) {
             return readySent ? 0 : 2;
         } finally {
+            if (virtualDisplayHost != null) {
+                virtualDisplayHost.close();
+            }
             if (automationSession != null) {
                 automationSession.close();
             }
@@ -165,7 +182,7 @@ public final class Main {
     private static void serveClient(LocalSocket client, InputStream input, OutputStream output,
             Object writeLock, DeviceState deviceState, TreeInspector treeInspector,
             InputInjector inputInjector, DisplayCapture displayCapture,
-            UiAutomationSession automationSession) {
+            UiAutomationSession automationSession, VirtualDisplayHost virtualDisplayHost) {
         final AtomicBoolean closing = new AtomicBoolean(false);
         final AtomicBoolean workerBusy = new AtomicBoolean(false);
         ExecutorService workerExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -232,6 +249,9 @@ public final class Main {
                     workerExecutor.shutdownNow();
                     awaitWorker(workerExecutor, 4000L);
                     treeInspector.clearCache();
+                    if (virtualDisplayHost != null) {
+                        virtualDisplayHost.close();
+                    }
                     automationSession.close();
                     JSONObject response = new JSONObject();
                     put(response, "id", requestId);
@@ -319,9 +339,10 @@ public final class Main {
     private static Response screenshotResponse(Object requestId, JSONObject request,
             DeviceState deviceState, DisplayCapture displayCapture) {
         String displayId = stringValue(request, "displayId");
-        if (!"0".equals(displayId)) {
+        String targetDisplayId = Integer.toString(deviceState.targetDisplayId());
+        if (!targetDisplayId.equals(displayId)) {
             return new Response(errorReply(requestId, "invalid_request",
-                    "only displayId 0 is supported"), new byte[0]);
+                    "only displayId " + targetDisplayId + " is supported"), new byte[0]);
         }
         DeviceState.Snapshot before = deviceState.refresh();
         if (before.locked) {
@@ -348,8 +369,14 @@ public final class Main {
             return new Response(errorWithState(requestId, "secure_window_blocked", after),
                     new byte[0]);
         }
-        if (after.display.width > 0 && after.display.height > 0
-                && (capture.width != after.display.width || capture.height != after.display.height)) {
+        boolean orientationChanged = before.display.rotation != after.display.rotation;
+        boolean dimensionsChanged = before.display.width > 0 && before.display.height > 0
+                && after.display.width > 0 && after.display.height > 0
+                && (before.display.width != after.display.width
+                        || before.display.height != after.display.height);
+        boolean captureDimensionsMismatch = after.display.width > 0 && after.display.height > 0
+                && (capture.width != after.display.width || capture.height != after.display.height);
+        if (orientationChanged || dimensionsChanged || captureDimensionsMismatch) {
             JSONObject response = errorWithState(requestId, "orientation_changed", after);
             put(response, "captureWidth", capture.width);
             put(response, "captureHeight", capture.height);
@@ -531,6 +558,9 @@ public final class Main {
         }
         String mode = null;
         String socketName = null;
+        Integer displayWidth = null;
+        Integer displayHeight = null;
+        Integer displayDpi = null;
         for (String arg : args) {
             if (arg != null && arg.startsWith("--mode=")) {
                 if (mode != null) {
@@ -542,6 +572,33 @@ public final class Main {
                     return null;
                 }
                 socketName = arg.substring("--socket=".length());
+            } else if (arg != null && arg.startsWith("--display-width=")) {
+                if (displayWidth != null) {
+                    return null;
+                }
+                displayWidth = parseDisplayArgument(arg.substring("--display-width=".length()),
+                        240, 4096);
+                if (displayWidth == null) {
+                    return null;
+                }
+            } else if (arg != null && arg.startsWith("--display-height=")) {
+                if (displayHeight != null) {
+                    return null;
+                }
+                displayHeight = parseDisplayArgument(arg.substring("--display-height=".length()),
+                        240, 4096);
+                if (displayHeight == null) {
+                    return null;
+                }
+            } else if (arg != null && arg.startsWith("--display-dpi=")) {
+                if (displayDpi != null) {
+                    return null;
+                }
+                displayDpi = parseDisplayArgument(arg.substring("--display-dpi=".length()),
+                        120, 640);
+                if (displayDpi == null) {
+                    return null;
+                }
             } else {
                 return null;
             }
@@ -549,7 +606,23 @@ public final class Main {
         if ((mode == null) || (socketName == null) || !SOCKET_PATTERN.matcher(socketName).matches()) {
             return null;
         }
-        return new ParsedArgs(mode, socketName);
+        if ((displayWidth == null) != (displayHeight == null)
+                || (displayWidth == null) != (displayDpi == null)) {
+            return null;
+        }
+        return new ParsedArgs(mode, socketName,
+                displayWidth == null ? 0 : displayWidth,
+                displayHeight == null ? 0 : displayHeight,
+                displayDpi == null ? 0 : displayDpi);
+    }
+
+    private static Integer parseDisplayArgument(String value, int minimum, int maximum) {
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed >= minimum && parsed <= maximum ? parsed : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static String readAuthToken() {
@@ -868,10 +941,17 @@ public final class Main {
     private static final class ParsedArgs {
         final String mode;
         final String socketName;
+        final int displayWidth;
+        final int displayHeight;
+        final int displayDpi;
 
-        ParsedArgs(String mode, String socketName) {
+        ParsedArgs(String mode, String socketName, int displayWidth, int displayHeight,
+                int displayDpi) {
             this.mode = mode;
             this.socketName = socketName;
+            this.displayWidth = displayWidth;
+            this.displayHeight = displayHeight;
+            this.displayDpi = displayDpi;
         }
     }
 

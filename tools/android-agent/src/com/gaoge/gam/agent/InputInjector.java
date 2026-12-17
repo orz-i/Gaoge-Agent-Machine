@@ -28,15 +28,10 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
@@ -47,10 +42,15 @@ final class InputInjector {
     private static final Pattern PACKAGE_PATTERN = Pattern.compile(
             "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$");
     private static final Pattern COMPONENT_PATTERN = Pattern.compile("^[A-Za-z0-9_./$]+$");
+    private static final Pattern SETTING_KEY_PATTERN =
+            Pattern.compile("^[A-Za-z0-9_.-]{1,128}$");
 
     private final UiAutomation uiAutomation;
     private final boolean automationConnected;
     private final TreeInspector treeInspector;
+    private final int uid;
+    private final int targetDisplayId;
+    private final Method setDisplayIdMethod;
     private final Object stateLock = new Object();
     private final AtomicLong cancellationEpoch = new AtomicLong(0L);
 
@@ -64,9 +64,17 @@ final class InputInjector {
 
     InputInjector(UiAutomation uiAutomation, boolean automationConnected,
             TreeInspector treeInspector) {
+        this(uiAutomation, automationConnected, treeInspector, 2000, 0);
+    }
+
+    InputInjector(UiAutomation uiAutomation, boolean automationConnected,
+            TreeInspector treeInspector, int uid, int targetDisplayId) {
         this.uiAutomation = uiAutomation;
         this.automationConnected = automationConnected;
         this.treeInspector = treeInspector;
+        this.uid = uid;
+        this.targetDisplayId = targetDisplayId;
+        this.setDisplayIdMethod = findDisplayIdMethod();
     }
 
     static final class Result {
@@ -118,10 +126,18 @@ final class InputInjector {
             cancellationEpoch.incrementAndGet();
             boolean releaseOk = true;
             if (pointerActive) {
-                releaseOk = releasePointerLocked(true);
+                try {
+                    releaseOk = releasePointerLocked(true);
+                } catch (DisplayTargetingException e) {
+                    releaseOk = false;
+                }
             }
             if (activeKeyCode >= 0) {
-                releaseOk = releaseKeyLocked() && releaseOk;
+                try {
+                    releaseOk = releaseKeyLocked() && releaseOk;
+                } catch (DisplayTargetingException e) {
+                    releaseOk = false;
+                }
             }
             threadToInterrupt = activeThread;
             stateLock.notifyAll();
@@ -162,6 +178,11 @@ final class InputInjector {
                 return Result.failure("none", "invalid_request", false, false, false,
                         "action kind is required");
             }
+            if (targetDisplayId != 0 && requiresDisplayTargeting(kind, request)
+                    && setDisplayIdMethod == null) {
+                return Result.failure("input", "action_unsupported", false, false, false,
+                        "display-targeted input is unavailable");
+            }
             if ("tap".equals(kind)) {
                 return tap(request, context);
             }
@@ -186,11 +207,28 @@ final class InputInjector {
             if ("launch_app".equals(kind)) {
                 return launchApp(request, context);
             }
+            if ("stop_app".equals(kind)) {
+                return stopApp(request, context);
+            }
+            if ("pm_clear".equals(kind)) {
+                return clearPackage(request, context);
+            }
+            if ("settings_put".equals(kind)) {
+                return putSetting(request, context);
+            }
+            if ("uinput_tap".equals(kind) || "uinput_swipe".equals(kind)) {
+                return Result.failure("input", "action_unsupported", false, false, false,
+                        "uinput requires a native uinput helper");
+            }
             return Result.failure("none", "action_unsupported", false, false, false,
                     "unsupported action kind");
         } catch (Throwable e) {
             if (context.isCancelled()) {
                 return cancelledResult("input", context.delivered);
+            }
+            if (e instanceof DisplayTargetingException) {
+                return Result.failure("input", "action_unsupported", context.delivered, false,
+                        false, "display-targeted input is unavailable");
             }
             return Result.failure("none", "action_failed", context.delivered, false, false,
                     safeMessage(e));
@@ -548,18 +586,18 @@ final class InputInjector {
         }
     }
 
-    private Result launchApp(JSONObject request, ActionContext context) throws IOException {
+    private Result launchApp(JSONObject request, ActionContext context) {
         String packageName = stringValue(request, "packageName");
         if (packageName == null || !PACKAGE_PATTERN.matcher(packageName).matches()) {
             return Result.failure("system", "invalid_request", false, false, false,
                     "invalid packageName");
         }
-        CommandResult resolved = runCommand(new String[]{"cmd", "package", "resolve-activity",
+        DeviceState.CommandResult resolved = runCommand(new String[]{"cmd", "package", "resolve-activity",
                 "--brief", "-c", "android.intent.category.LAUNCHER", packageName}, 5000L);
         if (context.isCancelled()) {
             return cancelledResult("system", false);
         }
-        if (resolved.timedOut || resolved.exitCode != 0) {
+        if (resolved == null || resolved.timedOut || resolved.exitCode != 0) {
             return Result.failure("system", "launch_failed", false, false, false,
                     "launcher activity could not be resolved");
         }
@@ -568,16 +606,134 @@ final class InputInjector {
             return Result.failure("system", "launch_failed", false, false, false,
                     "launcher activity could not be resolved");
         }
-        CommandResult started = runCommand(new String[]{"am", "start", "-W", "-n", component},
-                10000L);
+        String[] startCommand = targetDisplayId == 0
+                ? new String[]{"am", "start", "-W", "-n", component}
+                : new String[]{"am", "start", "--display", Integer.toString(targetDisplayId),
+                        "-W", "-n", component};
+        DeviceState.CommandResult started = runCommand(startCommand, 10000L);
         if (context.isCancelled()) {
             return cancelledResult("system", false);
         }
-        if (started.timedOut || started.exitCode != 0 || started.output.contains("Error:")) {
+        if (started == null || started.timedOut || started.exitCode != 0
+                || started.output.contains("Error:")) {
             return Result.failure("system", "launch_failed", false, false, false,
                     "launcher activity failed to start");
         }
         return Result.success("system", true, true);
+    }
+
+    private Result stopApp(JSONObject request, ActionContext context) {
+        if (uid != 0) {
+            return permissionDenied();
+        }
+        String packageName = packageName(request);
+        if (packageName == null) {
+            return invalidPackage();
+        }
+        DeviceState.CommandResult result = runCommand(
+                new String[]{"/system/bin/am", "force-stop", packageName},
+                5000L);
+        if (context.isCancelled()) {
+            return cancelledResult("system", result != null);
+        }
+        if (result == null || result.timedOut || result.exitCode != 0) {
+            return Result.failure("system", "action_failed", result != null, false, false,
+                    "package force-stop failed");
+        }
+        return Result.success("system", true, false);
+    }
+
+    private Result clearPackage(JSONObject request, ActionContext context) {
+        if (uid != 0) {
+            return permissionDenied();
+        }
+        String packageName = packageName(request);
+        if (packageName == null) {
+            return invalidPackage();
+        }
+        DeviceState.CommandResult result = runCommand(
+                new String[]{"/system/bin/pm", "clear", packageName},
+                10000L);
+        if (context.isCancelled()) {
+            return cancelledResult("system", result != null);
+        }
+        boolean success = result != null && !result.timedOut && result.exitCode == 0
+                && result.output.contains("Success");
+        if (!success) {
+            return Result.failure("system", "action_failed", result != null, false, false,
+                    "package data clear failed");
+        }
+        return Result.success("system", true, true);
+    }
+
+    private Result putSetting(JSONObject request, ActionContext context) {
+        if (uid != 0) {
+            return permissionDenied();
+        }
+        String namespace = stringValue(request, "namespace");
+        String settingKey = stringValue(request, "settingKey");
+        Object rawValue = request.opt("settingValue");
+        if (!("system".equals(namespace) || "secure".equals(namespace)
+                || "global".equals(namespace))) {
+            return Result.failure("system", "invalid_request", false, false, false,
+                    "invalid settings namespace");
+        }
+        if (settingKey == null || !SETTING_KEY_PATTERN.matcher(settingKey).matches()) {
+            return Result.failure("system", "invalid_request", false, false, false,
+                    "invalid settingKey");
+        }
+        if (!request.has("settingValue") || !(rawValue instanceof String)) {
+            return Result.failure("system", "invalid_request", false, false, false,
+                    "settingValue must be a string");
+        }
+        String settingValue = (String) rawValue;
+        if (settingValue.length() > 4096 || settingValue.indexOf('\0') >= 0) {
+            return Result.failure("system", "invalid_request", false, false, false,
+                    "invalid settingValue");
+        }
+        DeviceState.CommandResult putResult = runCommand(
+                new String[]{"/system/bin/settings", "put", namespace, settingKey, settingValue},
+                5000L);
+        if (context.isCancelled()) {
+            return cancelledResult("system", putResult != null);
+        }
+        if (putResult == null || putResult.timedOut || putResult.exitCode != 0) {
+            return Result.failure("system", "action_failed", putResult != null, false, false,
+                    "setting write failed");
+        }
+        DeviceState.CommandResult readResult = runCommand(
+                new String[]{"/system/bin/settings", "get", namespace, settingKey}, 3000L);
+        String readBack = readResult == null || readResult.timedOut || readResult.exitCode != 0
+                || readResult.outputTruncated
+                ? null : withoutLineTerminator(readResult.output);
+        boolean effectReadBack = readBack != null && readBack.equals(settingValue);
+        return Result.success("system", true, effectReadBack);
+    }
+
+    private static String withoutLineTerminator(String value) {
+        if (value.endsWith("\r\n")) {
+            return value.substring(0, value.length() - 2);
+        }
+        if (value.endsWith("\n") || value.endsWith("\r")) {
+            return value.substring(0, value.length() - 1);
+        }
+        return value;
+    }
+
+    private static Result permissionDenied() {
+        return Result.failure("system", "permission_denied", false, false, false,
+                "action requires root");
+    }
+
+    private static Result invalidPackage() {
+        return Result.failure("system", "invalid_request", false, false, false,
+                "invalid packageName");
+    }
+
+    private static String packageName(JSONObject request) {
+        String packageName = stringValue(request, "packageName");
+        return packageName != null && PACKAGE_PATTERN.matcher(packageName).matches()
+                ? packageName : null;
     }
 
     private boolean pointerDown(float x, float y, ActionContext context) {
@@ -679,6 +835,9 @@ final class InputInjector {
     }
 
     private boolean injectRaw(InputEvent event) {
+        if (targetDisplayId != 0 && !setDisplayId(event)) {
+            throw new DisplayTargetingException();
+        }
         if (automationConnected && uiAutomation != null) {
             try {
                 if (uiAutomation.injectInputEvent(event, true)) {
@@ -724,6 +883,41 @@ final class InputInjector {
             }
         }
         return false;
+    }
+
+    private boolean setDisplayId(InputEvent event) {
+        if (setDisplayIdMethod == null) {
+            return false;
+        }
+        try {
+            setDisplayIdMethod.invoke(event, targetDisplayId);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean requiresDisplayTargeting(String kind, JSONObject request) {
+        if ("tap".equals(kind) || "long_press".equals(kind) || "swipe".equals(kind)
+                || "key".equals(kind)) {
+            return true;
+        }
+        return "type".equals(kind)
+                && "key_events_ascii".equals(stringValue(request, "textChannel"));
+    }
+
+    private static Method findDisplayIdMethod() {
+        try {
+            Method method = InputEvent.class.getMethod("setDisplayId", int.class);
+            try {
+                method.setAccessible(true);
+            } catch (Throwable ignored) {
+                // Public method may still be invokable.
+            }
+            return method;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Method findMethod(Class<?> type, String name) {
@@ -844,61 +1038,8 @@ final class InputInjector {
         return component;
     }
 
-    private static CommandResult runCommand(String[] argv, long timeoutMs) throws IOException {
-        Process process = null;
-        Thread reader = null;
-        final BoundedOutput output = new BoundedOutput(1024 * 1024);
-        try {
-            process = new ProcessBuilder(argv).redirectErrorStream(true).start();
-            final InputStream input = process.getInputStream();
-            reader = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    byte[] buffer = new byte[8192];
-                    try {
-                        int count;
-                        while ((count = input.read(buffer)) >= 0) {
-                            if (count > 0) {
-                                output.write(buffer, 0, count);
-                            }
-                        }
-                    } catch (IOException ignored) {
-                        // Process destruction closes the stream.
-                    } finally {
-                        try {
-                            input.close();
-                        } catch (IOException ignored) {
-                            // Nothing to do.
-                        }
-                    }
-                }
-            }, "gam-launch-reader");
-            reader.setDaemon(true);
-            reader.start();
-            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                process.destroy();
-                return new CommandResult(-1, true, output.toStringUtf8());
-            }
-            if (reader != null) {
-                reader.join(500L);
-            }
-            return new CommandResult(process.exitValue(), false, output.toStringUtf8());
-        } catch (InterruptedException e) {
-            if (process != null) {
-                process.destroy();
-            }
-            Thread.currentThread().interrupt();
-            throw new IOException("command interrupted");
-        } catch (IOException e) {
-            if (process != null) {
-                process.destroy();
-            }
-            throw e;
-        } finally {
-            if (reader != null && reader.isAlive() && process != null) {
-                process.destroy();
-            }
-        }
+    private static DeviceState.CommandResult runCommand(String[] argv, long timeoutMs) {
+        return DeviceState.runCommand(argv, timeoutMs, 1024 * 1024);
     }
 
     private static void recycle(AccessibilityNodeInfo node) {
@@ -933,42 +1074,7 @@ final class InputInjector {
         }
     }
 
-    private static final class CommandResult {
-        final int exitCode;
-        final boolean timedOut;
-        final String output;
-
-        CommandResult(int exitCode, boolean timedOut, String output) {
-            this.exitCode = exitCode;
-            this.timedOut = timedOut;
-            this.output = output;
-        }
+    private static final class DisplayTargetingException extends RuntimeException {
     }
 
-    private static final class BoundedOutput {
-        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
-        private final int maximum;
-        private boolean truncated;
-
-        BoundedOutput(int maximum) {
-            this.maximum = maximum;
-        }
-
-        synchronized void write(byte[] bytes, int offset, int length) {
-            int allowed = Math.min(length, Math.max(0, maximum - output.size()));
-            if (allowed > 0) {
-                output.write(bytes, offset, allowed);
-            }
-            if (allowed != length) {
-                truncated = true;
-            }
-        }
-
-        synchronized String toStringUtf8() {
-            if (truncated) {
-                return "";
-            }
-            return new String(output.toByteArray(), StandardCharsets.UTF_8);
-        }
-    }
 }
