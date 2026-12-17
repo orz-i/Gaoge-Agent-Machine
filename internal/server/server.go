@@ -25,6 +25,7 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/desktopauth"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/mobileauth"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine/android"
 )
@@ -76,6 +77,11 @@ type Server struct {
 	token                  [32]byte
 	local                  *machine.Local
 	ops                    *machine.Operations
+	stateDir               string
+	workerPath             string
+	localCreatedAt         time.Time
+	localRootsMu           sync.RWMutex
+	localRoots             map[string]*localRootEntry
 	docker                 machine.ContainerBackend
 	android                AndroidBackend
 	androidGuest           guestIOBackend
@@ -114,7 +120,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
+	s := &Server{token: sha256.Sum256([]byte(cfg.Token)), localRoots: make(map[string]*localRootEntry), images: map[string]bool{}, allowBridge: cfg.AllowBridge, ctx: ctx, cancel: cancel, mux: http.NewServeMux()}
 	s.maxUploadBytes = cfg.MaxUploadBytes
 	s.connectStatus = cfg.ConnectStatus
 	s.allowHostDesktop = cfg.AllowHostDesktop
@@ -272,6 +278,13 @@ func (s *Server) openBackends(cfg Config) error {
 		if err != nil {
 			return err
 		}
+		s.stateDir, _, err = platform.ResolveStateDir(cfg.StateDir)
+		if err != nil {
+			return err
+		}
+		s.workerPath = cfg.WorkerPath
+		s.localCreatedAt = time.Now().UTC()
+		s.loadLocalRoots()
 	}
 	if cfg.DockerScope != "" {
 		var err error
@@ -373,6 +386,7 @@ func (s *Server) Close() error {
 		s.BeginShutdown()
 		s.duplex.Wait()
 		s.closeErr = s.closeComputers()
+		s.closeErr = errors.Join(s.closeErr, s.closeLocalRoots())
 		if s.local != nil {
 			s.closeErr = errors.Join(s.closeErr, s.local.Close())
 		}
@@ -521,6 +535,7 @@ func (s *Server) routes() {
 	h("GET /v1/machines/{machine}/operations/{operation}/output", s.output)
 	h("GET /v1/machines/{machine}/operations/{operation}/events", s.events)
 	h("GET /v1/machines/{machine}/terminal", s.terminal)
+	s.localRootRoutes()
 	s.previewRoutes()
 	s.computerRoutes()
 }
@@ -528,7 +543,7 @@ func (s *Server) routes() {
 func (s *Server) localInfo() v1.Machine {
 	i := s.local.Info()
 	return v1.Machine{
-		ID: "local", Backend: "local", Workspace: "local", State: i.State,
+		ID: "local", Name: defaultLocalRootName(i.Workspace), Backend: "local", Workspace: "local", LocalPath: i.Workspace, State: i.State,
 		Terminal: true, Browser: s.browserExecutable != "",
 		Desktop: s.legacyDesktopAllowed("local") && s.hostDesktopReady(),
 		OS:      runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: DefaultShellForBackend("local"),
@@ -550,6 +565,12 @@ func (s *Server) containerInfo(i machine.ContainerInfo) v1.Machine {
 func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {
 	if id == "local" && s.local != nil {
 		return s.localInfo(), nil
+	}
+	if localRootID.MatchString(id) {
+		if m, ok := s.localRootInfo(id); ok {
+			return m, nil
+		}
+		return v1.Machine{}, errNotFound
 	}
 	if s.android != nil && androidMachineID.MatchString(id) {
 		return s.androidTarget(ctx, id)
@@ -577,6 +598,8 @@ func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) (v1.Machine, 
 // desktop discovery for a configured local workspace, but still inspect containers.
 type ioTarget struct {
 	ID, Backend string
+	local       *machine.Local
+	ops         *machine.Operations
 }
 
 func (s *Server) getIOTarget(w http.ResponseWriter, r *http.Request) (ioTarget, bool) {
@@ -584,10 +607,10 @@ func (s *Server) getIOTarget(w http.ResponseWriter, r *http.Request) (ioTarget, 
 }
 
 func (s *Server) getIOTargetKind(w http.ResponseWriter, r *http.Request, kind string) (ioTarget, bool) {
-	if s.local != nil && r.PathValue("machine") == "local" {
-		return ioTarget{ID: "local", Backend: "local"}, true
-	}
 	id := r.PathValue("machine")
+	if local, ops, ok := s.localTarget(id); ok {
+		return ioTarget{ID: id, Backend: "local", local: local, ops: ops}, true
+	}
 	if s.android != nil && androidMachineID.MatchString(id) {
 		m, err := s.authorizeAndroidSandbox(r.Context(), id, kind)
 		if err != nil {
@@ -749,7 +772,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 	var entries []machine.Entry
 	var err error
 	if m.Backend == "local" {
-		entries, err = s.local.List(name)
+		entries, err = m.local.List(name)
 	} else {
 		entries, err = s.remoteIO(m.Backend).List(r.Context(), m.ID, name)
 	}
@@ -791,7 +814,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := machine.UploadOptions{MaxBytes: s.maxUploadBytes, IfMatchSHA256: ifMatch}
 	if m.Backend == "local" {
-		n, digest, err = s.local.UploadWithOptions(pathParam(r), body, opts)
+		n, digest, err = m.local.UploadWithOptions(pathParam(r), body, opts)
 	} else if guest := s.remoteIO(m.Backend); ifMatch != "" {
 		if checked, ok := guest.(machine.CheckedUploadBackend); ok {
 			n, digest, err = checked.UploadWithOptions(r.Context(), m.ID, pathParam(r), body, opts)
@@ -844,7 +867,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	d := &downloadWriter{w: w}
 	var err error
 	if m.Backend == "local" {
-		_, err = s.local.Download(pathParam(r), d)
+		_, err = m.local.Download(pathParam(r), d)
 	} else {
 		_, err = s.remoteIO(m.Backend).Download(r.Context(), m.ID, pathParam(r), d)
 	}
@@ -872,9 +895,9 @@ func (s *Server) changePath(w http.ResponseWriter, r *http.Request, mkdir bool) 
 	var err error
 	if m.Backend == "local" {
 		if mkdir {
-			err = s.local.MkdirAll(name)
+			err = m.local.MkdirAll(name)
 		} else {
-			err = s.local.Remove(name)
+			err = m.local.Remove(name)
 		}
 	} else {
 		if mkdir {
@@ -918,7 +941,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	var receipt machine.OperationReceipt
 	var err error
 	if m.Backend == "local" {
-		receipt, err = s.ops.Submit(r.Context(), id, req)
+		receipt, err = m.ops.Submit(r.Context(), id, req)
 	} else {
 		receipt, err = s.remoteIO(m.Backend).SubmitOperation(r.Context(), m.ID, id, req)
 	}
@@ -939,7 +962,7 @@ func sendReceipt(w http.ResponseWriter, r machine.OperationReceipt, err error) {
 
 func (s *Server) readReceipt(ctx context.Context, m ioTarget, id string) (machine.OperationReceipt, error) {
 	if m.Backend == "local" {
-		return s.ops.Query(id)
+		return m.ops.Query(id)
 	}
 	return s.remoteIO(m.Backend).QueryOperation(ctx, m.ID, id)
 }
@@ -963,7 +986,7 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	var receipt machine.OperationReceipt
 	var err error
 	if m.Backend == "local" {
-		receipt, err = s.ops.Cancel(ctx, id)
+		receipt, err = m.ops.Cancel(ctx, id)
 	} else {
 		receipt, err = s.remoteIO(m.Backend).CancelOperation(ctx, m.ID, id)
 	}
@@ -972,7 +995,7 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readOutput(ctx context.Context, m ioTarget, id, stream string, offset int64, limit int) (machine.OutputChunk, error) {
 	if m.Backend == "local" {
-		return s.ops.ReadOutput(id, stream, offset, limit)
+		return m.ops.ReadOutput(id, stream, offset, limit)
 	}
 	return s.remoteIO(m.Backend).ReadOperationOutput(ctx, m.ID, id, stream, offset, limit)
 }

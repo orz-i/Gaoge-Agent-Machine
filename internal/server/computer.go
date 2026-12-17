@@ -193,7 +193,7 @@ func (s *Server) lookupComputer(ctx context.Context, machineID, sessionID, kind 
 		if err != nil {
 			return nil, err
 		}
-		if m.Backend != "local" {
+		if m.ID != "local" {
 			return nil, errDisabled
 		}
 	}
@@ -410,7 +410,7 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := s.openComputer(r, m.ID, "browser", func(c *computerSession) error {
-		if m.Backend != "local" || s.browserExecutable == "" {
+		if m.ID != "local" || s.browserExecutable == "" {
 			return errDisabled
 		}
 		browser, err := s.newBrowser(c.ctx, s.browserExecutable)

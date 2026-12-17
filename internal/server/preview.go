@@ -167,7 +167,7 @@ func parseTunnelPreviewPath(path, escapedPath string) (string, string, string, b
 		return "", "", "", false, nil
 	}
 	portText, _, _ := strings.Cut(rest, "/")
-	if machineID != "local" && !resourceID.MatchString(machineID) {
+	if machineID != "local" && !localRootID.MatchString(machineID) && !resourceID.MatchString(machineID) {
 		return machineID, portText, "", true, errors.New("invalid preview machine ID")
 	}
 	prefix := "/v1/machines/" + machineID + "/ports/" + portText

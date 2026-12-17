@@ -166,7 +166,11 @@ func readTerminalStart(ctx context.Context, readMsg func(*v1.TerminalMessage) er
 
 func (s *Server) startTerminal(ctx context.Context, m v1.Machine, command machine.Command, size machine.TerminalSize) (terminalProcess, error) {
 	if m.Backend == "local" {
-		return s.local.StartTerminal(ctx, command, size)
+		local, _, ok := s.localTarget(m.ID)
+		if !ok {
+			return nil, errNotFound
+		}
+		return local.StartTerminal(ctx, command, size)
 	}
 	return s.remoteIO(m.Backend).StartTerminal(ctx, m.ID, command, size)
 }

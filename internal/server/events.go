@@ -53,7 +53,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if m.Backend == "local" {
 		poll = func(stdout, stderr int64) (machine.OperationReceipt, machine.OutputChunk, machine.OutputChunk, error) {
-			return s.ops.QueryWithOutput(r.Context(), id, stdout, stderr, eventChunkSize)
+			return m.ops.QueryWithOutput(r.Context(), id, stdout, stderr, eventChunkSize)
 		}
 		receipt, initial[0], initial[1], err = poll(stdout, stderr)
 	} else {

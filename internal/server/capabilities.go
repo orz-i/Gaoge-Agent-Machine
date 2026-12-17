@@ -14,8 +14,9 @@ func (s *Server) Capabilities(ctx context.Context) ([]string, []v1.Machine, erro
 	items := []v1.Machine{}
 	if s.local != nil {
 		backends = append(backends, "local")
-		items = append(items, s.localInfo())
+		items = append(items, s.localRootMachines()...)
 	}
+	remote := []v1.Machine{}
 	if s.docker != nil {
 		backends = append(backends, s.containerRuntime)
 		list, err := s.docker.ListMachines(ctx)
@@ -23,7 +24,7 @@ func (s *Server) Capabilities(ctx context.Context) ([]string, []v1.Machine, erro
 			return nil, nil, err
 		}
 		for _, machine := range list {
-			items = append(items, s.containerInfo(machine))
+			remote = append(remote, s.containerInfo(machine))
 		}
 	}
 	if s.android != nil {
@@ -35,11 +36,12 @@ func (s *Server) Capabilities(ctx context.Context) ([]string, []v1.Machine, erro
 			}
 			for _, dev := range list {
 				if s.androidDiscoverable(policy, dev) {
-					items = append(items, androidMachineInfo(dev, s.androidSandboxFor(policy, dev).Terminal))
+					remote = append(remote, androidMachineInfo(dev, s.androidSandboxFor(policy, dev).Terminal))
 				}
 			}
 		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	sort.Slice(remote, func(i, j int) bool { return remote[i].ID < remote[j].ID })
+	items = append(items, remote...)
 	return backends, items, nil
 }

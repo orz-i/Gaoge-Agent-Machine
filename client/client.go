@@ -255,6 +255,24 @@ func (c *Client) RemoveWorkspace(ctx context.Context, id string) error {
 	return c.json(ctx, "DELETE", "/workspaces/"+segment(id), nil, nil)
 }
 
+func (c *Client) ListLocalRoots(ctx context.Context) ([]v1.LocalRoot, error) {
+	var r v1.ListLocalRootsResponse
+	if err := c.json(ctx, "GET", "/local/roots", nil, &r); err != nil {
+		return nil, err
+	}
+	return r.Roots, nil
+}
+
+func (c *Client) AddLocalRoot(ctx context.Context, path, name string) (v1.LocalRoot, error) {
+	var r v1.LocalRoot
+	err := c.json(ctx, "POST", "/local/roots", v1.AddLocalRootRequest{Path: path, Name: name}, &r)
+	return r, err
+}
+
+func (c *Client) RemoveLocalRoot(ctx context.Context, id string) error {
+	return c.json(ctx, "DELETE", "/local/roots/"+segment(id), nil, nil)
+}
+
 func (c *Client) List(ctx context.Context, id, path string) ([]v1.Entry, error) {
 	var r []v1.Entry
 	err := c.json(ctx, "GET", qp(mp(id)+"/files", url.Values{"path": {path}}), nil, &r)

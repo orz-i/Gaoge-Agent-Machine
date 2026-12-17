@@ -138,7 +138,7 @@ func tunnelMachinePath(path string) (string, string, bool) {
 		return "", "", false
 	}
 	id, route, ok := strings.Cut(rest, "/")
-	return id, route, ok && (id == "local" || resourceID.MatchString(id))
+	return id, route, ok && (id == "local" || localRootID.MatchString(id) || resourceID.MatchString(id))
 }
 
 func tunnelMachineRoute(path string) (string, string, string, bool) {
