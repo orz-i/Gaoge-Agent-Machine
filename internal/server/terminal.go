@@ -88,7 +88,10 @@ func (s *Server) ServeTerminalDuplex(ctx context.Context, routeID string, readMs
 
 func defaultTerminalCommand(backend string) machine.Command {
 	shell := "/bin/sh"
-	if backend == "local" {
+	switch backend {
+	case "android":
+		shell = "/system/bin/sh"
+	case "local":
 		if runtime.GOOS == "windows" {
 			shell = "cmd.exe"
 			if powershell, err := exec.LookPath("powershell.exe"); err == nil {

@@ -61,7 +61,28 @@ func legacyDesktopFailure(w http.ResponseWriter, err error) bool {
 }
 
 func unknownDesktopOutcome(err error) bool {
-	return errors.Is(err, machine.ErrDesktopOutcomeUnknown) || errors.Is(err, machine.ErrDesktopFrozen) || errors.Is(err, machine.ErrOutcomeUnknown)
+	return errors.Is(err, machine.ErrDesktopOutcomeUnknown) || errors.Is(err, machine.ErrDesktopFrozen) ||
+		errors.Is(err, machine.ErrMobileOutcomeUnknown) || errors.Is(err, machine.ErrMobileFrozen) ||
+		errors.Is(err, machine.ErrOutcomeUnknown)
+}
+
+var strictErrors = []desktopRejection{
+	{errDesktopRequest, http.StatusBadRequest, "invalid_request"},
+	{errDenied, http.StatusForbidden, "denied"},
+	{machine.ErrDesktopControlDenied, http.StatusForbidden, "denied"},
+	{machine.ErrMobileControlDenied, http.StatusForbidden, "denied"},
+	{v1.ErrElementStale, http.StatusConflict, v1.CodeElementStale},
+	{machine.ErrDesktopStaleObservation, http.StatusConflict, v1.CodeObservationRequired},
+	{machine.ErrMobileStaleObservation, http.StatusConflict, v1.CodeObservationRequired},
+	{machine.ErrStrictDesktopLocked, http.StatusConflict, v1.CodeDesktopLocked},
+	{machine.ErrStrictMobileLocked, http.StatusConflict, v1.CodeMobileLocked},
+	{machine.ErrMobileSecureWindow, http.StatusConflict, v1.CodeSecureWindowBlocked},
+	{machine.ErrMobileOrientation, http.StatusConflict, v1.CodeOrientationChanged},
+	{machine.ErrDesktopCapturePermissionRequired, http.StatusForbidden, "screen_recording_permission_required"},
+	{machine.ErrDesktopInputPermissionRequired, http.StatusForbidden, "accessibility_permission_required"},
+	{v1.ErrCapabilityUnavailable, http.StatusConflict, v1.CodeCapabilityUnavailable},
+	{machine.ErrDesktopEvidenceLost, http.StatusConflict, v1.CodeCapabilityUnavailable},
+	{machine.ErrMobileEvidenceLost, http.StatusConflict, v1.CodeCapabilityUnavailable},
 }
 
 func desktopStatus(err error) (int, string) {
@@ -71,20 +92,11 @@ func desktopStatus(err error) (int, string) {
 		return http.StatusServiceUnavailable, v1.CodeOutcomeUnknown
 	case errors.As(err, &size):
 		return http.StatusRequestEntityTooLarge, "too_large"
-	case errors.Is(err, errDesktopRequest):
-		return http.StatusBadRequest, "invalid_request"
-	case errors.Is(err, errDenied), errors.Is(err, machine.ErrDesktopControlDenied):
-		return http.StatusForbidden, "denied"
-	case errors.Is(err, v1.ErrElementStale):
-		return http.StatusConflict, v1.CodeElementStale
-	case errors.Is(err, machine.ErrDesktopStaleObservation):
-		return http.StatusConflict, v1.CodeObservationRequired
-	case errors.Is(err, machine.ErrStrictDesktopLocked):
-		return http.StatusConflict, v1.CodeDesktopLocked
-	case errors.Is(err, machine.ErrDesktopCapturePermissionRequired), errors.Is(err, machine.ErrDesktopInputPermissionRequired):
-		return desktopError(err)
-	case errors.Is(err, v1.ErrCapabilityUnavailable), errors.Is(err, machine.ErrDesktopEvidenceLost):
-		return http.StatusConflict, v1.CodeCapabilityUnavailable
+	}
+	for _, e := range strictErrors {
+		if errors.Is(err, e.cause) {
+			return e.status, e.code
+		}
 	}
 	return desktopResourceStatus(err)
 }
@@ -100,7 +112,7 @@ func desktopResourceStatus(err error) (int, string) {
 		return http.StatusConflict, "conflict"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "timeout"
-	case errors.Is(err, machine.ErrDesktopNotDelivered):
+	case errors.Is(err, machine.ErrDesktopNotDelivered), errors.Is(err, machine.ErrMobileNotDelivered):
 		return http.StatusBadRequest, "invalid_request"
 	default:
 		return http.StatusUnprocessableEntity, "operation_failed"
@@ -115,7 +127,7 @@ func desktopFailure(w http.ResponseWriter, err error) bool {
 	switch {
 	case code == v1.CodeOutcomeUnknown:
 		body.Retry = new(false)
-	case errors.Is(err, machine.ErrDesktopNotDelivered), errors.Is(err, errDesktopRequest):
+	case errors.Is(err, machine.ErrDesktopNotDelivered), errors.Is(err, machine.ErrMobileNotDelivered), errors.Is(err, errDesktopRequest):
 		body.Delivery, body.Retry = v1.DesktopDeliveryNotDelivered, new(false)
 	}
 	w.Header().Set("Content-Type", "application/json")

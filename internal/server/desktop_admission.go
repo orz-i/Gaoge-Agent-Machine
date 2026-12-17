@@ -75,13 +75,7 @@ func (s *Server) checkLegacyTarget(ctx context.Context, c *computerSession) erro
 }
 
 func (s *Server) trackDesktop(c *computerSession) {
-	var done <-chan struct{}
-	if c.strict != nil {
-		done = c.strict.Done()
-	} else if c.guest != nil {
-		done = c.guest.Done()
-	}
-	if done != nil {
+	if done := c.done(); done != nil {
 		go func() {
 			select {
 			case <-done:
@@ -90,7 +84,7 @@ func (s *Server) trackDesktop(c *computerSession) {
 			}
 		}()
 	}
-	if c.strict == nil && s.desktopPolicySet {
+	if c.strict == nil && c.mobile == nil && s.desktopPolicySet {
 		go func() {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
@@ -108,14 +102,21 @@ func (s *Server) trackDesktop(c *computerSession) {
 	}
 }
 
-func (s *Server) listDesktops(w http.ResponseWriter, r *http.Request) {
+func parseDiscoveryInclude(r *http.Request) (bool, error) {
 	values, err := desktopQuery(r, "include")
 	if err != nil || desktopReadRequest(r, "") != nil || len(values) != 0 && values.Get("include") != "capabilities" {
-		desktopFailure(w, errDesktopRequest)
+		return false, errDesktopRequest
+	}
+	return len(values) != 0, nil
+}
+
+func (s *Server) listDesktops(w http.ResponseWriter, r *http.Request) {
+	expanded, err := parseDiscoveryInclude(r)
+	if err != nil {
+		desktopFailure(w, err)
 		return
 	}
 	mid := r.PathValue("machine")
-	expanded := len(values) != 0
 	ctx, cancel := context.WithTimeout(r.Context(), computerActionTimeout)
 	defer cancel()
 	// Never evaluate a newly admitted session against evidence obtained for
@@ -297,17 +298,21 @@ func (s *Server) openStrictDesktop(w http.ResponseWriter, r *http.Request) {
 		desktopFailure(w, err)
 		return
 	}
+	s.deliverStrictCreation(w, c, created, machine.ErrDesktopEvidenceLost, c.strict.Invalidate, "desktop")
+}
+
+func (s *Server) deliverStrictCreation(w http.ResponseWriter, c *computerSession, created any, evidenceLost error, invalidate func(error), kind string) {
 	if err := writeDesktopCreation(w, created); err != nil {
 		// The status may already be committed. Keep the transport cause on
 		// this session and collect any separate teardown error for Close.
-		log.Print("GAM: failed to deliver desktop creation response")
-		c.strict.Invalidate(errors.Join(machine.ErrDesktopEvidenceLost, err))
+		log.Printf("GAM: failed to deliver %s creation response", kind)
+		invalidate(errors.Join(evidenceLost, err))
 		c.cancel()
 		s.retireComputer(c)
 	}
 }
 
-func writeDesktopCreation(w http.ResponseWriter, created v1.DesktopSession) error {
+func writeDesktopCreation(w http.ResponseWriter, created any) error {
 	data, err := v1.EncodeDesktopJSON(created)
 	if err != nil {
 		desktopFailure(w, errors.Join(machine.ErrDesktopOutcomeUnknown, err))

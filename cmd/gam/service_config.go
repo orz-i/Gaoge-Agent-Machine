@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -55,20 +56,31 @@ func (cfg *serviceConfig) bindFlags(flags *flag.FlagSet) {
 	flags.StringVar(&cfg.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.BoolVar(&cfg.DisableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
 	flags.BoolVar(&cfg.AllowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive host desktop (Windows or macOS 14+)")
-	var policySet bool
-	flags.Func("desktop-policy-file", "private desktop policy `file` outside the workspace (explicit grants including legacy)", func(path string) error {
-		if policySet || !utf8.ValidString(path) || strings.ContainsFunc(path, unicode.IsControl) {
-			return errors.New("expected a single valid desktop policy path")
+	bindPolicyFileFlag(flags, "desktop-policy-file", "desktop", "private desktop policy `file` outside the workspace (explicit grants including legacy)", &cfg.DesktopPolicyFile)
+	flags.BoolVar(&cfg.AllowAndroid, "allow-android", false, "enable strict Android mobile backend (requires --mobile-policy-file)")
+	flags.StringVar(&cfg.ADBExecutable, "adb-executable", "", "optional explicit adb executable path")
+	flags.StringVar(&cfg.AndroidAgentJAR, "android-agent-jar", "", "optional explicit Android agent JAR path")
+	bindPolicyFileFlag(flags, "mobile-policy-file", "mobile", "private mobile policy `file` outside the workspace (required with --allow-android)", &cfg.MobilePolicyFile)
+	flags.BoolVar(&cfg.AllowAndroidRoot, "allow-android-root", false, "explicitly allow mobile policy grants with privilegeTier=root (Phase 1 policy gate; execution requires Phase 2)")
+	flags.BoolVar(&cfg.AllowAndroidDeviceOwner, "allow-android-device-owner", false, "explicitly allow mobile policy grants with privilegeTier=device_owner")
+	flags.BoolVar(&cfg.AllowAndroidInsecureTCP, "allow-android-insecure-tcp", false, "explicitly allow unauthenticated ADB TCP devices (insecure; prefer USB or TLS mDNS)")
+	flags.Var((*imageFlags)(&cfg.BrowserOrigins), "browser-origin", usage("allowed explicitly requested HTTP(S) navigation origin (repeatable)", "allowed HTTP(S) navigation origin (repeatable or comma-separated)"))
+}
+
+func bindPolicyFileFlag(flags *flag.FlagSet, name, label, usage string, dst *string) {
+	var set bool
+	flags.Func(name, usage, func(path string) error {
+		if set || !utf8.ValidString(path) || strings.ContainsFunc(path, unicode.IsControl) {
+			return fmt.Errorf("expected a single valid %s policy path", label)
 		}
-		policySet = true
+		set = true
 		if path == "" { // An explicit empty override can clear a saved daemon path.
 			return nil
 		}
 		var err error
-		cfg.DesktopPolicyFile, err = absolutePath(path)
+		*dst, err = absolutePath(path)
 		return err
 	})
-	flags.Var((*imageFlags)(&cfg.BrowserOrigins), "browser-origin", usage("allowed explicitly requested HTTP(S) navigation origin (repeatable)", "allowed HTTP(S) navigation origin (repeatable or comma-separated)"))
 }
 
 func (cfg *serviceConfig) parse(flags *flag.FlagSet, args []string) error {
@@ -85,18 +97,57 @@ func (cfg *serviceConfig) parse(flags *flag.FlagSet, args []string) error {
 	if cfg.DisableBrowser && (cfg.explicit["browser-executable"] || cfg.explicit["browser-origin"]) {
 		return errBrowserFlags
 	}
-	if flags.Name() == "serve" && cfg.emptyDesktopPolicy() {
-		return errDesktopPolicyPath
+	if cfg.AndroidAgentJAR != "" {
+		var err error
+		if cfg.AndroidAgentJAR, err = absolutePath(cfg.AndroidAgentJAR); err != nil {
+			return err
+		}
+	}
+	if flags.Name() == "serve" {
+		return cfg.validateServePolicies()
 	}
 	return nil
 }
 
-var errBrowserFlags = errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
-
-var errDesktopPolicyPath = errors.New("--desktop-policy-file requires a non-empty path")
+var (
+	errBrowserFlags      = errors.New("--disable-browser cannot be combined with --browser-executable or --browser-origin")
+	errDesktopPolicyPath = errors.New("--desktop-policy-file requires a non-empty path")
+	errMobilePolicyPath  = errors.New("--mobile-policy-file requires a non-empty path")
+)
 
 func (cfg serviceConfig) emptyDesktopPolicy() bool {
 	return cfg.explicit["desktop-policy-file"] && cfg.DesktopPolicyFile == ""
+}
+
+func (cfg serviceConfig) emptyMobilePolicy() bool {
+	return cfg.explicit["mobile-policy-file"] && cfg.MobilePolicyFile == ""
+}
+
+func (cfg serviceConfig) hasAndroidOptions() bool {
+	return cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.MobilePolicyFile != "" || cfg.AllowAndroidRoot || cfg.AllowAndroidDeviceOwner || cfg.AllowAndroidInsecureTCP
+}
+
+func (cfg serviceConfig) validateAndroidFlags() error {
+	if !cfg.AllowAndroid {
+		if cfg.hasAndroidOptions() {
+			return errors.New("android flags require --allow-android")
+		}
+		return nil
+	}
+	if cfg.MobilePolicyFile == "" {
+		return errors.New("--allow-android requires --mobile-policy-file")
+	}
+	return nil
+}
+
+func (cfg serviceConfig) validateServePolicies() error {
+	if cfg.emptyDesktopPolicy() {
+		return errDesktopPolicyPath
+	}
+	if cfg.emptyMobilePolicy() {
+		return errMobilePolicyPath
+	}
+	return cfg.validateAndroidFlags()
 }
 
 func (cfg serviceConfig) hasWSLCOptions() bool {
@@ -108,9 +159,16 @@ func (cfg serviceConfig) serverConfig() (server.Config, error) {
 		Workspace: cfg.workspace, StateDir: cfg.stateDir, MaxUploadBytes: cfg.maxUploadBytes,
 		ContainerRuntime: cfg.ContainerRuntime, DockerScope: cfg.DockerScope, DockerHost: cfg.DockerHost,
 		AllowedImages: cfg.AllowedImages, AllowBridge: cfg.allowBridge,
-		DesktopPolicyFile: cfg.DesktopPolicyFile,
-		WSLCOptions:       machine.WSLCOptions{Session: cfg.WSLCSession, WorkspaceVHDBytes: cfg.WSLCWorkspaceVHDBytes, AllowUnboundedPids: cfg.WSLCAllowUnboundedPids},
-		BrowserExecutable: cfg.BrowserExecutable, BrowserOrigins: cfg.BrowserOrigins, AllowHostDesktop: cfg.AllowHostDesktop,
+		DesktopPolicyFile:       cfg.DesktopPolicyFile,
+		AllowAndroid:            cfg.AllowAndroid,
+		ADBExecutable:           cfg.ADBExecutable,
+		AndroidAgentJAR:         cfg.AndroidAgentJAR,
+		MobilePolicyFile:        cfg.MobilePolicyFile,
+		AllowAndroidRoot:        cfg.AllowAndroidRoot,
+		AllowAndroidDeviceOwner: cfg.AllowAndroidDeviceOwner,
+		AllowAndroidInsecureTCP: cfg.AllowAndroidInsecureTCP,
+		WSLCOptions:             machine.WSLCOptions{Session: cfg.WSLCSession, WorkspaceVHDBytes: cfg.WSLCWorkspaceVHDBytes, AllowUnboundedPids: cfg.WSLCAllowUnboundedPids},
+		BrowserExecutable:       cfg.BrowserExecutable, BrowserOrigins: cfg.BrowserOrigins, AllowHostDesktop: cfg.AllowHostDesktop,
 	}
 	if err := configureBrowser(&config, cfg.DisableBrowser); err != nil {
 		return server.Config{}, err

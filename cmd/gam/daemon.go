@@ -104,7 +104,7 @@ func prepareDaemonOptions(manager **daemon.Manager, action string, opts connectO
 
 func loadSavedDaemonOptions(manager *daemon.Manager, action string, requested connectOptions) (connectOptions, error) {
 	replace := action == "install" && (requested.daemon || requested.explicit["workspace"] || requested.explicit["credentials-file"] || requested.explicit["state-dir"])
-	if replace && requested.explicit["desktop-policy-file"] {
+	if replace && requested.explicit["desktop-policy-file"] && requested.explicit["mobile-policy-file"] {
 		return requested, nil
 	}
 	saved, err := manager.Config()
@@ -116,14 +116,23 @@ func loadSavedDaemonOptions(manager *daemon.Manager, action string, requested co
 	}
 	opts, err := optionsFromDaemonConfig(saved)
 	if replace {
-		// A full reinstall must not silently restore unrestricted legacy access.
-		requested.DesktopPolicyFile = opts.DesktopPolicyFile
+		// A full reinstall must not silently drop saved policy paths.
+		retainSavedPolicies(&requested, opts)
 		return requested, err
 	}
 	if action == "install" {
 		opts = mergeDaemonInstallOverrides(opts, requested)
 	}
 	return opts, err
+}
+
+func retainSavedPolicies(requested *connectOptions, saved connectOptions) {
+	if !requested.explicit["desktop-policy-file"] {
+		requested.DesktopPolicyFile = saved.DesktopPolicyFile
+	}
+	if !requested.explicit["mobile-policy-file"] {
+		requested.MobilePolicyFile = saved.MobilePolicyFile
+	}
 }
 
 func mergeDaemonInstallOverrides(saved, requested connectOptions) connectOptions {
@@ -138,6 +147,31 @@ func mergeDaemonInstallOverrides(saved, requested connectOptions) connectOptions
 	}
 	if requested.explicit["desktop-policy-file"] {
 		saved.DesktopPolicyFile = requested.DesktopPolicyFile
+	}
+	return mergeAndroidInstallOverrides(saved, requested)
+}
+
+func mergeAndroidInstallOverrides(saved, requested connectOptions) connectOptions {
+	if requested.explicit["allow-android"] {
+		saved.AllowAndroid = requested.AllowAndroid
+	}
+	if requested.explicit["adb-executable"] {
+		saved.ADBExecutable = requested.ADBExecutable
+	}
+	if requested.explicit["android-agent-jar"] {
+		saved.AndroidAgentJAR = requested.AndroidAgentJAR
+	}
+	if requested.explicit["mobile-policy-file"] {
+		saved.MobilePolicyFile = requested.MobilePolicyFile
+	}
+	if requested.explicit["allow-android-root"] {
+		saved.AllowAndroidRoot = requested.AllowAndroidRoot
+	}
+	if requested.explicit["allow-android-device-owner"] {
+		saved.AllowAndroidDeviceOwner = requested.AllowAndroidDeviceOwner
+	}
+	if requested.explicit["allow-android-insecure-tcp"] {
+		saved.AllowAndroidInsecureTCP = requested.AllowAndroidInsecureTCP
 	}
 	return saved
 }

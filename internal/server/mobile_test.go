@@ -1,0 +1,838 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/desktopauth"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/mobileauth"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/android"
+)
+
+const (
+	testAndroidID       = "android-1111111111111111111111111111111111111111111111111111111111111111"
+	testAndroidOtherID  = "android-2222222222222222222222222222222222222222222222222222222222222222"
+	testAndroidTCPID    = "android-3333333333333333333333333333333333333333333333333333333333333333"
+	testAndroidRootID   = "android-4444444444444444444444444444444444444444444444444444444444444444"
+	testAndroidSHA256   = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	testAndroidFP       = "google/panther/panther:14/UQ1A.240105.004/11206848:user/release-keys"
+	testAndroidInstance = "inst-android-1"
+)
+
+type mockMobileDriver struct {
+	binding       machine.StrictMobileBinding
+	done          chan struct{}
+	closed        chan struct{}
+	closes        atomic.Int32
+	sent          atomic.Int32
+	beforeSend    atomic.Bool
+	afterSend     atomic.Bool
+	screenshotErr atomic.Pointer[error]
+	snapshotErr   atomic.Pointer[error]
+	bindingErr    atomic.Pointer[error]
+	locked        atomic.Bool
+	mu            sync.Mutex
+	closeErr      error
+	lastAction    v1.MobileStrictAction
+}
+
+func newMockMobileDriver(machineID string) *mockMobileDriver {
+	return &mockMobileDriver{
+		done:   make(chan struct{}),
+		closed: make(chan struct{}),
+		binding: machine.StrictMobileBinding{
+			MachineID:     machineID,
+			Instance:      testAndroidInstance,
+			View:          "view-1",
+			ActivePackage: "com.example.app",
+			Display: v1.MobileDisplay{
+				ID: "0", Name: "Built-in Screen", Primary: true,
+				Width: 108, Height: 240, Rotation: 0, DPI: 420, ScaleFactor: 2.625,
+			},
+		},
+	}
+}
+
+func (d *mockMobileDriver) Binding(ctx context.Context, _ machine.StrictMobileTarget) (machine.StrictMobileBinding, error) {
+	if ep := d.bindingErr.Load(); ep != nil {
+		return machine.StrictMobileBinding{}, *ep
+	}
+	b := d.binding
+	b.Locked = d.locked.Load()
+	return b, ctx.Err()
+}
+
+func (d *mockMobileDriver) Screenshot(context.Context) (v1.MobileScreenshotResult, error) {
+	if ep := d.screenshotErr.Load(); ep != nil {
+		return v1.MobileScreenshotResult{}, *ep
+	}
+	disp := d.binding.Display
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, disp.Width, disp.Height))); err != nil {
+		return v1.MobileScreenshotResult{}, err
+	}
+	return v1.MobileScreenshotResult{
+		PNG: buf.Bytes(), DisplayID: disp.ID, Width: disp.Width, Height: disp.Height,
+		Rotation: disp.Rotation, DPI: disp.DPI, ScaleFactor: disp.ScaleFactor,
+	}, nil
+}
+
+func (d *mockMobileDriver) Snapshot(ctx context.Context, q v1.DesktopElementQuery) (v1.MobileSnapshot, error) {
+	if ep := d.snapshotErr.Load(); ep != nil {
+		return v1.MobileSnapshot{}, *ep
+	}
+	disp := d.binding.Display
+	snap := v1.MobileSnapshot{
+		DisplayID: disp.ID, Displays: []v1.MobileDisplay{disp},
+		Width: disp.Width, Height: disp.Height, Rotation: disp.Rotation,
+		ActivePackage: d.binding.ActivePackage,
+		Windows: []v1.MobileWindow{{
+			ID: "win:1", Title: "Main", PackageName: "com.example.app",
+			DisplayID: disp.ID, Active: true, Focused: true,
+			Bounds: v1.DesktopRect{Width: disp.Width, Height: disp.Height},
+		}},
+		ElementsWindowID: q.WindowID,
+	}
+	if q.IncludeTree {
+		snap.Elements = []v1.MobileUIElement{{
+			DesktopUIElement: v1.DesktopUIElement{
+				WindowID: q.WindowID, Ref: "node-1", Role: "button",
+				Name: "Submit", Enabled: true, Actions: []string{"invoke"},
+			},
+			ContentDesc: "Submit button",
+		}}
+	}
+	return snap, ctx.Err()
+}
+
+func (d *mockMobileDriver) Execute(ctx context.Context, action v1.MobileStrictAction, dispatch machine.StrictMobileDispatch) (machine.StrictMobileReceipt, error) {
+	if d.beforeSend.Load() {
+		return machine.StrictMobileReceipt{}, errors.New(privateError)
+	}
+	if err := dispatch(func() error {
+		d.sent.Add(1)
+		d.mu.Lock()
+		d.lastAction = action
+		d.mu.Unlock()
+		return nil
+	}); err != nil {
+		return machine.StrictMobileReceipt{}, err
+	}
+	if d.afterSend.Load() {
+		return machine.StrictMobileReceipt{}, errors.New(privateError)
+	}
+	return machine.StrictMobileReceipt{EffectReadBack: true, ActivePackage: "com.example.app"}, ctx.Err()
+}
+
+func (d *mockMobileDriver) Stop(ctx context.Context) error { return ctx.Err() }
+func (d *mockMobileDriver) Done() <-chan struct{}          { return d.done }
+func (d *mockMobileDriver) Close() error {
+	if d.closes.Add(1) == 1 {
+		close(d.closed)
+	}
+	return d.closeErr
+}
+
+type mockAndroidBackend struct {
+	mu          sync.Mutex
+	devices     map[string]android.DeviceInfo
+	offers      []v1.MobileProfile
+	driver      *mockMobileDriver
+	discoveries atomic.Int32
+	listErr     error
+	instance    string
+	closed      atomic.Bool
+}
+
+func (b *mockAndroidBackend) ListDevices(context.Context) ([]android.DeviceInfo, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.listErr != nil {
+		return nil, b.listErr
+	}
+	out := make([]android.DeviceInfo, 0, len(b.devices))
+	for _, dev := range b.devices {
+		out = append(out, dev)
+	}
+	return out, nil
+}
+
+func (b *mockAndroidBackend) InspectDevice(_ context.Context, id string) (android.DeviceInfo, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	dev, ok := b.devices[id]
+	if !ok {
+		return android.DeviceInfo{}, os.ErrNotExist
+	}
+	return dev, nil
+}
+
+func (b *mockAndroidBackend) Discover(_ context.Context, id string, _ []string) (v1.MobileDiscovery, android.DeviceTarget, string, error) {
+	b.discoveries.Add(1)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	dev, ok := b.devices[id]
+	if !ok {
+		return v1.MobileDiscovery{}, android.DeviceTarget{}, "", os.ErrNotExist
+	}
+	target := android.DeviceTarget{
+		MachineID:        dev.ID,
+		BuildFingerprint: dev.BuildFingerprint,
+		WorkerVersion:    android.WorkerVersion,
+		WorkerSHA256:     testAndroidSHA256,
+		Transport:        dev.Transport,
+	}
+	disp := b.driver.binding.Display
+	return v1.MobileDiscovery{
+		Mobiles:      []v1.MobileSession{},
+		Capabilities: b.offers,
+		Displays:     []v1.MobileDisplay{disp},
+		Device: &v1.MobileDeviceInfo{
+			Platform: "android", Model: dev.Model, OSVersion: dev.OSVersion,
+			SDKInt: dev.SDKInt, Transport: dev.Transport, SerialSuffix: dev.SerialSuffix,
+		},
+	}, target, b.instance, nil
+}
+
+func (b *mockAndroidBackend) StartStrictSession(ctx context.Context, opts machine.StrictMobileOptions, _ android.DeviceInfo, _ android.DeviceTarget) (*machine.StrictMobileSession, v1.MobileSession, error) {
+	b.mu.Lock()
+	driver := b.driver
+	driver.binding.Bound = opts.Request.Require
+	b.mu.Unlock()
+	return machine.NewStrictMobileSession(ctx, opts, driver)
+}
+
+func (b *mockAndroidBackend) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+func testMobileSharedProfile() v1.MobileProfile {
+	return v1.MobileProfile{
+		Target:          v1.MobileTargetInteractive,
+		InputPolicy:     v1.MobilePolicyShared,
+		PrivilegeTier:   v1.MobilePrivilegeADBShell,
+		AllowedPackages: []string{"com.example.app"},
+		Observations:    []string{v1.MobileObservationScreenshot, v1.MobileObservationWindows, v1.MobileObservationTree},
+		Actions: []v1.MobileActionSpec{
+			{Kind: "tap", CoordSpace: "frame"},
+			{Kind: "type", TextChannel: v1.MobileTextChannelKeyEventsASCII},
+			{Kind: "key", Key: "back"},
+		},
+	}
+}
+
+func testMobileReadOnlyProfile() v1.MobileProfile {
+	return v1.MobileProfile{
+		Target:        v1.MobileTargetInteractive,
+		InputPolicy:   v1.MobilePolicyReadOnly,
+		PrivilegeTier: v1.MobilePrivilegeADBShell,
+		Observations:  []string{v1.MobileObservationScreenshot, v1.MobileObservationWindows, v1.MobileObservationTree},
+		Actions:       []v1.MobileActionSpec{},
+	}
+}
+
+func testMobileRootProfile() v1.MobileProfile {
+	return v1.MobileProfile{
+		Target:          v1.MobileTargetInteractive,
+		InputPolicy:     v1.MobilePolicyShared,
+		PrivilegeTier:   v1.MobilePrivilegeRoot,
+		AllowedPackages: []string{"com.example.app"},
+		Observations:    []string{v1.MobileObservationScreenshot},
+		Actions:         []v1.MobileActionSpec{{Kind: "uinput_tap", CoordSpace: "frame"}},
+	}
+}
+
+type mobileFixture struct {
+	*Server
+	backend    *mockAndroidBackend
+	driver     *mockMobileDriver
+	key        ed25519.PrivateKey
+	policyPath string
+	jarPath    string
+	adbPath    string
+}
+
+func newMobileFixture(t *testing.T, withLocal, allowRoot, allowTCP bool) *mobileFixture {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	privDir := filepath.Join(root, "private")
+	if err := platform.MkdirAllPrivate(privDir); err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(privDir, "mobile-policy.json")
+	jarPath := filepath.Join(root, "gam-android-agent.jar")
+	if err := os.WriteFile(jarPath, []byte("fake-jar-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adbPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &mobileFixture{key: key, policyPath: policyPath, jarPath: jarPath, adbPath: adbPath}
+	f.writePolicy(t,
+		mobilePolicyGrant(testAndroidID, "usb", false, testMobileSharedProfile()),
+		mobilePolicyGrant(testAndroidID, "usb", false, testMobileReadOnlyProfile()),
+		mobilePolicyGrant(testAndroidTCPID, "tcp", true, testMobileReadOnlyProfile()),
+		mobilePolicyGrant(testAndroidRootID, "usb", false, testMobileRootProfile()),
+	)
+	cfg := Config{
+		Token:                   strings.Repeat("t", 32),
+		AllowAndroid:            true,
+		ADBExecutable:           adbPath,
+		AndroidAgentJAR:         jarPath,
+		MobilePolicyFile:        policyPath,
+		AllowAndroidRoot:        allowRoot,
+		AllowAndroidInsecureTCP: allowTCP,
+	}
+	if withLocal {
+		cfg.Workspace = t.TempDir()
+		cfg.StateDir = filepath.Join(root, "state")
+		cfg.WorkerPath = adbPath
+	}
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := newMockMobileDriver(testAndroidID)
+	backend := &mockAndroidBackend{
+		instance: testAndroidInstance,
+		driver:   driver,
+		offers:   []v1.MobileProfile{testMobileSharedProfile(), testMobileReadOnlyProfile(), testMobileRootProfile()},
+		devices: map[string]android.DeviceInfo{
+			testAndroidID: {
+				ID: testAndroidID, Serial: "12345678", Transport: "usb", TransportID: "1",
+				Arch: "arm64", Model: "Pixel 7", OSVersion: "14", SDKInt: 34,
+				BuildFingerprint: testAndroidFP, SecurityPatch: "2024-01-05", BootID: "boot-1",
+				SerialSuffix: "...5678", State: v1.Running,
+			},
+			testAndroidOtherID: {
+				ID: testAndroidOtherID, Serial: "87654321", Transport: "usb", TransportID: "2",
+				Arch: "arm64", Model: "Pixel 8", OSVersion: "14", SDKInt: 34,
+				BuildFingerprint: testAndroidFP, SecurityPatch: "2024-01-05", BootID: "boot-2",
+				SerialSuffix: "...4321", State: v1.Running,
+			},
+			testAndroidTCPID: {
+				ID: testAndroidTCPID, Serial: "10.0.0.2:5555", Transport: "tcp", TransportID: "3",
+				Arch: "arm64", Model: "Pixel TCP", OSVersion: "14", SDKInt: 34,
+				BuildFingerprint: testAndroidFP, SecurityPatch: "2024-01-05", BootID: "boot-3",
+				SerialSuffix: "...5555", State: v1.Running,
+			},
+			testAndroidRootID: {
+				ID: testAndroidRootID, Serial: "99999999", Transport: "usb", TransportID: "4",
+				Arch: "arm64", Model: "Pixel Root", OSVersion: "14", SDKInt: 34,
+				BuildFingerprint: testAndroidFP, SecurityPatch: "2024-01-05", BootID: "boot-4",
+				SerialSuffix: "...9999", State: v1.Running,
+			},
+		},
+	}
+	if err := s.android.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.android = backend
+	f.Server, f.backend, f.driver = s, backend, driver
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("close server: %v", err)
+		}
+		if !backend.closed.Load() {
+			t.Error("android backend was not closed")
+		}
+	})
+	return f
+}
+
+func mobilePolicyGrant(id, transport string, allowTCP bool, profile v1.MobileProfile) map[string]any {
+	g := map[string]any{
+		"machineId":        id,
+		"buildFingerprint": testAndroidFP,
+		"workerVersion":    android.WorkerVersion,
+		"workerSha256":     testAndroidSHA256,
+		"transport":        transport,
+		"expiresAt":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		"accepted":         profile,
+	}
+	if allowTCP {
+		g["allowInsecureTcp"] = true
+	}
+	return g
+}
+
+func (f *mobileFixture) writePolicy(t *testing.T, grants ...map[string]any) {
+	t.Helper()
+	if grants == nil {
+		grants = []map[string]any{}
+	}
+	doc := map[string]any{
+		"version":           1,
+		"operatorPublicKey": base64.StdEncoding.EncodeToString(f.key[ed25519.SeedSize:]),
+		"devices":           grants,
+	}
+	if err := platform.WritePrivateFile(f.policyPath, desktopJSON(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *mobileFixture) req(method, path string, body []byte, headers http.Header) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	f.ServeHTTP(w, desktopHTTP(method, path, body, headers))
+	return w
+}
+
+func (f *mobileFixture) openShared(t *testing.T) v1.MobileSession {
+	t.Helper()
+	body := desktopJSON(t, v1.MobileStrictCreate{DisplayID: "0", Require: testMobileSharedProfile()})
+	headers := http.Header{v1.ContentDigestHeader: {v1.MobileContentDigest(body)}}
+	w := f.req(http.MethodPost, "/v1/machines/"+testAndroidID+"/mobiles/strict", body, headers)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("open strict mobile: %d %s", w.Code, w.Body)
+	}
+	var session v1.MobileSession
+	if err := v1.DecodeMobileJSON(w.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+
+func TestAndroidConfigValidation(t *testing.T) {
+	token := strings.Repeat("t", 32)
+	if s, err := New(Config{Token: token, AllowAndroid: true}); err == nil {
+		closeServerTestResource(t, s)
+		t.Fatal("accepted AllowAndroid without MobilePolicyFile")
+	}
+	for _, cfg := range []Config{
+		{Token: token, AllowAndroidRoot: true},
+		{Token: token, AllowAndroidDeviceOwner: true},
+		{Token: token, AllowAndroidInsecureTCP: true},
+		{Token: token, ADBExecutable: "adb"},
+		{Token: token, AndroidAgentJAR: "agent.jar"},
+		{Token: token, MobilePolicyFile: "policy.json"},
+	} {
+		if s, err := New(cfg); err == nil {
+			closeServerTestResource(t, s)
+			t.Fatalf("accepted stray android config without AllowAndroid: %+v", cfg)
+		}
+	}
+	// Sole Android backend succeeds without Workspace or DockerScope.
+	f := newMobileFixture(t, false, false, false)
+	if f.local != nil || f.docker != nil || f.android == nil {
+		t.Fatal("expected Android as sole backend")
+	}
+}
+
+func TestAndroidMachinesAndNonMobileGuards(t *testing.T) {
+	f := newMobileFixture(t, false, false, false)
+	w := f.req(http.MethodGet, "/v1/machines", nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /v1/machines: %d %s", w.Code, w.Body)
+	}
+	var machines []v1.Machine
+	if err := json.Unmarshal(w.Body.Bytes(), &machines); err != nil {
+		t.Fatal(err)
+	}
+	if len(machines) != 1 {
+		t.Fatalf("expected only 1 authorized device, got %+v", machines)
+	}
+	m := machines[0]
+	if m.ID != testAndroidID || m.Backend != "android" || m.Terminal || m.Desktop || m.Browser || m.OS != "android" || m.Arch != "arm64" || m.DefaultShell != "/system/bin/sh" || m.State != v1.Running {
+		t.Fatalf("unexpected android machine record: %+v", m)
+	}
+	if w := f.req(http.MethodGet, "/v1/machines/"+testAndroidOtherID, nil, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized device inspect: %d %s", w.Code, w.Body)
+	}
+	if DefaultShellForBackend("android") != "/system/bin/sh" {
+		t.Fatalf("DefaultShellForBackend(android) = %q", DefaultShellForBackend("android"))
+	}
+
+	base := "/v1/machines/" + testAndroidID
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		code               string
+	}{
+		{http.MethodGet, "/files", "", 409, "disabled"},
+		{http.MethodPost, "/files/search", `{"query":"a"}`, 409, "disabled"},
+		{http.MethodPost, "/files/patch", `{"path":"a","old_text":"x","new_text":"y"}`, 409, "disabled"},
+		{http.MethodGet, "/file?path=a", "", 409, "disabled"},
+		{http.MethodPut, "/file?path=a", "hi", 409, "disabled"},
+		{http.MethodDelete, "/file?path=a", "", 409, "disabled"},
+		{http.MethodPost, "/directories?path=a", "", 409, "disabled"},
+		{http.MethodPut, "/operations/op1", `{"command":"echo hi"}`, 409, "disabled"},
+		{http.MethodGet, "/operations/op1", "", 409, "disabled"},
+		{http.MethodPost, "/operations/op1/cancel", "", 409, "disabled"},
+		{http.MethodGet, "/operations/op1/output", "", 409, "disabled"},
+		{http.MethodGet, "/operations/op1/events", "", 409, "disabled"},
+		{http.MethodGet, "/terminal", "", 409, "disabled"},
+		{http.MethodPost, "/browsers", `{}`, 409, "disabled"},
+		{http.MethodPost, "/desktops", `{}`, 403, "denied"},
+		{http.MethodGet, "/ports", "", 409, "disabled"},
+		{http.MethodPost, "/start", "", 403, "denied"},
+		{http.MethodPost, "/stop", "", 403, "denied"},
+		{http.MethodDelete, "", "", 403, "denied"},
+	} {
+		resp := f.req(tc.method, base+tc.path, []byte(tc.body), nil)
+		desktopRejectionBody(t, resp, tc.status, tc.code)
+	}
+
+	// Non-android machine returns empty discovery without hitting Android backend.
+	fl := newMobileFixture(t, true, false, false)
+	w = fl.req(http.MethodGet, "/v1/machines/local/mobiles?include=capabilities", nil, nil)
+	if w.Code != http.StatusOK || fl.backend.discoveries.Load() != 0 {
+		t.Fatalf("local mobiles: %d discoveries=%d body=%s", w.Code, fl.backend.discoveries.Load(), w.Body)
+	}
+	var disc v1.MobileDiscovery
+	if err := v1.DecodeMobileJSON(w.Body.Bytes(), &disc); err != nil || len(disc.Mobiles) != 0 || len(disc.Capabilities) != 0 {
+		t.Fatalf("unexpected local discovery: %+v %v", disc, err)
+	}
+	if w := fl.req(http.MethodGet, "/v1/machines/missing/mobiles", nil, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("missing machine mobiles: %d", w.Code)
+	}
+}
+
+func TestAndroidStrictLifecycle(t *testing.T) {
+	f := newMobileFixture(t, false, false, false)
+	base := "/v1/machines/" + testAndroidID
+
+	// Discover capabilities.
+	w := f.req(http.MethodGet, base+"/mobiles?include=capabilities", nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("discover: %d %s", w.Code, w.Body)
+	}
+	var disc v1.MobileDiscovery
+	if err := v1.DecodeMobileJSON(w.Body.Bytes(), &disc); err != nil {
+		t.Fatal(err)
+	}
+	if len(disc.Capabilities) != 2 || len(disc.Displays) != 1 || disc.Device == nil || disc.Device.Model != "Pixel 7" {
+		t.Fatalf("unexpected discovery: %+v", disc)
+	}
+
+	// Open strict session.
+	session := f.openShared(t)
+	if session.Control.Token == "" || session.ControlEpoch != 1 || session.ControlOwner != "agent" {
+		t.Fatalf("unexpected session: %+v", session)
+	}
+	sbase := base + "/mobiles/" + session.ID
+
+	// Listing redacts control token.
+	for _, suffix := range []string{"", "?include=capabilities"} {
+		lw := f.req(http.MethodGet, base+"/mobiles"+suffix, nil, nil)
+		if lw.Code != http.StatusOK || strings.Contains(lw.Body.String(), session.Control.Token) {
+			t.Fatalf("listing%s leaked token or failed: %d %s", suffix, lw.Code, lw.Body)
+		}
+	}
+
+	// Screenshot verifies X-Mobile-* headers.
+	tokenHdr := http.Header{v1.MobileControlTokenHeader: {session.Control.Token}}
+	sw := f.req(http.MethodGet, sbase+"/screenshot", nil, tokenHdr)
+	if sw.Code != http.StatusOK || sw.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("screenshot: %d ct=%q body=%s", sw.Code, sw.Header().Get("Content-Type"), sw.Body)
+	}
+	obsID := sw.Header().Get(v1.MobileObservationIDHeader)
+	if obsID == "" ||
+		sw.Header().Get(v1.MobileDisplayIDHeader) != "0" ||
+		sw.Header().Get(v1.MobileWidthHeader) != "108" ||
+		sw.Header().Get(v1.MobileHeightHeader) != "240" ||
+		sw.Header().Get(v1.MobileRotationHeader) != "0" ||
+		sw.Header().Get(v1.MobileDPIHeader) != "420" ||
+		sw.Header().Get(v1.MobileScaleFactorHeader) != "2.625" {
+		t.Fatalf("missing screenshot headers: %v", sw.Header())
+	}
+
+	// Snapshot verifies windows, tree, and X-Mobile-* headers.
+	nw := f.req(http.MethodGet, sbase+"/snapshot?includeTree=true&windowId=win:1", nil, tokenHdr)
+	if nw.Code != http.StatusOK || nw.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("snapshot: %d %s", nw.Code, nw.Body)
+	}
+	var snap v1.MobileSnapshot
+	if err := v1.DecodeMobileJSON(nw.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Windows) != 1 || len(snap.Elements) != 1 || nw.Header().Get(v1.MobileObservationIDHeader) != snap.ObservationID || nw.Header().Get(v1.MobileRotationHeader) != "0" {
+		t.Fatalf("unexpected snapshot: %+v headers=%v", snap, nw.Header())
+	}
+
+	// Re-take screenshot so tap uses the latest observation.
+	sw = f.req(http.MethodGet, sbase+"/screenshot", nil, tokenHdr)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("screenshot 2: %d", sw.Code)
+	}
+	obsID = sw.Header().Get(v1.MobileObservationIDHeader)
+
+	// Action.
+	act := v1.MobileStrictAction{
+		Kind: "tap", CoordSpace: "frame", X: new(10), Y: new(20),
+		ControlToken: session.Control.Token, ExpectedEpoch: 1, ObservationID: obsID,
+	}
+	aw := f.req(http.MethodPost, sbase+"/actions", desktopJSON(t, act), nil)
+	if aw.Code != http.StatusOK {
+		t.Fatalf("action: %d %s", aw.Code, aw.Body)
+	}
+	var receipt v1.MobileActionResult
+	if err := v1.DecodeMobileJSON(aw.Body.Bytes(), &receipt); err != nil || !receipt.OK || receipt.Delivery != v1.DesktopDeliveryVerified {
+		t.Fatalf("unexpected action receipt: %+v %v", receipt, err)
+	}
+
+	// Control transfer using mobileauth.SignControl.
+	ctrlReq := v1.DesktopStrictControl{Owner: "manual", ExpectedEpoch: 1}
+	sig, err := mobileauth.SignControl(f.key, testAndroidID, session.ID, "manual", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw := f.req(http.MethodPost, sbase+"/control", desktopJSON(t, ctrlReq), http.Header{mobileauth.AuthorizationHeader: {sig}})
+	if cw.Code != http.StatusOK {
+		t.Fatalf("control: %d %s", cw.Code, cw.Body)
+	}
+	var grant v1.DesktopControlResult
+	if err := v1.DecodeMobileJSON(cw.Body.Bytes(), &grant); err != nil || grant.ControlOwner != "manual" || grant.ControlEpoch != 2 || grant.Token == "" {
+		t.Fatalf("unexpected control receipt: %+v %v", grant, err)
+	}
+
+	// Close.
+	dw := f.req(http.MethodDelete, sbase, nil, nil)
+	if dw.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", dw.Code, dw.Body)
+	}
+
+	// Also confirm client.StrictMobile interoperability end-to-end.
+	f.backend.driver = newMockMobileDriver(testAndroidID)
+	ts := httptest.NewServer(f.Server)
+	t.Cleanup(ts.Close)
+	api, err := client.New(ts.URL, strings.Repeat("t", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, info, err := api.OpenStrictMobile(t.Context(), testAndroidID, v1.MobileStrictCreate{DisplayID: "0", Require: testMobileSharedProfile()})
+	if err != nil {
+		t.Fatalf("client OpenStrictMobile: %v", err)
+	}
+	if _, err := handle.Screenshot(t.Context(), info.Control.Token); err != nil {
+		t.Fatalf("client Screenshot: %v", err)
+	}
+	if err := handle.Close(t.Context()); err != nil {
+		t.Fatalf("client Close: %v", err)
+	}
+}
+
+func TestAndroidStrictNegativeAndIsolation(t *testing.T) {
+	f := newMobileFixture(t, false, false, false)
+	base := "/v1/machines/" + testAndroidID
+
+	// Missing and bad Content-Digest rejected.
+	body := desktopJSON(t, v1.MobileStrictCreate{DisplayID: "0", Require: testMobileSharedProfile()})
+	desktopRejectionBody(t, f.req(http.MethodPost, base+"/mobiles/strict", body, nil), 400, "invalid_request")
+	desktopRejectionBody(t, f.req(http.MethodPost, base+"/mobiles/strict", body, http.Header{v1.ContentDigestHeader: {"sha-256=:AAAA:"}}), 400, "invalid_request")
+
+	// No legacy POST /mobiles route.
+	if w := f.req(http.MethodPost, base+"/mobiles", body, nil); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("legacy POST /mobiles: %d", w.Code)
+	}
+
+	// Root and TCP devices filtered out when runtime flags are false, and Discover is never called.
+	f.backend.discoveries.Store(0)
+	for _, blocked := range []string{testAndroidRootID, testAndroidTCPID, testAndroidOtherID} {
+		w := f.req(http.MethodGet, "/v1/machines/"+blocked+"/mobiles?include=capabilities", nil, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("blocked %s discovery: %d %s", blocked, w.Code, w.Body)
+		}
+		var d v1.MobileDiscovery
+		if err := v1.DecodeMobileJSON(w.Body.Bytes(), &d); err != nil || len(d.Capabilities) != 0 || len(d.Displays) != 0 {
+			t.Fatalf("blocked %s exposed capabilities: %+v %v", blocked, d, err)
+		}
+	}
+	if f.backend.discoveries.Load() != 0 {
+		t.Fatalf("Discover called %d times for unpermitted devices", f.backend.discoveries.Load())
+	}
+
+	// With AllowAndroidRoot and AllowAndroidInsecureTCP enabled, both become discoverable.
+	fp := newMobileFixture(t, false, true, true)
+	w := fp.req(http.MethodGet, "/v1/machines", nil, nil)
+	var machines []v1.Machine
+	if err := json.Unmarshal(w.Body.Bytes(), &machines); err != nil || len(machines) != 3 {
+		t.Fatalf("expected 3 devices with root+tcp enabled, got %d (%v)", len(machines), err)
+	}
+
+	// Domain separation: desktopauth.SignControl rejected on mobile control transfer.
+	session := f.openShared(t)
+	sbase := base + "/mobiles/" + session.ID
+	desktopSig, err := desktopauth.SignControl(f.key, testAndroidID, session.ID, "manual", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlBody := desktopJSON(t, v1.DesktopStrictControl{Owner: "manual", ExpectedEpoch: 1})
+	checkDesktopNonDelivery(t, f.req(http.MethodPost, sbase+"/control", ctrlBody, http.Header{mobileauth.AuthorizationHeader: {desktopSig}}), 403, "denied")
+
+	// Stray X-Desktop-* header rejected on mobile screenshot.
+	badHdr := http.Header{v1.MobileControlTokenHeader: {session.Control.Token}, "X-Desktop-Control-Token": {session.Control.Token}}
+	desktopRejectionBody(t, f.req(http.MethodGet, sbase+"/screenshot", nil, badHdr), 400, "invalid_request")
+
+	// No screencast route over HTTP or tunnel WS.
+	if w := f.req(http.MethodGet, sbase+"/screencast", nil, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("GET screencast: %d", w.Code)
+	}
+	stream := newMemoryPreviewConn(t)
+	var wsErr *tunnel.WSCloseError
+	if err := f.HandleTunnelWS(stream.ctx, sbase+"/screencast", nil, stream); !errors.As(err, &wsErr) || wsErr.Status != websocket.ClosePolicyViolation {
+		t.Fatalf("tunnel mobile WS: %v", err)
+	}
+
+	// secure_window_blocked & mobile_locked return 409 with exact codes.
+	tokenHdr := http.Header{v1.MobileControlTokenHeader: {session.Control.Token}}
+	secErr := machine.ErrMobileSecureWindow
+	f.driver.screenshotErr.Store(&secErr)
+	desktopRejectionBody(t, f.req(http.MethodGet, sbase+"/screenshot", nil, tokenHdr), 409, v1.CodeSecureWindowBlocked)
+	f.driver.screenshotErr.Store(nil)
+
+	f.driver.locked.Store(true)
+	desktopRejectionBody(t, f.req(http.MethodGet, sbase+"/screenshot", nil, tokenHdr), 409, v1.CodeMobileLocked)
+	f.driver.locked.Store(false)
+
+	// Valid screenshot, then failed action after dispatch -> 503 outcome_unknown + retry:false.
+	sw := f.req(http.MethodGet, sbase+"/screenshot", nil, tokenHdr)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("screenshot: %d %s", sw.Code, sw.Body)
+	}
+	obsID := sw.Header().Get(v1.MobileObservationIDHeader)
+	f.driver.afterSend.Store(true)
+	act := v1.MobileStrictAction{
+		Kind: "tap", CoordSpace: "frame", X: new(1), Y: new(2),
+		ControlToken: session.Control.Token, ExpectedEpoch: 1, ObservationID: obsID,
+	}
+	aw := f.req(http.MethodPost, sbase+"/actions", desktopJSON(t, act), nil)
+	e := desktopRejectionBody(t, aw, 503, v1.CodeOutcomeUnknown)
+	if e.Retry == nil || *e.Retry || e.Delivery != "" {
+		t.Fatalf("expected retry:false without delivery, got %+v", e)
+	}
+
+	// Policy revocation mid-session cancels and hides the session on listMobiles.
+	f.writePolicy(t)
+	lw := f.req(http.MethodGet, base+"/mobiles?include=capabilities", nil, nil)
+	if lw.Code != http.StatusOK {
+		t.Fatalf("list after revoke: %d %s", lw.Code, lw.Body)
+	}
+	var after v1.MobileDiscovery
+	if err := v1.DecodeMobileJSON(lw.Body.Bytes(), &after); err != nil || len(after.Mobiles) != 0 {
+		t.Fatalf("revoked session still listed: %+v %v", after, err)
+	}
+}
+
+func TestAndroidTunnelResponseHeadersPreserved(t *testing.T) {
+	f := newMobileFixture(t, false, false, false)
+	session := f.openShared(t)
+	path := "/v1/machines/" + testAndroidID + "/mobiles/" + session.ID + "/screenshot"
+
+	type resStart struct {
+		Type     string      `json:"type"`
+		StreamID string      `json:"streamID"`
+		Status   int         `json:"status"`
+		Headers  http.Header `json:"headers"`
+	}
+	got := make(chan resStart, 1)
+	errCh := make(chan error, 1)
+	upgrader := websocket.Upgrader{}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer closeServerTestResource(t, conn)
+		start := map[string]any{
+			"type": "req_start", "streamID": "s1", "method": http.MethodGet, "path": path,
+			"headers": http.Header{v1.MobileControlTokenHeader: {session.Control.Token}},
+		}
+		if err := conn.WriteJSON(start); err != nil {
+			errCh <- err
+			return
+		}
+		if err := conn.WriteJSON(map[string]any{"type": "req_end", "streamID": "s1"}); err != nil {
+			errCh <- err
+			return
+		}
+		for {
+			kind, data, err := conn.ReadMessage()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if kind != websocket.TextMessage {
+				continue
+			}
+			var frame resStart
+			if err := json.Unmarshal(data, &frame); err == nil && frame.Type == "res_start" {
+				got <- frame
+				return
+			}
+		}
+	}))
+	t.Cleanup(hub.Close)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- tunnel.Run(ctx, tunnel.Config{
+			Credentials: tunnel.Credentials{
+				ServerURL: hub.URL, NodePublicID: "node-1", TunnelToken: "tok-1", TunnelPath: "/tunnel",
+			},
+			Handler:           f.Server,
+			LocalServerToken:  strings.Repeat("t", 32),
+			AllowInsecureHTTP: true,
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	select {
+	case frame := <-got:
+		if frame.Status != http.StatusOK {
+			t.Fatalf("tunnel screenshot status = %d", frame.Status)
+		}
+		for key, want := range map[string]string{
+			v1.MobileDisplayIDHeader:   "0",
+			v1.MobileWidthHeader:       "108",
+			v1.MobileHeightHeader:      "240",
+			v1.MobileRotationHeader:    "0",
+			v1.MobileDPIHeader:         "420",
+			v1.MobileScaleFactorHeader: "2.625",
+		} {
+			if frame.Headers.Get(key) != want {
+				t.Errorf("tunnel header %s = %q, want %q", key, frame.Headers.Get(key), want)
+			}
+		}
+		if frame.Headers.Get(v1.MobileObservationIDHeader) == "" {
+			t.Error("tunnel dropped X-Mobile-Observation-Id")
+		}
+	case err := <-errCh:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for tunnel res_start")
+	}
+}

@@ -30,18 +30,20 @@ var (
 )
 
 type computerSession struct {
-	info      v1.ComputerSession
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	closeOnce sync.Once
-	closeErr  error
-	browser   browserSurface
-	desktop   desktopSurface
-	guest     *machine.LegacyGuestControl
-	strict    *machine.StrictDesktopSession
-	grant     desktopGrant
-	control   v1.DesktopControl
+	info        v1.ComputerSession
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	closeOnce   sync.Once
+	closeErr    error
+	browser     browserSurface
+	desktop     desktopSurface
+	guest       *machine.LegacyGuestControl
+	strict      *machine.StrictDesktopSession
+	grant       desktopGrant
+	mobile      *machine.StrictMobileSession
+	mobileGrant mobileGrant
+	control     v1.DesktopControl
 }
 
 // Live surfaces publish owner changes to every viewer, including the sender.
@@ -98,8 +100,24 @@ func (c *computerSession) close() error {
 		if c.strict != nil {
 			c.closeErr = c.strict.Close()
 		}
+		if c.mobile != nil {
+			c.closeErr = c.mobile.Close()
+		}
 	})
 	return c.closeErr
+}
+
+func (c *computerSession) done() <-chan struct{} {
+	switch {
+	case c.strict != nil:
+		return c.strict.Done()
+	case c.guest != nil:
+		return c.guest.Done()
+	case c.mobile != nil:
+		return c.mobile.Done()
+	default:
+		return nil
+	}
 }
 
 func (s *Server) computerRoutes() {
@@ -122,6 +140,13 @@ func (s *Server) computerRoutes() {
 	h("GET /v1/machines/{machine}/desktops/{session}/screencast", s.computerScreencast("desktop"))
 	h("POST /v1/machines/{machine}/desktops/{session}/control", s.desktopOperation(legacyTransfer, (*desktopRequest).transfer))
 	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopOperation(legacyAction, (*desktopRequest).action))
+	h("GET /v1/machines/{machine}/mobiles", s.listMobiles)
+	h("POST /v1/machines/{machine}/mobiles/strict", s.openStrictMobile)
+	h("DELETE /v1/machines/{machine}/mobiles/{session}", s.closeMobile)
+	h("GET /v1/machines/{machine}/mobiles/{session}/screenshot", s.mobileOperation((*mobileRequest).screenshot))
+	h("GET /v1/machines/{machine}/mobiles/{session}/snapshot", s.mobileOperation((*mobileRequest).snapshot))
+	h("POST /v1/machines/{machine}/mobiles/{session}/actions", s.mobileOperation((*mobileRequest).action))
+	h("POST /v1/machines/{machine}/mobiles/{session}/control", s.mobileOperation((*mobileRequest).transfer))
 }
 
 func (s *Server) computerSessions(machineID, kind string) []*computerSession {
@@ -159,7 +184,7 @@ func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *computerSession) live() bool {
-	return c.ctx.Err() == nil && (c.strict == nil || c.strict.Cause() == nil) && (c.guest == nil || c.guest.Live())
+	return c.ctx.Err() == nil && (c.strict == nil || c.strict.Cause() == nil) && (c.guest == nil || c.guest.Live()) && (c.mobile == nil || c.mobile.Cause() == nil)
 }
 
 func (s *Server) lookupComputer(ctx context.Context, machineID, sessionID, kind string) (*computerSession, error) {
@@ -189,7 +214,7 @@ func (s *Server) indexedComputer(machineID, sessionID, kind string) (*computerSe
 	if c == nil || c.info.ID != sessionID || c.info.MachineID != machineID || c.info.Kind != kind || !c.live() {
 		return nil, errNotFound
 	}
-	if (kind == "desktop" && c.desktop == nil && c.strict == nil) || (kind == "browser" && c.browser == nil) {
+	if (kind == "desktop" && c.desktop == nil && c.strict == nil) || (kind == "browser" && c.browser == nil) || (kind == "mobile" && c.mobile == nil) {
 		return nil, errNotFound
 	}
 	return c, nil
@@ -254,7 +279,7 @@ func (s *Server) openComputer(r *http.Request, mid, kind string, start func(*com
 	// The public expiry is in whole seconds. Stop accepting input at that
 	// same instant, including on guests that use the parent lifetime directly.
 	deadline := time.Now().Add(computerLifetime)
-	if kind == "desktop" {
+	if isStrictKind(kind) {
 		deadline = deadline.Truncate(time.Second)
 	}
 	ctx, cancel := context.WithDeadline(s.ctx, deadline)
@@ -271,14 +296,11 @@ func (s *Server) openComputer(r *http.Request, mid, kind string, start func(*com
 		err = s.bindLegacyGuest(c)
 	}
 	if err == nil && !c.live() {
-		err = machine.ErrDesktopEvidenceLost
+		err = evidenceLostError(kind)
 	}
 	if err != nil {
 		// The adapter may have already rolled back before handing us a session.
-		var rollback *machine.DesktopCleanupError
-		if errors.As(err, &rollback) {
-			s.recordComputerCloseError(rollback)
-		}
+		s.recordComputerRollback(err)
 		cleanup := c.close()
 		s.recordComputerCloseError(cleanup)
 		return nil, errors.Join(err, cleanup)
@@ -286,11 +308,30 @@ func (s *Server) openComputer(r *http.Request, mid, kind string, start func(*com
 	s.computerMu.Lock()
 	s.computers[c.info.ID] = c
 	s.computerMu.Unlock()
-	if kind == "desktop" {
+	if isStrictKind(kind) {
 		s.trackDesktop(c)
 	}
 	context.AfterFunc(ctx, func() { s.retireComputer(c) })
 	return c, nil
+}
+
+func isStrictKind(kind string) bool { return kind == "desktop" || kind == "mobile" }
+
+func evidenceLostError(kind string) error {
+	if kind == "mobile" {
+		return machine.ErrMobileEvidenceLost
+	}
+	return machine.ErrDesktopEvidenceLost
+}
+
+func (s *Server) recordComputerRollback(err error) {
+	var desktop *machine.DesktopCleanupError
+	var mobile *machine.MobileCleanupError
+	if errors.As(err, &desktop) {
+		s.recordComputerCloseError(desktop)
+	} else if errors.As(err, &mobile) {
+		s.recordComputerCloseError(mobile)
+	}
 }
 
 func (s *Server) retireComputer(c *computerSession) {
@@ -442,6 +483,9 @@ func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if m.Backend == "android" {
+			return errDisabled
+		}
 		if m.ID != mid || (mid == "local") != (m.Backend == "local") || !s.legacyDesktopAllowed(mid) {
 			return errDenied
 		}
@@ -486,7 +530,8 @@ func (s *Server) withComputer(w http.ResponseWriter, r *http.Request, kind strin
 }
 
 func (s *Server) closeComputer(w http.ResponseWriter, r *http.Request, kind string) {
-	if kind == "desktop" {
+	strict := isStrictKind(kind)
+	if strict {
 		if err := desktopReadRequest(r, ""); err != nil || r.URL.RawQuery != "" {
 			desktopFailure(w, errDesktopRequest)
 			return
@@ -502,18 +547,18 @@ func (s *Server) closeComputer(w http.ResponseWriter, r *http.Request, kind stri
 		respondError(w, errNotFound, nil)
 		return
 	}
-	if kind == "desktop" {
+	if strict {
 		// Revoke this session before waiting behind unrelated startups.
 		c.cancel()
 	}
 	s.computerAdmission.Lock()
 	err := s.closeComputerLocked(c)
-	if kind == "desktop" {
+	if strict {
 		s.recordComputerCloseError(err)
 	}
 	s.computerAdmission.Unlock()
 	if err != nil {
-		if kind == "desktop" {
+		if strict {
 			desktopFailure(w, errors.Join(machine.ErrDesktopOutcomeUnknown, err))
 			return
 		}

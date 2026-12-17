@@ -26,6 +26,20 @@ func (s *Server) Capabilities(ctx context.Context) ([]string, []v1.Machine, erro
 			items = append(items, s.containerInfo(machine))
 		}
 	}
+	if s.android != nil {
+		backends = append(backends, "android")
+		if policy, err := s.mobilePolicy.Read(s.mobileFlags); err == nil {
+			list, err := s.android.ListDevices(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, dev := range list {
+				if s.androidDiscoverable(policy, dev) {
+					items = append(items, androidMachineInfo(dev))
+				}
+			}
+		}
+	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	return backends, items, nil
 }

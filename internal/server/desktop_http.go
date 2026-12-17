@@ -30,7 +30,7 @@ func desktopHeaders(r *http.Request, allowed string) error {
 	}
 	for key := range r.Header {
 		name := http.CanonicalHeaderKey(key)
-		if strings.HasPrefix(name, "X-Desktop-") || name == v1.ContentDigestHeader {
+		if strings.HasPrefix(name, "X-Desktop-") || strings.HasPrefix(name, "X-Mobile-") || name == v1.ContentDigestHeader {
 			if name != allowed || name != key {
 				return errDesktopRequest
 			}
@@ -58,11 +58,15 @@ func desktopBodyHeaders(r *http.Request, allowed string) error {
 func readDesktopBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	var allowed string
 	switch dst.(type) {
-	case *v1.DesktopStrictCreate:
+	case *v1.DesktopStrictCreate, *v1.MobileStrictCreate:
 		allowed = v1.ContentDigestHeader
 	case *v1.DesktopStrictControl:
 		allowed = desktopauth.AuthorizationHeader
 	}
+	return readStrictBody(w, r, allowed, dst)
+}
+
+func readStrictBody(w http.ResponseWriter, r *http.Request, allowed string, dst any) error {
 	if err := desktopBodyHeaders(r, allowed); err != nil {
 		return err
 	}
@@ -140,10 +144,22 @@ func (d *desktopRequest) checkLegacyTarget(ctx context.Context) error {
 // Resolve the protocol from the admitted session, before choosing a decoder.
 // The public controller must be able to cancel input without waiting on c.mu.
 func (s *Server) desktopOperation(legacy, strict func(*desktopRequest) error) http.HandlerFunc {
+	return s.strictOperation("desktop", machine.ErrDesktopNotDelivered, func(d *desktopRequest) error {
+		if d.c.strict != nil {
+			return strict(d)
+		}
+		if desktopHeaders(d.r, "") != nil {
+			return errDesktopRequest
+		}
+		return legacy(d)
+	})
+}
+
+func (s *Server) strictOperation(kind string, notDelivered error, run func(*desktopRequest) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, err := s.indexedComputer(r.PathValue("machine"), r.PathValue("session"), "desktop")
+		c, err := s.indexedComputer(r.PathValue("machine"), r.PathValue("session"), kind)
 		if err != nil {
-			desktopFailure(w, errors.Join(machine.ErrDesktopNotDelivered, err))
+			desktopFailure(w, errors.Join(notDelivered, err))
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), computerActionTimeout)
@@ -151,18 +167,16 @@ func (s *Server) desktopOperation(legacy, strict func(*desktopRequest) error) ht
 		defer func() { stop(); cancel() }()
 		d := desktopRequest{s: s, c: c, ctx: ctx, r: r, w: w}
 		defer d.endManual()
-		if c.strict == nil {
-			if desktopHeaders(r, "") != nil {
-				desktopFailure(w, errDesktopRequest)
-			} else if err := legacy(&d); err != nil {
+		if err := run(&d); err != nil {
+			if kind == "desktop" && c.strict == nil {
 				d.writeFailed = legacyDesktopFailure(w, err) || d.writeFailed
+			} else {
+				d.writeFailed = desktopFailure(w, err) || d.writeFailed
 			}
-		} else if err := strict(&d); err != nil {
-			d.writeFailed = desktopFailure(w, err) || d.writeFailed
 		}
 		// A buffered write can succeed even on a disconnected transport.
 		// Flush rejections as well as successes before disarming watchManual.
-		if !d.writeFailed && (c.strict != nil || d.finishManual != nil) {
+		if !d.writeFailed && (c.strict != nil || c.mobile != nil || d.finishManual != nil) {
 			if err := flushDesktopResponse(w); err != nil {
 				d.writeFailed = true
 				log.Print("GAM: failed to flush desktop response")
@@ -205,7 +219,7 @@ func (d *desktopRequest) watchDisconnect(disconnect func() error) {
 	}
 	release := sync.OnceFunc(func() {
 		err := disconnect()
-		if err != nil && !errors.Is(err, machine.ErrDesktopControlDenied) && !errors.Is(err, machine.ErrClosed) {
+		if err != nil && !errors.Is(err, machine.ErrDesktopControlDenied) && !errors.Is(err, machine.ErrMobileControlDenied) && !errors.Is(err, machine.ErrClosed) {
 			log.Print("GAM: failed to release disconnected manual desktop control")
 		}
 	})
@@ -218,12 +232,23 @@ func (d *desktopRequest) watchDisconnect(disconnect func() error) {
 }
 
 func (d *desktopRequest) observationToken() (string, error) {
-	if err := desktopReadRequest(d.r, v1.DesktopControlTokenHeader); err != nil {
+	state := d.c.strict.Info()
+	token, err := strictObservationToken(d.r, v1.DesktopControlTokenHeader, state.Bound.InputPolicy == v1.DesktopPolicyReadOnly)
+	if err != nil {
 		return "", err
 	}
-	state := d.c.strict.Info()
-	values := d.r.Header.Values(v1.DesktopControlTokenHeader)
-	if state.Bound.InputPolicy == v1.DesktopPolicyReadOnly {
+	if token != "" {
+		d.watchManual(state.ControlEpoch, token)
+	}
+	return token, nil
+}
+
+func strictObservationToken(r *http.Request, header string, readOnly bool) (string, error) {
+	if err := desktopReadRequest(r, header); err != nil {
+		return "", err
+	}
+	values := r.Header.Values(header)
+	if readOnly {
 		if len(values) != 0 {
 			return "", errDesktopRequest
 		}
@@ -235,7 +260,6 @@ func (d *desktopRequest) observationToken() (string, error) {
 	if len(values) != 1 || values[0] == "" || strings.ContainsAny(values[0], ", \t\r\n") {
 		return "", errDesktopRequest
 	}
-	d.watchManual(state.ControlEpoch, values[0])
 	return values[0], nil
 }
 
@@ -299,15 +323,21 @@ func validStrictTreeQuery(values url.Values, q v1.DesktopElementQuery) bool {
 }
 
 func (d *desktopRequest) writeObservation(id, media string, data []byte, frame v1.DesktopScreenshotResult) error {
+	return d.writeStrictObservation(id, d.c.strict.CheckObservation, func() {
+		setDesktopScreenshotResultHeaders(d.w, frame)
+		d.w.Header().Set(v1.DesktopObservationIDHeader, id)
+	}, media, data)
+}
+
+func (d *desktopRequest) writeStrictObservation(id string, check func(context.Context, string) error, setHeaders func(), media string, data []byte) error {
 	if err := setWriteDeadline(d.w, 10*time.Second); err != nil {
 		d.writeFailed = true
 		return err
 	}
-	if err := d.c.strict.CheckObservation(d.ctx, id); err != nil {
+	if err := check(d.ctx, id); err != nil {
 		return err
 	}
-	setDesktopScreenshotResultHeaders(d.w, frame)
-	d.w.Header().Set(v1.DesktopObservationIDHeader, id)
+	setHeaders()
 	d.write(media, data)
 	return nil
 }

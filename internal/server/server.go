@@ -24,37 +24,47 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/desktopauth"
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/mobileauth"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
+	"github.com/orz-i/Gaoge-Agent-Machine/machine/android"
 )
 
 const maxJSON = 12 << 20
 
 var (
-	errNotFound = errors.New("resource not found")
-	errDenied   = errors.New("request is outside the configured resource policy")
-	errDisabled = errors.New("capability is not enabled")
-	resourceID  = regexp.MustCompile("^[a-f0-9]{64}$")
-	workspaceID = regexp.MustCompile("^gam-workspace-[a-f0-9]{32}$")
-	operationID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+	errNotFound      = errors.New("resource not found")
+	errDenied        = errors.New("request is outside the configured resource policy")
+	errDisabled      = errors.New("capability is not enabled")
+	resourceID       = regexp.MustCompile("^[a-f0-9]{64}$")
+	androidMachineID = regexp.MustCompile("^android-[a-f0-9]{64}$")
+	workspaceID      = regexp.MustCompile("^gam-workspace-[a-f0-9]{32}$")
+	operationID      = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 )
 
 type Config struct {
-	Token             string
-	Workspace         string
-	StateDir          string
-	WorkerPath        string
-	MaxUploadBytes    int64  // 0 selects machine.MaxUploadBytes; maximum is machine.MaxUploadCeilingBytes.
-	ContainerRuntime  string // "", "docker" (default), or "wslc" (Windows WSL Containers)
-	DockerScope       string // explicit operator-configured, persistent resource scope
-	DockerHost        string
-	WSLCOptions       machine.WSLCOptions
-	AllowedImages     []string
-	AllowBridge       bool
-	AllowHostDesktop  bool
-	DesktopPolicyFile string // Empty preserves legacy access only. A file makes all desktop grants explicit.
-	BrowserExecutable string
-	BrowserOrigins    []string
-	ConnectStatus     func() v1.ConnectStatus // Optional connect runtime snapshot; must support concurrent calls.
+	Token                   string
+	Workspace               string
+	StateDir                string
+	WorkerPath              string
+	MaxUploadBytes          int64  // 0 selects machine.MaxUploadBytes; maximum is machine.MaxUploadCeilingBytes.
+	ContainerRuntime        string // "", "docker" (default), or "wslc" (Windows WSL Containers)
+	DockerScope             string // explicit operator-configured, persistent resource scope
+	DockerHost              string
+	WSLCOptions             machine.WSLCOptions
+	AllowedImages           []string
+	AllowBridge             bool
+	AllowHostDesktop        bool
+	DesktopPolicyFile       string // Empty preserves legacy access only. A file makes all desktop grants explicit.
+	AllowAndroid            bool
+	ADBExecutable           string
+	AndroidAgentJAR         string
+	MobilePolicyFile        string
+	AllowAndroidRoot        bool
+	AllowAndroidDeviceOwner bool
+	AllowAndroidInsecureTCP bool
+	BrowserExecutable       string
+	BrowserOrigins          []string
+	ConnectStatus           func() v1.ConnectStatus // Optional connect runtime snapshot; must support concurrent calls.
 }
 
 type Server struct {
@@ -62,12 +72,15 @@ type Server struct {
 	local                  *machine.Local
 	ops                    *machine.Operations
 	docker                 machine.ContainerBackend
+	android                androidBackend
 	containerRuntime       string
 	images                 map[string]bool
 	allowBridge            bool
 	allowHostDesktop       bool
 	desktopPolicy          desktopauth.Source
 	desktopPolicySet       bool
+	mobilePolicy           mobileauth.Source
+	mobileFlags            mobileauth.RuntimeFlags
 	maxUploadBytes         int64
 	ctx                    context.Context
 	cancel                 context.CancelFunc
@@ -132,7 +145,7 @@ func validateConfig(cfg Config) error {
 	if len(cfg.Token) < 32 || strings.ContainsAny(cfg.Token, " \t\r\n") {
 		return errors.New("token must be at least 32 non-whitespace characters")
 	}
-	if cfg.Workspace == "" && cfg.DockerScope == "" {
+	if cfg.Workspace == "" && cfg.DockerScope == "" && !cfg.AllowAndroid {
 		return errors.New("at least one backend must be explicitly configured")
 	}
 	if cfg.DockerScope != "" && len(cfg.AllowedImages) == 0 {
@@ -141,11 +154,32 @@ func validateConfig(cfg Config) error {
 	if err := validateContainerRuntimeConfig(cfg); err != nil {
 		return err
 	}
+	if err := validateAndroidConfig(cfg); err != nil {
+		return err
+	}
+	return validateBrowserConfig(cfg)
+}
+
+func validateBrowserConfig(cfg Config) error {
 	if cfg.BrowserExecutable != "" && cfg.Workspace == "" {
 		return errors.New("browser requires a configured local workspace")
 	}
 	if cfg.BrowserExecutable == "" && len(cfg.BrowserOrigins) > 0 {
 		return errors.New("browser origins require browser executable")
+	}
+	return nil
+}
+
+func validateAndroidConfig(cfg Config) error {
+	hasFlags := cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.MobilePolicyFile != "" || cfg.AllowAndroidRoot || cfg.AllowAndroidDeviceOwner || cfg.AllowAndroidInsecureTCP
+	if !cfg.AllowAndroid {
+		if hasFlags {
+			return errors.New("android flags require AllowAndroid")
+		}
+		return nil
+	}
+	if cfg.MobilePolicyFile == "" {
+		return errors.New("AllowAndroid requires an explicit MobilePolicyFile")
 	}
 	return nil
 }
@@ -180,6 +214,18 @@ func (s *Server) configurePolicies(cfg Config) error {
 	}
 	s.desktopPolicy = policy
 	s.desktopPolicySet = cfg.DesktopPolicyFile != ""
+	if cfg.MobilePolicyFile != "" {
+		mobilePolicy, err := mobileauth.Open(cfg.MobilePolicyFile, cfg.Workspace)
+		if err != nil {
+			return fmt.Errorf("mobile policy: %w", err)
+		}
+		s.mobilePolicy = mobilePolicy
+	}
+	s.mobileFlags = mobileauth.RuntimeFlags{
+		AllowRoot:        cfg.AllowAndroidRoot,
+		AllowDeviceOwner: cfg.AllowAndroidDeviceOwner,
+		AllowInsecureTCP: cfg.AllowAndroidInsecureTCP,
+	}
 	for _, raw := range cfg.BrowserOrigins {
 		origin, err := browserOrigin(raw)
 		if err != nil || origin != strings.TrimSuffix(strings.ToLower(raw), "/") {
@@ -226,6 +272,17 @@ func (s *Server) openBackends(cfg Config) error {
 			return err
 		}
 	}
+	if cfg.AllowAndroid {
+		backend, err := android.Open(android.Options{
+			ADBExecutable:    cfg.ADBExecutable,
+			AgentJAR:         cfg.AndroidAgentJAR,
+			AllowInsecureTCP: cfg.AllowAndroidInsecureTCP,
+		})
+		if err != nil {
+			return err
+		}
+		s.android = backend
+	}
 	return nil
 }
 
@@ -266,6 +323,9 @@ func (s *Server) Close() error {
 		}
 		if s.docker != nil {
 			s.closeErr = errors.Join(s.closeErr, s.docker.Close())
+		}
+		if s.android != nil {
+			s.closeErr = errors.Join(s.closeErr, s.android.Close())
 		}
 	})
 	return s.closeErr
@@ -436,6 +496,9 @@ func (s *Server) target(ctx context.Context, id string) (v1.Machine, error) {
 	if id == "local" && s.local != nil {
 		return s.localInfo(), nil
 	}
+	if s.android != nil && androidMachineID.MatchString(id) {
+		return s.androidTarget(ctx, id)
+	}
 	if s.docker == nil || !resourceID.MatchString(id) {
 		return v1.Machine{}, errNotFound
 	}
@@ -466,7 +529,14 @@ func (s *Server) getIOTarget(w http.ResponseWriter, r *http.Request) (ioTarget, 
 		return ioTarget{ID: "local", Backend: "local"}, true
 	}
 	m, ok := s.getTarget(w, r)
-	return ioTarget{ID: m.ID, Backend: m.Backend}, ok
+	if !ok {
+		return ioTarget{}, false
+	}
+	if m.Backend == "android" {
+		respondError(w, errDisabled, nil)
+		return ioTarget{}, false
+	}
+	return ioTarget{ID: m.ID, Backend: m.Backend}, true
 }
 
 func (s *Server) listMachines(w http.ResponseWriter, r *http.Request) {
@@ -519,7 +589,7 @@ func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, action string
 	if !ok {
 		return
 	}
-	if m.Backend == "local" {
+	if m.Backend == "local" || m.Backend == "android" {
 		respondError(w, errDenied, nil)
 		return
 	}

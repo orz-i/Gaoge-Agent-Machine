@@ -55,13 +55,11 @@ func (c Config) validate() error {
 		if len(c.ExtraArgs) != 0 {
 			return errors.New("daemon configuration cannot mix runtime settings and legacy arguments")
 		}
-		if r.DesktopPolicyFile != "" && !filepath.IsAbs(r.DesktopPolicyFile) {
-			return errors.New("daemon desktop policy path must be absolute")
+		var err error
+		values, err = validateRuntimeOptions(r)
+		if err != nil {
+			return err
 		}
-		values = []string{r.LocalListen, r.ContainerRuntime, r.DockerScope, r.DockerHost, r.BrowserExecutable, r.WSLCSession}
-		values = append(values, r.DesktopPolicyFile)
-		values = append(values, r.AllowedImages...)
-		values = append(values, r.BrowserOrigins...)
 	}
 	for _, value := range values {
 		if invalidArgument(value) {
@@ -69,6 +67,22 @@ func (c Config) validate() error {
 		}
 	}
 	return nil
+}
+
+func validateRuntimeOptions(r *RuntimeOptions) ([]string, error) {
+	if r.DesktopPolicyFile != "" && !filepath.IsAbs(r.DesktopPolicyFile) {
+		return nil, errors.New("daemon desktop policy path must be absolute")
+	}
+	if r.MobilePolicyFile != "" && !filepath.IsAbs(r.MobilePolicyFile) {
+		return nil, errors.New("daemon mobile policy path must be absolute")
+	}
+	values := []string{
+		r.LocalListen, r.ContainerRuntime, r.DockerScope, r.DockerHost, r.BrowserExecutable, r.WSLCSession,
+		r.DesktopPolicyFile, r.ADBExecutable, r.AndroidAgentJAR, r.MobilePolicyFile,
+	}
+	values = append(values, r.AllowedImages...)
+	values = append(values, r.BrowserOrigins...)
+	return values, nil
 }
 
 func invalidArgument(value string) bool {
@@ -298,7 +312,7 @@ func (m *Manager) Install(ctx context.Context, c Config) error {
 }
 
 func (m *Manager) checkPolicyPaths(c Config) error {
-	if c.Runtime == nil || c.Runtime.DesktopPolicyFile == "" {
+	if c.Runtime == nil || c.Runtime.DesktopPolicyFile == "" && c.Runtime.MobilePolicyFile == "" {
 		return nil
 	}
 	paths := []string{m.configPath()}

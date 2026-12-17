@@ -76,8 +76,10 @@ func validConfigField(name string, value json.RawMessage, runtimeOptions bool) b
 	if strings.EqualFold(name, "runtime") {
 		return !runtimeOptions && name == "runtime" && validConfigKeys(value, true)
 	}
-	if strings.EqualFold(name, "DesktopPolicyFile") {
-		return runtimeOptions && name == "DesktopPolicyFile" && string(value) != "null" && string(value) != `""`
+	for _, field := range []string{"DesktopPolicyFile", "MobilePolicyFile"} {
+		if strings.EqualFold(name, field) {
+			return runtimeOptions && name == field && string(value) != "null" && string(value) != `""`
+		}
 	}
 	return true
 }

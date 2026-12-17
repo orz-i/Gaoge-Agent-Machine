@@ -58,8 +58,10 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	if err := opts.parse(flags, args); err != nil {
 		return opts, err
 	}
-	if jsonOutput == nil && !opts.daemon && opts.emptyDesktopPolicy() {
-		return opts, errDesktopPolicyPath
+	if jsonOutput == nil && !opts.daemon {
+		if err := opts.validateServePolicies(); err != nil {
+			return opts, err
+		}
 	}
 	if err := validateConnectOptions(&opts); err != nil {
 		return opts, err
@@ -79,6 +81,9 @@ func (opts *connectOptions) loadLegacyRuntime(extra []string) error {
 	}
 	if opts.emptyDesktopPolicy() {
 		return errDesktopPolicyPath
+	}
+	if opts.emptyMobilePolicy() {
+		return errMobilePolicyPath
 	}
 	opts.splitLists()
 	return nil
