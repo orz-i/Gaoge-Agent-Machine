@@ -29,13 +29,14 @@ type driver struct {
 	target  DeviceTarget
 	bound   v1.MobileProfile
 
-	process Process
-	stdin   io.WriteCloser
-	stdout  io.ReadCloser
-	stderr  io.ReadCloser
-	client  *AgentClient
-	port    int
-	serial  string
+	process    Process
+	procCancel context.CancelFunc
+	stdin      io.WriteCloser
+	stdout     io.ReadCloser
+	stderr     io.ReadCloser
+	client     *AgentClient
+	port       int
+	serial     string
 
 	viewMu   sync.RWMutex
 	view     string
@@ -102,14 +103,22 @@ func prepareDriver(ctx context.Context, backend *Backend, device DeviceInfo, tar
 }
 
 func startDriverProcess(ctx context.Context, backend *Backend, device DeviceInfo, target DeviceTarget, bound v1.MobileProfile, remote, socket, token string) (*driver, error) {
-	process, err := backend.runner.Start(ctx, []string{
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// The driver owns the adb shell process lifetime so session cancellation
+	// during DELETE lets closeAgent complete the graceful close handshake
+	// before terminating the worker process.
+	procCtx, procCancel := context.WithCancel(context.Background())
+	process, err := backend.runner.Start(procCtx, []string{
 		"-s", device.Serial, "shell", "CLASSPATH=" + remote, "app_process", "/data/local/tmp",
 		"com.gaoge.gam.agent.Main", "--mode=shell", "--socket=" + socket,
 	})
 	if err != nil {
+		procCancel()
 		return nil, err
 	}
-	d := &driver{backend: backend, device: device, target: target, bound: copyMobileProfile(bound), process: process, serial: device.Serial}
+	d := &driver{backend: backend, device: device, target: target, bound: copyMobileProfile(bound), process: process, procCancel: procCancel, serial: device.Serial}
 	d.stdin, d.stdout, d.stderr = process.Stdin(), process.Stdout(), process.Stderr()
 	if d.stdin == nil || d.stdout == nil {
 		d.cleanupStartup()
@@ -283,6 +292,9 @@ func awaitReady(ctx context.Context, stdout io.Reader) (readyInfo, error) {
 }
 
 func (d *driver) cleanupStartup() {
+	if d.procCancel != nil {
+		defer d.procCancel()
+	}
 	if d.client != nil {
 		ignoreError(d.client.Close())
 	}
@@ -562,6 +574,9 @@ func (d *driver) closeAgent(errs *[]error) bool {
 }
 
 func (d *driver) closeProcess(errs *[]error, reclaimed bool) {
+	if d.procCancel != nil {
+		defer d.procCancel()
+	}
 	if d.stdin != nil {
 		addCleanupError(errs, d.stdin.Close())
 	}
@@ -590,7 +605,7 @@ func (d *driver) closeProcess(errs *[]error, reclaimed bool) {
 }
 
 func waitGracefulExit(done <-chan error, errs *[]error) bool {
-	timer := time.NewTimer(300 * time.Millisecond)
+	timer := time.NewTimer(500 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case waitErr := <-done:

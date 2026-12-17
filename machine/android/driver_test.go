@@ -178,8 +178,15 @@ func (h *fakeAgentHarness) handleADBRun(_ context.Context, args []string, stdout
 	return 1, fmt.Errorf("unexpected adb args: %v", args)
 }
 
-func (h *fakeAgentHarness) handleADBStart(_ context.Context, _ []string) (Process, error) {
+func (h *fakeAgentHarness) handleADBStart(ctx context.Context, _ []string) (Process, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	proc := newFakeProcess()
+	context.AfterFunc(ctx, func() {
+		proc.waitErr = errors.New("killed by context cancel")
+		ignoreError(proc.Kill())
+	})
 	h.mu.Lock()
 	h.proc = proc
 	ready := h.readyLine
@@ -408,6 +415,18 @@ func TestDriverLifecycleOperationsAndMidSwipeCancel(t *testing.T) {
 	}
 	if err := drv2.Close(); err != nil {
 		t.Fatalf("close drv2: %v", err)
+	}
+
+	// Cancelling the startup context (as DELETE does via c.cancel()) must not
+	// prematurely kill adb before the graceful close handshake completes.
+	startCtx, cancelStart := context.WithCancel(t.Context())
+	drv3, err := newDriver(startCtx, h.backend, h.device, h.target, readOnlyProfile())
+	if err != nil {
+		t.Fatalf("third newDriver: %v", err)
+	}
+	cancelStart()
+	if err := drv3.Close(); err != nil {
+		t.Fatalf("close drv3 after startup ctx cancel: %v", err)
 	}
 }
 
