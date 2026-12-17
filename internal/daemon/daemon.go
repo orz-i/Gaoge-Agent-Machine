@@ -156,6 +156,7 @@ type ExecRunner struct{}
 
 func (ExecRunner) Run(ctx context.Context, executable string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, executable, args...)
+	configureCommand(cmd)
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		return output, nil

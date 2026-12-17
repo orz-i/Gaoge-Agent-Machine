@@ -9,15 +9,24 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 type osWSLCRunner struct {
 	executable string
 }
 
+func newWSLCCommand(ctx context.Context, executable string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, HideWindow: true}
+	return cmd
+}
+
 func (r *osWSLCRunner) Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	cmd := exec.CommandContext(ctx, r.executable, args...)
+	cmd := newWSLCCommand(ctx, r.executable, args)
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -101,7 +110,7 @@ func (t *wslcProcessTransport) Close() error {
 }
 
 func (r *osWSLCRunner) StartInteractive(ctx context.Context, args []string) (containerTerminalTransport, error) {
-	cmd := exec.CommandContext(ctx, r.executable, args...)
+	cmd := newWSLCCommand(ctx, r.executable, args)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
