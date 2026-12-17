@@ -17,7 +17,7 @@ import (
 type androidBackend interface {
 	ListDevices(context.Context) ([]android.DeviceInfo, error)
 	InspectDevice(context.Context, string) (android.DeviceInfo, error)
-	Discover(context.Context, string, []string) (v1.MobileDiscovery, android.DeviceTarget, string, error)
+	Discover(context.Context, string, android.DiscoverOptions) (v1.MobileDiscovery, android.DeviceTarget, string, error)
 	StartStrictSession(context.Context, machine.StrictMobileOptions, android.DeviceInfo, android.DeviceTarget) (*machine.StrictMobileSession, v1.MobileSession, error)
 	Close() error
 }
@@ -196,7 +196,7 @@ func (s *Server) mobileDiscovery(ctx context.Context, mid string, expanded bool,
 
 func (o mobileOffers) discover(ctx context.Context, s *Server, mid string) (mobileOffers, error) {
 	p := o.policy
-	offers, rawTarget, instance, err := s.android.Discover(ctx, mid, p.AllowedPackages(mid))
+	offers, rawTarget, instance, err := s.android.Discover(ctx, mid, android.DiscoverOptions{AllowedPackages: p.AllowedPackages(mid)})
 	if err != nil {
 		return o, err
 	}

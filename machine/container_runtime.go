@@ -62,6 +62,17 @@ type (
 	guestInspectRunningFunc func(ctx context.Context, id string) (string, error)
 )
 
+type guestLayout struct {
+	cli        string
+	workspace  string
+	stateDir   string
+	generation string
+}
+
+func defaultGuestLayout() guestLayout {
+	return guestLayout{cli: guestCLI, workspace: dockerWorkspacePath, stateDir: guestOperationState}
+}
+
 // containerTerminalTransport adapts a container runtime's interactive exec I/O
 // stream to the shared ContainerTerminal framing supervisor.
 type containerTerminalTransport interface {
@@ -89,12 +100,12 @@ func ownsContainerResource(labels map[string]string, scope, kind string) bool {
 	return labels[dockerOwnerLabel] == kind && (scope == "" || labels[dockerScopeLabel] == scope)
 }
 
-func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name string, stdin io.Reader, stdout io.Writer, args ...string) error {
+func (g guestLayout) file(ctx context.Context, run guestRunFunc, id, action, name string, stdin io.Reader, stdout io.Writer, args ...string) error {
 	if _, err := localPath(name); err != nil {
 		return err
 	}
 	var stderr bytes.Buffer
-	argv := append([]string{guestCLI, action, "--workspace", dockerWorkspacePath}, args...)
+	argv := append([]string{g.cli, action, "--workspace", g.workspace}, args...)
 	argv = append(argv, "--", name)
 	result, err := run(ctx, id, Command{Args: argv},
 		Streams{Stdin: stdin, Stdout: stdout, Stderr: &stderr})
@@ -123,9 +134,13 @@ func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name strin
 	return nil
 }
 
-func guestListWith(ctx context.Context, run guestRunFunc, id, name string) ([]Entry, error) {
+func guestFileWith(ctx context.Context, run guestRunFunc, id, action, name string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return defaultGuestLayout().file(ctx, run, id, action, name, stdin, stdout, args...)
+}
+
+func (g guestLayout) list(ctx context.Context, run guestRunFunc, id, name string) ([]Entry, error) {
 	var out bytes.Buffer
-	if err := guestFileWith(ctx, run, id, "ls", name, nil, &out); err != nil {
+	if err := g.file(ctx, run, id, "ls", name, nil, &out); err != nil {
 		return nil, err
 	}
 	var entries []Entry
@@ -135,14 +150,18 @@ func guestListWith(ctx context.Context, run guestRunFunc, id, name string) ([]En
 	return entries, nil
 }
 
-func guestUploadWithLimit(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, limit int64) (int64, error) {
+func guestListWith(ctx context.Context, run guestRunFunc, id, name string) ([]Entry, error) {
+	return defaultGuestLayout().list(ctx, run, id, name)
+}
+
+func (g guestLayout) uploadWithLimit(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, limit int64) (int64, error) {
 	limit, err := uploadLimit(limit)
 	if err != nil {
 		return 0, err
 	}
 	count := new(byteCounter)
 	stream := &uploadStreamReader{src: countingReader{io.LimitReader(src, limit+1), count}}
-	err = guestFileWith(ctx, run, id, "write", name, stream, nil,
+	err = g.file(ctx, run, id, "write", name, stream, nil,
 		"--max-upload-bytes", strconv.FormatInt(limit, 10), "--chunked")
 	if stream.err != nil && !errors.Is(stream.err, io.EOF) {
 		err = errors.Join(err, stream.err)
@@ -153,7 +172,11 @@ func guestUploadWithLimit(ctx context.Context, run guestRunFunc, id, name string
 	return count.n, err
 }
 
-func guestUploadWithOptions(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, opts UploadOptions) (int64, string, error) {
+func guestUploadWithLimit(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, limit int64) (int64, error) {
+	return defaultGuestLayout().uploadWithLimit(ctx, run, id, name, src, limit)
+}
+
+func (g guestLayout) uploadWithOptions(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, opts UploadOptions) (int64, string, error) {
 	ifMatch, err := normalizeSHA256Hex(opts.IfMatchSHA256)
 	if err != nil {
 		return 0, "", err
@@ -165,7 +188,7 @@ func guestUploadWithOptions(ctx context.Context, run guestRunFunc, id, name stri
 	count := new(byteCounter)
 	stream := &uploadStreamReader{src: countingReader{io.LimitReader(src, limit+1), count}}
 	var out bytes.Buffer
-	err = guestFileWith(ctx, run, id, "write", name, stream, &out,
+	err = g.file(ctx, run, id, "write", name, stream, &out,
 		"--max-upload-bytes", strconv.FormatInt(limit, 10), "--chunked", "--result-json", "--if-match-sha256", ifMatch)
 	if stream.err != nil && !errors.Is(stream.err, io.EOF) {
 		err = errors.Join(err, stream.err)
@@ -183,13 +206,21 @@ func guestUploadWithOptions(ctx context.Context, run guestRunFunc, id, name stri
 	return transfer.Bytes, transfer.SHA256, nil
 }
 
-func guestDownloadWith(ctx context.Context, run guestRunFunc, id, name string, dst io.Writer) (int64, error) {
+func guestUploadWithOptions(ctx context.Context, run guestRunFunc, id, name string, src io.Reader, opts UploadOptions) (int64, string, error) {
+	return defaultGuestLayout().uploadWithOptions(ctx, run, id, name, src, opts)
+}
+
+func (g guestLayout) download(ctx context.Context, run guestRunFunc, id, name string, dst io.Writer) (int64, error) {
 	count := new(byteCounter)
-	err := guestFileWith(ctx, run, id, "read", name, nil, countingWriter{dst, count})
+	err := g.file(ctx, run, id, "read", name, nil, countingWriter{dst, count})
 	return count.n, err
 }
 
-func guestOperationWith(
+func guestDownloadWith(ctx context.Context, run guestRunFunc, id, name string, dst io.Writer) (int64, error) {
+	return defaultGuestLayout().download(ctx, run, id, name, dst)
+}
+
+func (g guestLayout) operation(
 	ctx context.Context,
 	inspectRunning guestInspectRunningFunc,
 	run guestRunFunc,
@@ -204,7 +235,12 @@ func guestOperationWith(
 	if err != nil {
 		return nil, err
 	}
-	argv := []string{guestCLI, "operation", action, "--state-dir", guestOperationState, "--workspace", dockerWorkspacePath, "--id", id, "--machine-id", fullID, "--guest-generation"}
+	argv := []string{g.cli, "operation", action, "--state-dir", g.stateDir, "--workspace", g.workspace, "--id", id, "--machine-id", fullID}
+	if g.generation != "" {
+		argv = append(argv, "--generation", g.generation)
+	} else {
+		argv = append(argv, "--guest-generation")
+	}
 	// Bound the guest cancellation wait to a short control call. The cancel
 	// marker remains valid if the caller disconnects before the receipt.
 	if action == "cancel" {
@@ -245,7 +281,7 @@ func guestOperationWith(
 	return out.Bytes(), nil
 }
 
-func guestSubmitOperationWith(
+func (g guestLayout) submitOperation(
 	ctx context.Context,
 	inspectRunning guestInspectRunningFunc,
 	run guestRunFunc,
@@ -256,7 +292,7 @@ func guestSubmitOperationWith(
 	if err != nil {
 		return OperationReceipt{}, err
 	}
-	data, err := guestOperationWith(ctx, inspectRunning, run, machineID, "submit", id, &req)
+	data, err := g.operation(ctx, inspectRunning, run, machineID, "submit", id, &req)
 	r, err := decodeReceipt(data, err)
 	// The caller supplies a stable ID before dispatch, so it can query after
 	// losing the control connection without inventing a new operation.
@@ -266,27 +302,45 @@ func guestSubmitOperationWith(
 	return r, err
 }
 
-func guestQueryOperationWith(
+func guestSubmitOperationWith(
+	ctx context.Context,
+	inspectRunning guestInspectRunningFunc,
+	run guestRunFunc,
+	machineID, id string,
+	req OperationRequest,
+) (OperationReceipt, error) {
+	return defaultGuestLayout().submitOperation(ctx, inspectRunning, run, machineID, id, req)
+}
+
+func (g guestLayout) queryOperation(
 	ctx context.Context,
 	inspectRunning guestInspectRunningFunc,
 	run guestRunFunc,
 	machineID, id string,
 ) (OperationReceipt, error) {
-	data, err := guestOperationWith(ctx, inspectRunning, run, machineID, "query", id, nil)
+	data, err := g.operation(ctx, inspectRunning, run, machineID, "query", id, nil)
 	return decodeReceipt(data, err)
 }
 
-func guestCancelOperationWith(
+func guestQueryOperationWith(ctx context.Context, inspectRunning guestInspectRunningFunc, run guestRunFunc, machineID, id string) (OperationReceipt, error) {
+	return defaultGuestLayout().queryOperation(ctx, inspectRunning, run, machineID, id)
+}
+
+func (g guestLayout) cancelOperation(
 	ctx context.Context,
 	inspectRunning guestInspectRunningFunc,
 	run guestRunFunc,
 	machineID, id string,
 ) (OperationReceipt, error) {
-	data, err := guestOperationWith(ctx, inspectRunning, run, machineID, "cancel", id, nil)
+	data, err := g.operation(ctx, inspectRunning, run, machineID, "cancel", id, nil)
 	return decodeReceipt(data, err)
 }
 
-func guestReadOperationOutputWith(
+func guestCancelOperationWith(ctx context.Context, inspectRunning guestInspectRunningFunc, run guestRunFunc, machineID, id string) (OperationReceipt, error) {
+	return defaultGuestLayout().cancelOperation(ctx, inspectRunning, run, machineID, id)
+}
+
+func (g guestLayout) readOperationOutput(
 	ctx context.Context,
 	inspectRunning guestInspectRunningFunc,
 	run guestRunFunc,
@@ -294,7 +348,7 @@ func guestReadOperationOutputWith(
 	offset int64,
 	limit int,
 ) (OutputChunk, error) {
-	data, err := guestOperationWith(
+	data, err := g.operation(
 		ctx, inspectRunning, run, machineID, "output", id, nil,
 		"--stream", stream, "--offset", strconv.FormatInt(offset, 10), "--limit", strconv.Itoa(limit),
 	)
@@ -304,4 +358,8 @@ func guestReadOperationOutputWith(
 	}
 	err = json.Unmarshal(data, &chunk)
 	return chunk, err
+}
+
+func guestReadOperationOutputWith(ctx context.Context, inspectRunning guestInspectRunningFunc, run guestRunFunc, machineID, id, stream string, offset int64, limit int) (OutputChunk, error) {
+	return defaultGuestLayout().readOperationOutput(ctx, inspectRunning, run, machineID, id, stream, offset, limit)
 }

@@ -21,7 +21,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/mobile"
 )
 
-var readyPattern = regexp.MustCompile(`^READY pid=([0-9]+) uid=([0-9]+) version=([^ ]+) sdk=([0-9]+)$`)
+var readyPattern = regexp.MustCompile(`^READY pid=([0-9]+) uid=([0-9]+) version=([^ ]+) sdk=([0-9]+)(?: displayId=([0-9]+))?$`)
 
 type driver struct {
 	backend *Backend
@@ -38,6 +38,11 @@ type driver struct {
 	port       int
 	serial     string
 
+	expectedUID    int
+	displayID      string
+	isolationID    string
+	sharedChannels []string
+
 	viewMu   sync.RWMutex
 	view     string
 	once     sync.Once
@@ -45,12 +50,13 @@ type driver struct {
 }
 
 type readyInfo struct {
-	uid     int
-	version string
-	sdk     int
+	uid       int
+	version   string
+	sdk       int
+	displayID string
 }
 
-func newDriver(ctx context.Context, backend *Backend, device DeviceInfo, target DeviceTarget, bound v1.MobileProfile) (mobile.Driver, error) {
+func newDriver(ctx context.Context, backend *Backend, device DeviceInfo, target DeviceTarget, request v1.MobileStrictCreate, root *RootAccess) (mobile.Driver, error) {
 	remote, err := prepareDriver(ctx, backend, device, target)
 	if err != nil {
 		return nil, err
@@ -68,8 +74,33 @@ func newDriver(ctx context.Context, backend *Backend, device DeviceInfo, target 
 	}
 	defer zeroBytes(authBytes)
 	socketName := "gam-agent-" + nonce
-	d, err := startDriverProcess(ctx, backend, device, target, bound, remote, socketName, authToken)
-	if err != nil {
+	expectedUID, ok := UIDForPrivilegeTier(request.Require.PrivilegeTier)
+	if !ok {
+		return nil, v1.ErrCapabilityUnavailable
+	}
+	d := &driver{
+		backend: backend, device: device, target: target,
+		bound: copyMobileProfile(request.Require), expectedUID: expectedUID, displayID: "0",
+		serial: device.Serial,
+	}
+	displayDPI := 320
+	if request.Require.Target == v1.MobileTargetManaged {
+		if display, err := backend.readDisplay(ctx, device.Serial); err == nil && display.DPI >= 120 && display.DPI <= 640 {
+			displayDPI = display.DPI
+		}
+		switch request.Require.InputPolicy {
+		case v1.MobilePolicyShared:
+			d.isolationID = "vd-" + nonce
+			d.sharedChannels = []string{
+				v1.MobileSharedChannelAudio,
+				v1.MobileSharedChannelClipboard,
+				v1.MobileSharedChannelNotifications,
+			}
+		case v1.MobilePolicyIsolated:
+			d.isolationID = "exclusive-" + device.ID[:16]
+		}
+	}
+	if err := startDriverProcess(ctx, d, request, root, displayDPI, remote, socketName, authToken); err != nil {
 		return nil, err
 	}
 	if err := d.connectAgent(ctx, socketName, authToken); err != nil {
@@ -92,7 +123,10 @@ func prepareDriver(ctx context.Context, backend *Backend, device DeviceInfo, tar
 	if target.MachineID != device.ID || target.BuildFingerprint != device.BuildFingerprint || target.Transport != device.Transport || target.WorkerVersion != WorkerVersion || target.WorkerSHA256 != backend.workerSHA256 {
 		return "", errors.New("android worker target does not match the backend")
 	}
-	actual, err := hashAgentJAR(backend.agentJAR)
+	if backend.agentJAR == "" {
+		return "", errors.New("android agent JAR is required")
+	}
+	actual, err := hashRegularFile(backend.agentJAR, "Android agent JAR", 16<<20)
 	if err != nil {
 		return "", err
 	}
@@ -102,45 +136,112 @@ func prepareDriver(ctx context.Context, backend *Backend, device DeviceInfo, tar
 	return remoteAgentPath(target.WorkerSHA256)
 }
 
-func startDriverProcess(ctx context.Context, backend *Backend, device DeviceInfo, target DeviceTarget, bound v1.MobileProfile, remote, socket, token string) (*driver, error) {
+func startDriverProcess(ctx context.Context, d *driver, request v1.MobileStrictCreate, root *RootAccess, displayDPI int, remote, socket, token string) error {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	// The driver owns the adb shell process lifetime so session cancellation
 	// during DELETE lets closeAgent complete the graceful close handshake
 	// before terminating the worker process.
-	procCtx, procCancel := context.WithCancel(context.Background())
-	process, err := backend.runner.Start(procCtx, []string{
-		"-s", device.Serial, "shell", "CLASSPATH=" + remote, "app_process", "/data/local/tmp",
-		"com.gaoge.gam.agent.Main", "--mode=shell", "--socket=" + socket,
-	})
+	args, err := agentLaunchArgs(d.device.Serial, remote, socket, request, root, displayDPI)
 	if err != nil {
-		procCancel()
-		return nil, err
+		return err
 	}
-	d := &driver{backend: backend, device: device, target: target, bound: copyMobileProfile(bound), process: process, procCancel: procCancel, serial: device.Serial}
-	d.stdin, d.stdout, d.stderr = process.Stdin(), process.Stdout(), process.Stderr()
-	if d.stdin == nil || d.stdout == nil {
-		d.cleanupStartup()
-		return nil, errors.New("android agent process streams are unavailable")
+	process, procCancel, err := launchDriverProcess(d, args)
+	if err != nil {
+		return err
 	}
-	if _, err := d.stdin.Write([]byte(token + "\n")); err != nil {
-		d.cleanupStartup()
-		return nil, fmt.Errorf("authenticate android agent process: %w", err)
-	}
-	if d.stderr != nil {
-		go drain(d.stderr)
+	d.process, d.procCancel = process, procCancel
+	if err := d.prepareProcessStreams(token); err != nil {
+		return err
 	}
 	ready, err := awaitReady(ctx, d.stdout)
 	if err != nil {
 		d.cleanupStartup()
-		return nil, err
+		return err
 	}
-	if ready.uid != 2000 || ready.version != WorkerVersion {
+	return d.validateReady(request, ready)
+}
+
+func launchDriverProcess(d *driver, args []string) (Process, context.CancelFunc, error) {
+	procCtx, procCancel := context.WithCancel(context.Background())
+	process, err := d.backend.runner.Start(procCtx, args)
+	if err != nil {
+		procCancel()
+		return nil, nil, err
+	}
+	return process, procCancel, nil
+}
+
+func (d *driver) prepareProcessStreams(token string) error {
+	d.stdin, d.stdout, d.stderr = d.process.Stdin(), d.process.Stdout(), d.process.Stderr()
+	if d.stdin == nil || d.stdout == nil {
 		d.cleanupStartup()
-		return nil, errors.New("android agent READY identity mismatch")
+		return errors.New("android agent process streams are unavailable")
 	}
-	return d, nil
+	if _, err := d.stdin.Write([]byte(token + "\n")); err != nil {
+		d.cleanupStartup()
+		return fmt.Errorf("authenticate android agent process: %w", err)
+	}
+	if d.stderr != nil {
+		go drain(d.stderr)
+	}
+	return nil
+}
+
+func (d *driver) validateReady(request v1.MobileStrictCreate, ready readyInfo) error {
+	if ready.uid != d.expectedUID || ready.version != WorkerVersion {
+		d.cleanupStartup()
+		return errors.New("android agent READY identity mismatch")
+	}
+	if d.bound.Target == v1.MobileTargetManaged && (ready.displayID == "" || ready.displayID == "0") {
+		d.cleanupStartup()
+		return errors.New("android agent READY display mismatch")
+	}
+	if d.bound.Target == v1.MobileTargetInteractive && ready.displayID != "" && ready.displayID != "0" {
+		d.cleanupStartup()
+		return errors.New("android agent READY display mismatch")
+	}
+	d.displayID = ready.displayID
+	return nil
+}
+
+func agentLaunchArgs(serial, remote, socket string, request v1.MobileStrictCreate, root *RootAccess, displayDPI int) ([]string, error) {
+	mode := "shell"
+	if request.Require.PrivilegeTier == v1.MobilePrivilegeRoot {
+		if root == nil {
+			return nil, v1.ErrCapabilityUnavailable
+		}
+		mode = "root"
+	}
+	appArgs := []string{
+		"app_process", "/data/local/tmp", "com.gaoge.gam.agent.Main",
+		"--mode=" + mode, "--socket=" + socket,
+	}
+	if request.Require.Target == v1.MobileTargetManaged {
+		appArgs = append(appArgs,
+			"--display-width="+strconv.Itoa(request.Width),
+			"--display-height="+strconv.Itoa(request.Height),
+			"--display-dpi="+strconv.Itoa(displayDPI),
+		)
+	}
+	shellArgs := []string{"-s", serial, "shell"}
+	if mode == "shell" || root.ViaADBD {
+		return append(append(shellArgs, "CLASSPATH="+remote), appArgs...), nil
+	}
+	agentCmd := append([]string{"env", "CLASSPATH=" + remote}, appArgs...)
+	switch {
+	case slices.Equal(root.SUArgs, []string{"su", "0"}):
+		return append(append(shellArgs, "-T", "su", "0"), agentCmd...), nil
+	case slices.Equal(root.SUArgs, []string{"su", "-c"}):
+		joinedAgentCmd, err := posixJoin(agentCmd)
+		if err != nil {
+			return nil, err
+		}
+		return append(shellArgs, "-T", "su -c "+posixQuote(joinedAgentCmd)), nil
+	default:
+		return nil, errors.New("unsupported Android su invocation")
+	}
 }
 
 func (d *driver) connectAgent(ctx context.Context, socket, token string) error {
@@ -160,7 +261,8 @@ func (d *driver) connectAgent(ctx context.Context, socket, token string) error {
 	if helloErr != nil {
 		return fmt.Errorf("android agent handshake: %w", helloErr)
 	}
-	if !headerBool(hello, "ok") || headerInt(hello, "uid") != 2000 || headerString(hello, "workerVersion") != WorkerVersion {
+	if !headerBool(hello, "ok") || headerInt(hello, "uid") != d.expectedUID ||
+		headerString(hello, "workerVersion") != WorkerVersion || headerString(hello, "displayId") != d.displayID {
 		return errors.New("android agent handshake identity mismatch")
 	}
 	return nil
@@ -193,7 +295,11 @@ func zeroBytes(data []byte) {
 }
 
 func remoteAgentPath(workerSHA string) (string, error) {
-	digest, ok := strings.CutPrefix(workerSHA, "sha256:")
+	return remotePrefixedPath("/data/local/tmp/gam-agent-", ".jar", workerSHA)
+}
+
+func remotePrefixedPath(prefix, suffix, sha string) (string, error) {
+	digest, ok := strings.CutPrefix(sha, "sha256:")
 	if !ok || len(digest) != 64 {
 		return "", errors.New("invalid Android worker SHA-256")
 	}
@@ -202,42 +308,46 @@ func remoteAgentPath(workerSHA string) (string, error) {
 			return "", errors.New("invalid Android worker SHA-256")
 		}
 	}
-	return "/data/local/tmp/gam-agent-" + digest[:16] + ".jar", nil
+	return prefix + digest[:16] + suffix, nil
 }
 
 func (b *Backend) ensureRemote(ctx context.Context, serial, remote, expected string) error {
-	if hash, err := b.remoteHash(ctx, serial, remote); err == nil && hash == expected {
+	return b.ensureRemoteFile(ctx, serial, b.agentJAR, remote, "0400", "Android agent JAR", expected)
+}
+
+func (b *Backend) ensureRemoteFile(ctx context.Context, serial, localPath, remote, mode, label, expected string) error {
+	if hash, err := b.remoteHashForLabel(ctx, serial, remote, label); err == nil && hash == expected {
 		return nil
 	}
 	var stderr strings.Builder
-	if err := b.run(ctx, []string{"-s", serial, "push", b.agentJAR, remote}, io.Discard, &stderr); err != nil {
-		return fmt.Errorf("push Android agent: %w", err)
+	if err := b.run(ctx, []string{"-s", serial, "push", localPath, remote}, io.Discard, &stderr); err != nil {
+		return fmt.Errorf("push %s: %w", label, err)
 	}
 	stderr.Reset()
-	if err := b.run(ctx, []string{"-s", serial, "shell", "chmod", "0400", remote}, io.Discard, &stderr); err != nil {
-		return fmt.Errorf("protect Android agent: %w", err)
+	if err := b.run(ctx, []string{"-s", serial, "shell", "chmod", mode, remote}, io.Discard, &stderr); err != nil {
+		return fmt.Errorf("protect %s: %w", label, err)
 	}
-	hash, err := b.remoteHash(ctx, serial, remote)
+	hash, err := b.remoteHashForLabel(ctx, serial, remote, label)
 	if err != nil {
 		return err
 	}
 	if hash != expected {
-		return errors.New("remote Android agent SHA-256 mismatch")
+		return fmt.Errorf("remote %s SHA-256 mismatch", strings.ToLower(label[:1])+label[1:])
 	}
 	return nil
 }
 
-func (b *Backend) remoteHash(ctx context.Context, serial, remote string) (string, error) {
+func (b *Backend) remoteHashForLabel(ctx context.Context, serial, remote, label string) (string, error) {
 	var stdout, stderr strings.Builder
 	if err := b.run(ctx, []string{"-s", serial, "shell", "sha256sum", remote}, &stdout, &stderr); err != nil {
 		return "", err
 	}
 	fields := strings.Fields(stdout.String())
 	if len(fields) == 0 || len(fields[0]) != 64 {
-		return "", errors.New("invalid remote Android agent SHA-256")
+		return "", fmt.Errorf("invalid remote %s SHA-256", strings.ToLower(label[:1])+label[1:])
 	}
 	if _, err := hex.DecodeString(fields[0]); err != nil {
-		return "", errors.New("invalid remote Android agent SHA-256")
+		return "", fmt.Errorf("invalid remote %s SHA-256", strings.ToLower(label[:1])+label[1:])
 	}
 	return "sha256:" + strings.ToLower(fields[0]), nil
 }
@@ -252,7 +362,7 @@ func awaitReady(ctx context.Context, stdout io.Reader) (readyInfo, error) {
 		scanner.Buffer(make([]byte, 1024), 64<<10)
 		for scanner.Scan() {
 			match := readyPattern.FindStringSubmatch(strings.TrimSpace(scanner.Text()))
-			if len(match) != 5 {
+			if len(match) != 6 {
 				continue
 			}
 			uid, uidErr := strconv.Atoi(match[2])
@@ -264,10 +374,14 @@ func awaitReady(ctx context.Context, stdout io.Reader) (readyInfo, error) {
 				}{err: errors.New("invalid Android agent READY line")}
 				return
 			}
+			displayID := match[5]
+			if displayID == "" {
+				displayID = "0"
+			}
 			result <- struct {
 				info readyInfo
 				err  error
-			}{info: readyInfo{uid: uid, version: match[3], sdk: sdk}}
+			}{info: readyInfo{uid: uid, version: match[3], sdk: sdk, displayID: displayID}}
 			return
 		}
 		err := scanner.Err()
@@ -351,21 +465,22 @@ func (d *driver) Binding(ctx context.Context, target mobile.Target) (mobile.Bind
 	if err != nil {
 		return mobile.Binding{}, errors.Join(mobile.ErrEvidenceLost, err)
 	}
-	if envelope.UID != 2000 {
+	if envelope.UID != d.expectedUID || envelope.Display.ID != d.displayID {
 		return mobile.Binding{}, mobile.ErrEvidenceLost
 	}
 	d.viewMu.Lock()
 	d.view = envelope.View
 	d.viewMu.Unlock()
 	return mobile.Binding{
-		MachineID: d.device.ID, Instance: d.backend.InstanceFingerprint(d.device, 2000), View: envelope.View,
+		MachineID: d.device.ID, Instance: d.backend.InstanceFingerprint(d.device, d.expectedUID),
+		IsolationID: d.isolationID, SharedChannels: slices.Clone(d.sharedChannels), View: envelope.View,
 		ActivePackage: envelope.ActivePackage, Locked: envelope.Locked, Bound: copyMobileProfile(d.bound),
 		Display: mobileDisplay(envelope.Display),
 	}, nil
 }
 
 func (d *driver) Screenshot(ctx context.Context) (v1.MobileScreenshotResult, error) {
-	header, payload, err := d.client.Call(ctx, map[string]any{"op": "screenshot", "displayId": "0"})
+	header, payload, err := d.client.Call(ctx, map[string]any{"op": "screenshot", "displayId": d.displayID})
 	if err != nil {
 		return v1.MobileScreenshotResult{}, d.callError(ctx, err)
 	}
@@ -469,6 +584,8 @@ func actionRequest(action v1.MobileStrictAction, view string) map[string]any {
 	putText(request, "packageName", action.PackageName)
 	putText(request, "windowId", action.WindowID)
 	putText(request, "ref", action.Ref)
+	putText(request, "namespace", action.Namespace)
+	putText(request, "settingKey", action.SettingKey)
 	if action.X != nil {
 		request["x"] = *action.X
 	}
@@ -492,6 +609,9 @@ func actionRequest(action v1.MobileStrictAction, view string) map[string]any {
 	}
 	if action.Text != nil {
 		request["text"] = *action.Text
+	}
+	if action.SettingValue != nil {
+		request["settingValue"] = *action.SettingValue
 	}
 	return request
 }
@@ -688,6 +808,8 @@ func agentError(header map[string]any) error {
 		base = v1.ErrElementStale
 	case "action_unsupported":
 		base = errors.New("action_unsupported")
+	case "permission_denied":
+		base = errors.New("permission_denied")
 	case "":
 		base = errors.New("android agent request failed")
 	default:

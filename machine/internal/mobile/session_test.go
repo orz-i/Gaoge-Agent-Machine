@@ -3,6 +3,7 @@ package mobile_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -194,6 +195,12 @@ func sharedProfile() v1.MobileProfile {
 	}
 }
 
+func managedSharedProfile() v1.MobileProfile {
+	profile := sharedProfile()
+	profile.Target = v1.MobileTargetManaged
+	return profile
+}
+
 func sessionOptions(profile v1.MobileProfile) mobile.Options {
 	return mobile.Options{
 		Info: v1.ComputerSession{
@@ -213,6 +220,13 @@ func sessionOptions(profile v1.MobileProfile) mobile.Options {
 		},
 		Reauthorize: func(context.Context) error { return nil },
 	}
+}
+
+func managedSessionOptions(profile v1.MobileProfile) mobile.Options {
+	opts := sessionOptions(profile)
+	opts.Request = v1.MobileStrictCreate{Width: 1080, Height: 2400, Require: profile}
+	opts.Discovery.Capabilities = append(opts.Discovery.Capabilities, profile)
+	return opts
 }
 
 func openSession(t *testing.T, profile v1.MobileProfile) (*mobile.Session, v1.MobileSession, *fakeDriver) {
@@ -574,5 +588,123 @@ func TestSessionNewClosesDriverOnFailure(t *testing.T) {
 	}
 	if drv.closeCalls != 1 {
 		t.Fatalf("expected driver.Close called once, got %d", drv.closeCalls)
+	}
+}
+
+func TestManagedSessionRequiresIsolationEvidence(t *testing.T) {
+	t.Parallel()
+	profile := managedSharedProfile()
+	opts := managedSessionOptions(profile)
+	for _, test := range []struct {
+		name      string
+		isolation string
+		displayID string
+	}{
+		{name: "isolation", displayID: "5"},
+		{name: "display", isolation: "vd-test"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			driver := newFakeDriver(profile)
+			driver.binding.IsolationID = test.isolation
+			driver.binding.Display.ID = test.displayID
+			_, _, err := mobile.New(t.Context(), opts, driver)
+			if !errors.Is(err, v1.ErrCapabilityUnavailable) || !errors.Is(err, mobile.ErrEvidenceLost) {
+				t.Fatalf("managed evidence error = %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedSessionClonesSharedChannelsAndRejectsDrift(t *testing.T) {
+	t.Parallel()
+	profile := managedSharedProfile()
+	opts := managedSessionOptions(profile)
+	driver := newFakeDriver(profile)
+	driver.binding.IsolationID = "vd-test"
+	driver.binding.Display.ID = "5"
+	driver.binding.SharedChannels = []string{
+		v1.MobileSharedChannelAudio,
+		v1.MobileSharedChannelClipboard,
+		v1.MobileSharedChannelNotifications,
+	}
+	session, created, err := mobile.New(t.Context(), opts, driver)
+	if err != nil {
+		t.Fatalf("mobile.New: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := session.Close(); err != nil {
+			t.Errorf("session.Close: %v", err)
+		}
+	})
+	want := []string{
+		v1.MobileSharedChannelAudio,
+		v1.MobileSharedChannelClipboard,
+		v1.MobileSharedChannelNotifications,
+	}
+	if !slices.Equal(created.SharedChannels, want) {
+		t.Fatalf("created shared channels = %v, want %v", created.SharedChannels, want)
+	}
+	created.SharedChannels[0] = "mutated response"
+	driver.mu.Lock()
+	driver.binding.SharedChannels[1] = "mutated driver"
+	driver.mu.Unlock()
+	if got := session.Info().SharedChannels; !slices.Equal(got, want) {
+		t.Fatalf("shared channels were not cloned: %v", got)
+	}
+
+	driver.mu.Lock()
+	driver.binding.SharedChannels = []string{v1.MobileSharedChannelAudio}
+	driver.mu.Unlock()
+	if err := session.Check(t.Context()); !errors.Is(err, mobile.ErrEvidenceLost) {
+		t.Fatalf("shared channel drift error = %v", err)
+	}
+}
+
+func TestSessionClonesSettingsPutValue(t *testing.T) {
+	t.Parallel()
+	profile := sharedProfile()
+	profile.PrivilegeTier = v1.MobilePrivilegeRoot
+	profile.Actions = append(profile.Actions, v1.MobileActionSpec{
+		Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSystem,
+	})
+	opts := sessionOptions(profile)
+	opts.Discovery.Capabilities = append(opts.Discovery.Capabilities, profile)
+	driver := newFakeDriver(profile)
+	session, created, err := mobile.New(t.Context(), opts, driver)
+	if err != nil {
+		t.Fatalf("mobile.New: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := session.Close(); err != nil {
+			t.Errorf("session.Close: %v", err)
+		}
+	})
+	screenshot, err := session.Screenshot(t.Context(), created.Control.Token, v1.DesktopScreenshotOptions{})
+	if err != nil {
+		t.Fatalf("Screenshot: %v", err)
+	}
+	value := "0"
+	var observedValue *string
+	driver.executeFn = func(_ context.Context, action v1.MobileStrictAction, dispatch mobile.Dispatch) (mobile.Receipt, error) {
+		observedValue = action.SettingValue
+		if err := dispatch(func() error { return nil }); err != nil {
+			return mobile.Receipt{}, err
+		}
+		return mobile.Receipt{}, nil
+	}
+	_, err = session.Action(t.Context(), v1.MobileStrictAction{
+		Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSystem,
+		SettingKey: "screen_brightness", SettingValue: &value,
+		ControlToken: created.Control.Token, ExpectedEpoch: 1, ObservationID: screenshot.ObservationID,
+	})
+	if err != nil {
+		t.Fatalf("settings_put Action: %v", err)
+	}
+	if observedValue == nil || observedValue == &value || *observedValue != "0" {
+		t.Fatalf("driver received un-cloned setting value: %v", observedValue)
+	}
+	value = "changed"
+	if *observedValue != "0" {
+		t.Fatalf("driver setting value changed with caller input: %q", *observedValue)
 	}
 }

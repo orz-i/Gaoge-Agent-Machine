@@ -86,8 +86,12 @@ type fakeAgentHarness struct {
 	removeCount atomic.Int32
 	removeErr   error
 	stateUID    int
+	expectedUID int
+	displayID   string
+	display     v1.MobileDisplay
 	shotMode    string
 	actionMode  string
+	shotDisplay string
 	actionStart chan struct{}
 	stopSeen    chan struct{}
 	stopOnce    sync.Once
@@ -115,6 +119,12 @@ func newFakeAgentHarness(t *testing.T) *fakeAgentHarness {
 		readyLine:   "READY pid=1234 uid=2000 version=" + WorkerVersion + " sdk=35\n",
 		helloUID:    2000,
 		stateUID:    2000,
+		expectedUID: 2000,
+		displayID:   "0",
+		display: v1.MobileDisplay{
+			ID: "0", Name: "Built-in Screen", Primary: true, Width: 1080, Height: 2400,
+			DPI: 420, ScaleFactor: 2.625,
+		},
 		actionStart: make(chan struct{}, 1),
 		stopSeen:    make(chan struct{}),
 	}
@@ -165,6 +175,10 @@ func (h *fakeAgentHarness) handleADBRun(_ context.Context, args []string, stdout
 		return 0, nil
 	}
 	if len(args) >= 4 && args[2] == "shell" && args[3] == "chmod" {
+		return 0, nil
+	}
+	if slices.Equal(args, []string{"-s", "SER001", "shell", displayScript}) {
+		writeString(stdout, "Physical size: 1080x2400\nPhysical density: 420\n")
 		return 0, nil
 	}
 	if len(args) >= 4 && args[2] == "forward" && args[3] == "tcp:0" {
@@ -231,35 +245,45 @@ func (h *fakeAgentHarness) serveConn(conn net.Conn) {
 		expectedToken := h.authedToken
 		helloUID := h.helloUID
 		stateUID := h.stateUID
+		expectedUID := h.expectedUID
+		displayID := h.displayID
+		display := h.display
 		shotMode := h.shotMode
 		actionMode := h.actionMode
 		h.mu.Unlock()
 		switch headerString(frame.header, "op") {
 		case "hello":
-			ok := headerString(frame.header, "token") == expectedToken && helloUID == 2000
-			ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": ok, "uid": helloUID, "workerVersion": WorkerVersion}, nil))
+			ok := headerString(frame.header, "token") == expectedToken && helloUID == expectedUID
+			ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": ok, "uid": helloUID, "workerVersion": WorkerVersion, "displayId": displayID}, nil))
 		case "state":
 			ignoreError(writeFrame(conn, map[string]any{
 				"id": id, "ok": true, "uid": stateUID, "locked": false, "view": "v1", "activePackage": "com.example.app",
-				"display": map[string]any{"id": "0", "name": "Built-in Screen", "primary": true, "width": 1080, "height": 2400, "rotation": 0, "dpi": 420, "scaleFactor": 2.625},
+				"display": map[string]any{
+					"id": display.ID, "name": display.Name, "primary": display.Primary,
+					"width": display.Width, "height": display.Height, "rotation": display.Rotation,
+					"dpi": display.DPI, "scaleFactor": display.ScaleFactor,
+				},
 				"windows": []any{},
 			}, nil))
 		case "screenshot":
+			h.mu.Lock()
+			h.shotDisplay = headerString(frame.header, "displayId")
+			h.mu.Unlock()
 			switch shotMode {
 			case "secure":
 				ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": false, "errorCode": "secure_window_blocked"}, nil))
 			case "locked":
 				ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": false, "errorCode": "mobile_locked"}, nil))
 			case "empty":
-				ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": true, "displayId": "0", "width": 1080, "height": 2400}, nil))
+				ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": true, "displayId": displayID, "width": display.Width, "height": display.Height}, nil))
 			default:
 				png := []byte{0x89, 'P', 'N', 'G'}
-				ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": true, "displayId": "0", "width": 1080, "height": 2400, "rotation": 0, "payloadBytes": len(png)}, png))
+				ignoreError(writeFrame(conn, map[string]any{"id": id, "ok": true, "displayId": displayID, "width": display.Width, "height": display.Height, "rotation": display.Rotation, "dpi": display.DPI, "scaleFactor": display.ScaleFactor, "payloadBytes": len(png)}, png))
 			}
 		case "snapshot":
 			ignoreError(writeFrame(conn, map[string]any{
 				"id": id, "ok": true, "uid": 2000, "activePackage": "com.example.app",
-				"display":  map[string]any{"id": "0", "width": 1080, "height": 2400, "primary": true},
+				"display":  map[string]any{"id": display.ID, "width": display.Width, "height": display.Height, "primary": true},
 				"windows":  []any{map[string]any{"id": "1", "title": "Main", "active": true}},
 				"elements": []any{map[string]any{"ref": "e0", "windowId": "1", "checked": true, "password": true, "value": "secret", "name": "pw", "contentDesc": "pw"}},
 			}, nil))
@@ -293,7 +317,7 @@ func (h *fakeAgentHarness) serveConn(conn net.Conn) {
 func TestDriverLifecycleOperationsAndMidSwipeCancel(t *testing.T) {
 	t.Parallel()
 	h := newFakeAgentHarness(t)
-	drv, err := newDriver(t.Context(), h.backend, h.device, h.target, readOnlyProfile())
+	drv, err := newDriver(t.Context(), h.backend, h.device, h.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil)
 	if err != nil {
 		t.Fatalf("newDriver: %v", err)
 	}
@@ -406,7 +430,7 @@ func TestDriverLifecycleOperationsAndMidSwipeCancel(t *testing.T) {
 	}
 
 	// Second deploy with matching remote hash skips push.
-	drv2, err := newDriver(t.Context(), h.backend, h.device, h.target, readOnlyProfile())
+	drv2, err := newDriver(t.Context(), h.backend, h.device, h.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil)
 	if err != nil {
 		t.Fatalf("second newDriver: %v", err)
 	}
@@ -420,7 +444,7 @@ func TestDriverLifecycleOperationsAndMidSwipeCancel(t *testing.T) {
 	// Cancelling the startup context (as DELETE does via c.cancel()) must not
 	// prematurely kill adb before the graceful close handshake completes.
 	startCtx, cancelStart := context.WithCancel(t.Context())
-	drv3, err := newDriver(startCtx, h.backend, h.device, h.target, readOnlyProfile())
+	drv3, err := newDriver(startCtx, h.backend, h.device, h.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil)
 	if err != nil {
 		t.Fatalf("third newDriver: %v", err)
 	}
@@ -437,14 +461,14 @@ func TestDriverRejectsTamperingAndWrongUID(t *testing.T) {
 	if err := os.WriteFile(h.jarPath, []byte("tampered"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newDriver(t.Context(), h.backend, h.device, h.target, readOnlyProfile()); err == nil {
+	if _, err := newDriver(t.Context(), h.backend, h.device, h.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil); err == nil {
 		t.Fatal("expected tampered local JAR rejected")
 	}
 
 	// Wrong READY uid.
 	h2 := newFakeAgentHarness(t)
 	h2.readyLine = "READY pid=1234 uid=0 version=" + WorkerVersion + " sdk=35\n"
-	if _, err := newDriver(t.Context(), h2.backend, h2.device, h2.target, readOnlyProfile()); err == nil {
+	if _, err := newDriver(t.Context(), h2.backend, h2.device, h2.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil); err == nil {
 		t.Fatal("expected wrong READY uid rejected")
 	}
 	if !h2.proc.killed.Load() {
@@ -454,7 +478,7 @@ func TestDriverRejectsTamperingAndWrongUID(t *testing.T) {
 	// Wrong handshake uid removes forward and kills process.
 	h3 := newFakeAgentHarness(t)
 	h3.helloUID = 0
-	if _, err := newDriver(t.Context(), h3.backend, h3.device, h3.target, readOnlyProfile()); err == nil {
+	if _, err := newDriver(t.Context(), h3.backend, h3.device, h3.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil); err == nil {
 		t.Fatal("expected wrong hello uid rejected")
 	}
 	if !h3.proc.killed.Load() || h3.removeCount.Load() != 1 {
@@ -464,7 +488,7 @@ func TestDriverRejectsTamperingAndWrongUID(t *testing.T) {
 	// Remote hash mismatch after push.
 	h4 := newFakeAgentHarness(t)
 	h4.remoteAfter = strings.Repeat("0", 64) + "  /data/local/tmp/gam-agent.jar\n"
-	if _, err := newDriver(t.Context(), h4.backend, h4.device, h4.target, readOnlyProfile()); err == nil {
+	if _, err := newDriver(t.Context(), h4.backend, h4.device, h4.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil); err == nil {
 		t.Fatal("expected remote SHA-256 mismatch rejected")
 	}
 }
@@ -473,7 +497,7 @@ func TestDriverCloseReportsForwardErrorAndSkipsDuplicateClose(t *testing.T) {
 	t.Parallel()
 	h := newFakeAgentHarness(t)
 	h.removeErr = errors.New("adb forward remove failed")
-	drv, err := newDriver(t.Context(), h.backend, h.device, h.target, readOnlyProfile())
+	drv, err := newDriver(t.Context(), h.backend, h.device, h.target, v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeADBShell)}, nil)
 	if err != nil {
 		t.Fatalf("newDriver: %v", err)
 	}
@@ -489,4 +513,157 @@ func TestDriverCloseReportsForwardErrorAndSkipsDuplicateClose(t *testing.T) {
 	if !slices.Contains(h.runner.calls[len(h.runner.calls)-1], "--remove") {
 		t.Fatalf("expected forward --remove call, got %v", h.runner.calls[len(h.runner.calls)-1])
 	}
+}
+
+func TestDriverRootLaunchAndUIDIdentity(t *testing.T) {
+	t.Parallel()
+	h := newFakeAgentHarness(t)
+	h.expectedUID, h.helloUID, h.stateUID = 0, 0, 0
+	h.readyLine = "READY pid=1234 uid=0 version=" + WorkerVersion + " sdk=35\n"
+	rootProfile := readOnlyProfile(v1.MobilePrivilegeRoot)
+	drv, err := newDriver(t.Context(), h.backend, h.device, h.target,
+		v1.MobileStrictCreate{Require: rootProfile}, &RootAccess{ViaADBD: true})
+	if err != nil {
+		t.Fatalf("root newDriver: %v", err)
+	}
+	defer func() {
+		if err := drv.Close(); err != nil {
+			t.Errorf("root driver Close: %v", err)
+		}
+	}()
+	binding, err := drv.Binding(t.Context(), mobile.Target{})
+	if err != nil {
+		t.Fatalf("root Binding: %v", err)
+	}
+	if binding.Instance != h.backend.InstanceFingerprint(h.device, 0) {
+		t.Fatalf("root fingerprint used the wrong UID: %q", binding.Instance)
+	}
+	launch := findLaunchCall(h.runner, "--mode=root")
+	wantPrefix := []string{"-s", h.device.Serial, "shell", "CLASSPATH=" + remotePathForTest(h), "app_process", "/data/local/tmp", "com.gaoge.gam.agent.Main", "--mode=root"}
+	if len(launch) < len(wantPrefix) || !slices.Equal(launch[:len(wantPrefix)], wantPrefix) {
+		t.Fatalf("root launch = %v, want prefix %v", launch, wantPrefix)
+	}
+
+	h2 := newFakeAgentHarness(t)
+	h2.expectedUID, h2.helloUID, h2.stateUID = 0, 0, 0
+	h2.readyLine = "READY pid=1234 uid=2000 version=" + WorkerVersion + " sdk=35\n"
+	if _, err := newDriver(t.Context(), h2.backend, h2.device, h2.target,
+		v1.MobileStrictCreate{Require: rootProfile}, &RootAccess{ViaADBD: true}); err == nil {
+		t.Fatal("root driver accepted a shell-UID READY identity")
+	}
+	if !h2.proc.killed.Load() {
+		t.Fatal("root UID mismatch did not terminate the worker")
+	}
+}
+
+func TestAgentLaunchArgsUsesQuotedSuCommand(t *testing.T) {
+	t.Parallel()
+	request := v1.MobileStrictCreate{Require: readOnlyProfile(v1.MobilePrivilegeRoot)}
+	agentCmd := []string{
+		"env", "CLASSPATH=/data/local/tmp/gam-agent-0123456789abcdef.jar",
+		"app_process", "/data/local/tmp", "com.gaoge.gam.agent.Main",
+		"--mode=root", "--socket=gam-agent-0123456789abcdef0123456789abcdef",
+	}
+	joined, err := posixJoin(agentCmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := agentLaunchArgs("SER001", "/data/local/tmp/gam-agent-0123456789abcdef.jar",
+		"gam-agent-0123456789abcdef0123456789abcdef", request,
+		&RootAccess{SUArgs: []string{"su", "-c"}}, 320)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-s", "SER001", "shell", "-T", "su -c " + posixQuote(joined)}
+	if !slices.Equal(got, want) {
+		t.Fatalf("su -c argv = %#v, want %#v", got, want)
+	}
+}
+
+func TestManagedDriverUsesVirtualDisplayEvidence(t *testing.T) {
+	t.Parallel()
+	h := newFakeAgentHarness(t)
+	h.displayID = "5"
+	h.display = v1.MobileDisplay{
+		ID: "5", Name: "Managed Display", Width: 720, Height: 1280,
+		DPI: 420, ScaleFactor: 2.625,
+	}
+	h.readyLine = "READY pid=1234 uid=2000 version=" + WorkerVersion + " sdk=35 displayId=5\n"
+	profile := sharedProfile(v1.MobileTargetManaged, v1.MobilePolicyShared,
+		v1.MobilePrivilegeADBShell, []string{"com.example.app"})
+	request := v1.MobileStrictCreate{Width: 720, Height: 1280, Require: profile}
+	drv, err := newDriver(t.Context(), h.backend, h.device, h.target, request, nil)
+	if err != nil {
+		t.Fatalf("managed newDriver: %v", err)
+	}
+	defer func() {
+		if err := drv.Close(); err != nil {
+			t.Errorf("managed driver Close: %v", err)
+		}
+	}()
+	binding, err := drv.Binding(t.Context(), mobile.Target{})
+	if err != nil {
+		t.Fatalf("managed Binding: %v", err)
+	}
+	if binding.Display.ID != "5" || binding.IsolationID == "" || !strings.HasPrefix(binding.IsolationID, "vd-") {
+		t.Fatalf("managed binding omitted virtual display evidence: %+v", binding)
+	}
+	if want := []string{
+		v1.MobileSharedChannelAudio, v1.MobileSharedChannelClipboard, v1.MobileSharedChannelNotifications,
+	}; !slices.Equal(binding.SharedChannels, want) {
+		t.Fatalf("managed shared channels = %v, want %v", binding.SharedChannels, want)
+	}
+	launch := findLaunchCall(h.runner, "--mode=shell")
+	for _, want := range []string{"--display-width=720", "--display-height=1280", "--display-dpi=420"} {
+		if !slices.Contains(launch, want) {
+			t.Errorf("managed launch args %v do not include %q", launch, want)
+		}
+	}
+	shot, err := drv.Screenshot(t.Context())
+	if err != nil || shot.DisplayID != "5" {
+		t.Fatalf("managed Screenshot = %+v, %v", shot, err)
+	}
+	h.mu.Lock()
+	gotShotDisplay := h.shotDisplay
+	h.mu.Unlock()
+	if gotShotDisplay != "5" {
+		t.Fatalf("screenshot requested display %q, want 5", gotShotDisplay)
+	}
+}
+
+func TestActionRequestForwardsSettingsPut(t *testing.T) {
+	t.Parallel()
+	value := "0"
+	request := actionRequest(v1.MobileStrictAction{
+		Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSecure,
+		SettingKey: "screen_brightness", SettingValue: &value,
+	}, "view-1")
+	for key, want := range map[string]string{
+		"namespace":    v1.MobileSettingsNamespaceSecure,
+		"settingKey":   "screen_brightness",
+		"settingValue": "0",
+	} {
+		if got, ok := request[key].(string); !ok || got != want {
+			t.Errorf("%s = %#v, want %q", key, request[key], want)
+		}
+	}
+}
+
+func findLaunchCall(runner *stubRunner, mode string) []string {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	for _, call := range runner.calls {
+		if slices.Contains(call, mode) {
+			return slices.Clone(call)
+		}
+	}
+	return nil
+}
+
+func remotePathForTest(h *fakeAgentHarness) string {
+	remote, err := remoteAgentPath(h.target.WorkerSHA256)
+	if err != nil {
+		panic(err)
+	}
+	return remote
 }

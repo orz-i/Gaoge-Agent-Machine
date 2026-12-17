@@ -212,7 +212,7 @@ func TestDiscoverPortraitLandscapeAndProfiles(t *testing.T) {
 	id := devs[0].ID
 
 	// No allowedPackages -> read_only only.
-	offers, target, instance, err := b.Discover(t.Context(), id, nil)
+	offers, target, instance, err := b.Discover(t.Context(), id, DiscoverOptions{})
 	if err != nil {
 		t.Fatalf("Discover read-only: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestDiscoverPortraitLandscapeAndProfiles(t *testing.T) {
 
 	// Rotated landscape + allowedPackages -> all 3 profiles, all valid under v1.
 	rotationOut = "mUserRotation=ROTATION_0\nmRotation=ROTATION_90\n"
-	offers, _, _, err = b.Discover(t.Context(), id, []string{"com.example.app"})
+	offers, _, _, err = b.Discover(t.Context(), id, DiscoverOptions{AllowedPackages: []string{"com.example.app"}})
 	if err != nil {
 		t.Fatalf("Discover landscape: %v", err)
 	}

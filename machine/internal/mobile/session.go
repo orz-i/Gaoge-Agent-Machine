@@ -125,6 +125,7 @@ func (s *Session) open(ctx context.Context, opts Options) (v1.MobileSession, err
 		return v1.MobileSession{}, err
 	}
 	binding.Bound = copyProfile(binding.Bound)
+	binding.SharedChannels = slices.Clone(binding.SharedChannels)
 	s.initial = binding
 	s.view = binding.View
 	s.info = v1.MobileSession{
@@ -132,6 +133,7 @@ func (s *Session) open(ctx context.Context, opts Options) (v1.MobileSession, err
 		Bound:           &s.initial.Bound,
 		DisplayID:       binding.Display.ID,
 		Displays:        []v1.MobileDisplay{binding.Display},
+		SharedChannels:  slices.Clone(binding.SharedChannels),
 		ActivePackage:   binding.ActivePackage,
 		Width:           binding.Display.Width,
 		Height:          binding.Display.Height,
@@ -193,6 +195,10 @@ func (s *Session) verifyInitial(opts Options, binding Binding) error {
 		return errors.Join(v1.ErrCapabilityUnavailable, ErrEvidenceLost)
 	}
 	if !binding.Bound.Covers(opts.Request.Require) || !opts.Request.Require.Covers(binding.Bound) {
+		return errors.Join(v1.ErrCapabilityUnavailable, ErrEvidenceLost)
+	}
+	if opts.Request.Require.Target == v1.MobileTargetManaged &&
+		(binding.IsolationID == "" || binding.Display.ID == "") {
 		return errors.Join(v1.ErrCapabilityUnavailable, ErrEvidenceLost)
 	}
 	if binding.Locked {
@@ -311,6 +317,7 @@ func (s *Session) Info() v1.MobileSession {
 		info.Bound = &bound
 	}
 	info.Displays = slices.Clone(info.Displays)
+	info.SharedChannels = slices.Clone(info.SharedChannels)
 	info.Locked = s.locked
 	info.Control.Token = ""
 	if s.lease == nil {
@@ -395,7 +402,8 @@ func (s *Session) verifyBindingDisplayLocked(display v1.MobileDisplay) error {
 }
 
 func (s *Session) verifyBindingIdentityLocked(binding Binding) error {
-	if binding.Instance == "" || binding.Instance != s.initial.Instance || binding.MachineID != s.initial.MachineID || binding.IsolationID != s.initial.IsolationID {
+	if binding.Instance == "" || binding.Instance != s.initial.Instance || binding.MachineID != s.initial.MachineID ||
+		binding.IsolationID != s.initial.IsolationID || !slices.Equal(binding.SharedChannels, s.initial.SharedChannels) {
 		return s.bindingIdentityLostLocked("mobile binding identity changed")
 	}
 	return nil
@@ -887,6 +895,9 @@ func cloneAction(req v1.MobileStrictAction) v1.MobileStrictAction {
 	}
 	if req.Text != nil {
 		action.Text = new(*req.Text)
+	}
+	if req.SettingValue != nil {
+		action.SettingValue = new(*req.SettingValue)
 	}
 	return action
 }

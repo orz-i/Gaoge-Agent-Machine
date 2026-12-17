@@ -33,6 +33,13 @@ type guestTerminalMessage struct {
 // process and its exit result. EOF or loss of the lease closes the PTY.
 // The caller is a short-lived CLI worker with exclusive stdin/stdout.
 func RunGuestTerminal(parent context.Context, input io.Reader, output io.Writer) (err error) {
+	return RunGuestTerminalInWorkspace(parent, dockerWorkspacePath, input, output)
+}
+
+func RunGuestTerminalInWorkspace(parent context.Context, workspace string, input io.Reader, output io.Writer) (err error) {
+	if workspace == "" {
+		return errors.New("workspace is required")
+	}
 	if err := applyGuestNoNewPrivs(); err != nil {
 		return err
 	}
@@ -45,7 +52,7 @@ func RunGuestTerminal(parent context.Context, input io.Reader, output io.Writer)
 		return err
 	}
 	enc := json.NewEncoder(output)
-	m, err := OpenLocal(dockerWorkspacePath)
+	m, err := OpenLocal(workspace)
 	if err != nil {
 		return reportGuestTerminalError(enc, err)
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,6 +132,28 @@ func TestGuestTerminalStartFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestRunGuestTerminalInWorkspaceUsesSuppliedPath(t *testing.T) {
+	t.Parallel()
+	if err := RunGuestTerminalInWorkspace(context.Background(), "", strings.NewReader(""), io.Discard); err == nil {
+		t.Fatal("empty workspace was accepted")
+	}
+
+	workspace := filepath.Join(t.TempDir(), "custom-workspace")
+	input := strings.NewReader("{\"type\":\"start\",\"command\":{\"args\":[\"true\"]},\"size\":{\"rows\":24,\"cols\":80}}\n")
+	var output bytes.Buffer
+	err := RunGuestTerminalInWorkspace(context.Background(), workspace, input, &output)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing supplied workspace error = %v", err)
+	}
+	var frame guestTerminalFrame
+	if decodeErr := json.Unmarshal(bytes.TrimSpace(output.Bytes()), &frame); decodeErr != nil {
+		t.Fatalf("decode workspace error frame: %v", decodeErr)
+	}
+	if frame.Type != "error" || !strings.Contains(frame.Error, workspace) {
+		t.Fatalf("workspace error frame = %+v", frame)
+	}
 }
 
 func TestGuestTerminalOutputOrder(t *testing.T) {

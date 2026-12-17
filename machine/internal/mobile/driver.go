@@ -36,14 +36,15 @@ type Options struct {
 }
 
 type Binding struct {
-	MachineID     string
-	Instance      string
-	IsolationID   string
-	View          string
-	ActivePackage string
-	Locked        bool
-	Bound         v1.MobileProfile
-	Display       v1.MobileDisplay
+	MachineID      string
+	Instance       string
+	IsolationID    string
+	SharedChannels []string
+	View           string
+	ActivePackage  string
+	Locked         bool
+	Bound          v1.MobileProfile
+	Display        v1.MobileDisplay
 }
 
 type Target struct {

@@ -34,37 +34,45 @@ func decodeGuestCodingError(data []byte) error {
 	return &codingFileError{kind, detail.Message}
 }
 
-func guestCodingWith(ctx context.Context, run guestRunFunc, id, action, name string, req, response any) error {
+func (g guestLayout) coding(ctx context.Context, run guestRunFunc, id, action, name string, req, response any) error {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
 	var out bytes.Buffer
-	if err := guestFileWith(ctx, run, id, action, name, bytes.NewReader(data), &out); err != nil {
+	if err := g.file(ctx, run, id, action, name, bytes.NewReader(data), &out); err != nil {
 		return err
 	}
 	return json.Unmarshal(out.Bytes(), response)
 }
 
-func guestSearchFilesWith(ctx context.Context, run guestRunFunc, id string, req SearchFilesRequest) (out SearchFilesResponse, err error) {
+func (g guestLayout) searchFiles(ctx context.Context, run guestRunFunc, id string, req SearchFilesRequest) (out SearchFilesResponse, err error) {
 	req, _, err = normalizeSearch(req)
 	if err != nil {
 		return out, err
 	}
 	req.Path = filepath.ToSlash(req.Path)
-	err = guestCodingWith(ctx, run, id, "search-files", req.Path, req, &out)
+	err = g.coding(ctx, run, id, "search-files", req.Path, req, &out)
 	if out.Matches == nil {
 		out.Matches = []SearchFileMatch{}
 	}
 	return out, err
 }
 
-func guestPatchFileWith(ctx context.Context, run guestRunFunc, id string, req PatchFileRequest) (out PatchFileResponse, err error) {
+func guestSearchFilesWith(ctx context.Context, run guestRunFunc, id string, req SearchFilesRequest) (SearchFilesResponse, error) {
+	return defaultGuestLayout().searchFiles(ctx, run, id, req)
+}
+
+func (g guestLayout) patchFile(ctx context.Context, run guestRunFunc, id string, req PatchFileRequest) (out PatchFileResponse, err error) {
 	name, err := validatePatch(req)
 	if err != nil {
 		return out, err
 	}
 	req.Path = filepath.ToSlash(name)
-	err = guestCodingWith(ctx, run, id, "patch-file", req.Path, req, &out)
+	err = g.coding(ctx, run, id, "patch-file", req.Path, req, &out)
 	return out, err
+}
+
+func guestPatchFileWith(ctx context.Context, run guestRunFunc, id string, req PatchFileRequest) (PatchFileResponse, error) {
+	return defaultGuestLayout().patchFile(ctx, run, id, req)
 }

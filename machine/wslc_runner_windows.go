@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -42,35 +41,13 @@ func (r *osWSLCRunner) Run(ctx context.Context, args []string, stdin io.Reader, 
 }
 
 type wslcProcessTransport struct {
+	*pipeProcessTransport
 	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *io.PipeReader
 	exited chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
 	waitErr   error
-}
-
-func (t *wslcProcessTransport) WriteFrame(data []byte, deadline time.Duration) error {
-	done := make(chan error, 1)
-	go func() {
-		_, err := t.stdin.Write(data)
-		done <- err
-	}()
-	timer := time.NewTimer(deadline)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		return err
-	case <-timer.C:
-		return errors.Join(context.DeadlineExceeded, t.Close())
-	}
-}
-
-func (t *wslcProcessTransport) ReadFrames(dst *io.PipeWriter) {
-	_, err := io.Copy(dst, t.stdout)
-	dst.CloseWithError(err)
 }
 
 func (t *wslcProcessTransport) Close() error {
@@ -122,11 +99,11 @@ func (r *osWSLCRunner) StartInteractive(ctx context.Context, args []string) (con
 		return nil, errors.Join(err, stdin.Close(), stdoutR.Close(), stdoutW.Close())
 	}
 	t := &wslcProcessTransport{
-		cmd:    cmd,
-		stdin:  stdin,
-		stdout: stdoutR,
-		exited: make(chan struct{}),
+		cmd:                  cmd,
+		pipeProcessTransport: &pipeProcessTransport{stdin: stdin, stdout: stdoutR},
+		exited:               make(chan struct{}),
 	}
+	t.onTimeout = t.Close
 	go func() {
 		defer close(t.exited)
 		t.waitErr = cmd.Wait()

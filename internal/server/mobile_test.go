@@ -190,7 +190,7 @@ func (b *mockAndroidBackend) InspectDevice(_ context.Context, id string) (androi
 	return dev, nil
 }
 
-func (b *mockAndroidBackend) Discover(_ context.Context, id string, _ []string) (v1.MobileDiscovery, android.DeviceTarget, string, error) {
+func (b *mockAndroidBackend) Discover(_ context.Context, id string, _ android.DiscoverOptions) (v1.MobileDiscovery, android.DeviceTarget, string, error) {
 	b.discoveries.Add(1)
 	b.mu.Lock()
 	defer b.mu.Unlock()

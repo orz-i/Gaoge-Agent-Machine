@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -23,14 +24,21 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/mobile"
 )
 
-const WorkerVersion = "android-agent-1"
+const WorkerVersion = "android-agent-2"
 
 type Options struct {
-	ADBExecutable    string
-	AgentJAR         string
-	AllowInsecureTCP bool
-	Runner           ADBRunner
-	Dial             func(context.Context, string, string) (net.Conn, error)
+	ADBExecutable       string
+	AgentJAR            string
+	OptionalAgentJAR    bool
+	GuestDir            string
+	GuestBinaries       map[string]string
+	EmulatorExecutable  string
+	AllowRoot           bool
+	AllowVirtualDisplay bool
+	AllowSandbox        bool
+	AllowInsecureTCP    bool
+	Runner              ADBRunner
+	Dial                func(context.Context, string, string) (net.Conn, error)
 }
 
 type DeviceInfo struct {
@@ -58,14 +66,16 @@ type DeviceTarget struct {
 }
 
 type Backend struct {
-	opts         Options
-	runner       ADBRunner
-	executable   string
-	agentJAR     string
-	workerSHA256 string
-	dial         func(context.Context, string, string) (net.Conn, error)
-	closeOnce    sync.Once
-	closeErr     error
+	opts          Options
+	runner        ADBRunner
+	executable    string
+	agentJAR      string
+	workerSHA256  string
+	guestDir      string
+	guestBinaries map[string]string
+	dial          func(context.Context, string, string) (net.Conn, error)
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 const propertyScript = "getprop ro.serialno; getprop ro.boot.serialno; getprop ro.product.model; getprop ro.product.cpu.abi; getprop ro.build.version.release; getprop ro.build.version.sdk; getprop ro.build.fingerprint; getprop ro.build.version.security_patch; cat /proc/sys/kernel/random/boot_id"
@@ -80,31 +90,17 @@ var (
 )
 
 func Open(opts Options) (*Backend, error) {
-	executable := opts.ADBExecutable
-	if opts.Runner == nil {
-		var err error
-		executable, err = exec.LookPath(executableOrADB(executable))
-		if err != nil {
-			return nil, fmt.Errorf("find adb: %w", err)
-		}
-		opts.ADBExecutable = executable
-	}
-	jar := opts.AgentJAR
-	if jar == "" {
-		jar = os.Getenv("GAM_ANDROID_AGENT_JAR")
-	}
-	if jar == "" {
-		if executablePath, err := os.Executable(); err == nil {
-			jar = filepath.Join(filepath.Dir(executablePath), "gam-android-agent.jar")
-		}
-	}
-	if jar == "" {
-		return nil, errors.New("android agent JAR is required")
-	}
-	hash, err := hashAgentJAR(jar)
+	executablePath, executableErr := os.Executable()
+	executable, err := resolveADBExecutable(&opts)
 	if err != nil {
 		return nil, err
 	}
+	jar, hash, err := resolveAgentJAR(opts, executablePath, executableErr)
+	if err != nil {
+		return nil, err
+	}
+	guestDir := resolveGuestDir(opts, executablePath, executableErr)
+	guestBinaries := maps.Clone(opts.GuestBinaries)
 	runner := opts.Runner
 	if runner == nil {
 		runner = OSADBRunner{Executable: executable}
@@ -116,8 +112,65 @@ func Open(opts Options) (*Backend, error) {
 	}
 	return &Backend{
 		opts: opts, runner: runner, executable: executable,
-		agentJAR: jar, workerSHA256: hash, dial: dial,
+		agentJAR: jar, workerSHA256: hash, guestDir: guestDir,
+		guestBinaries: guestBinaries, dial: dial,
 	}, nil
+}
+
+func resolveADBExecutable(opts *Options) (string, error) {
+	executable := opts.ADBExecutable
+	if opts.Runner != nil {
+		return executable, nil
+	}
+	resolved, err := exec.LookPath(executableOrADB(executable))
+	if err != nil {
+		return "", fmt.Errorf("find adb: %w", err)
+	}
+	opts.ADBExecutable = resolved
+	return resolved, nil
+}
+
+func resolveAgentJAR(opts Options, executablePath string, executableErr error) (string, string, error) {
+	jar := opts.AgentJAR
+	fromEnvironment := false
+	if jar == "" {
+		jar = os.Getenv("GAM_ANDROID_AGENT_JAR")
+		fromEnvironment = jar != ""
+	}
+	isDefault := false
+	if jar == "" && executableErr == nil {
+		jar = filepath.Join(filepath.Dir(executablePath), "gam-android-agent.jar")
+		isDefault = true
+	}
+	if jar == "" {
+		if opts.OptionalAgentJAR {
+			return "", "", nil
+		}
+		return "", "", errors.New("android agent JAR is required")
+	}
+	hash, err := hashAgentJAR(jar)
+	if err == nil {
+		return jar, hash, nil
+	}
+	missingOptionalDefault := opts.OptionalAgentJAR && opts.AgentJAR == "" &&
+		!fromEnvironment && isDefault && os.IsNotExist(err)
+	if missingOptionalDefault {
+		return "", "", nil
+	}
+	return "", "", err
+}
+
+func resolveGuestDir(opts Options, executablePath string, executableErr error) string {
+	if opts.GuestDir != "" {
+		return opts.GuestDir
+	}
+	if guestDir := os.Getenv("GAM_ANDROID_GUEST_DIR"); guestDir != "" {
+		return guestDir
+	}
+	if executableErr == nil {
+		return filepath.Dir(executablePath)
+	}
+	return ""
 }
 
 func executableOrADB(value string) string {
@@ -128,31 +181,39 @@ func executableOrADB(value string) string {
 }
 
 func hashAgentJAR(path string) (string, error) {
+	return hashRegularFile(path, "Android agent JAR", 16<<20)
+}
+
+func hashRegularFile(path, label string, maxBytes int64) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", fmt.Errorf("stat Android agent JAR: %w", err)
+		return "", fmt.Errorf("stat %s: %w", label, err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", errors.New("android agent JAR must be a regular file")
+		return "", fmt.Errorf("%s must be a regular file", strings.ToLower(label[:1])+label[1:])
 	}
-	const maxJARBytes = 16 << 20
-	if info.Size() <= 0 || info.Size() > maxJARBytes {
-		return "", errors.New("android agent JAR must be non-empty and at most 16 MiB")
+	if info.Size() <= 0 || info.Size() > maxBytes {
+		return "", fileSizeLimitError(label, maxBytes)
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("open Android agent JAR: %w", err)
+		return "", fmt.Errorf("open %s: %w", label, err)
 	}
 	defer closeResource(file)
 	digest := sha256.New()
-	count, err := io.Copy(digest, io.LimitReader(file, maxJARBytes+1))
+	count, err := io.Copy(digest, io.LimitReader(file, maxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("hash Android agent JAR: %w", err)
+		return "", fmt.Errorf("hash %s: %w", label, err)
 	}
-	if count > maxJARBytes {
-		return "", errors.New("android agent JAR must be non-empty and at most 16 MiB")
+	if count > maxBytes {
+		return "", fileSizeLimitError(label, maxBytes)
 	}
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func fileSizeLimitError(label string, maxBytes int64) error {
+	return fmt.Errorf("%s must be non-empty and at most %d MiB",
+		strings.ToLower(label[:1])+label[1:], maxBytes>>20)
 }
 
 func (b *Backend) Close() error {
@@ -431,7 +492,17 @@ func instanceFingerprint(dev DeviceInfo, workerSHA256 string, uid int) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (b *Backend) Discover(ctx context.Context, machineID string, allowedPackages []string) (v1.MobileDiscovery, DeviceTarget, string, error) {
+type DiscoverOptions struct {
+	AllowedPackages     []string
+	AllowRoot           bool
+	AllowVirtualDisplay bool
+	AllowExclusive      bool
+}
+
+func (b *Backend) Discover(ctx context.Context, machineID string, opts DiscoverOptions) (v1.MobileDiscovery, DeviceTarget, string, error) {
+	if b.agentJAR == "" {
+		return v1.MobileDiscovery{}, DeviceTarget{}, "", errors.New("android agent JAR is required")
+	}
 	device, err := b.InspectDevice(ctx, machineID)
 	if err != nil {
 		return v1.MobileDiscovery{}, DeviceTarget{}, "", err
@@ -444,9 +515,10 @@ func (b *Backend) Discover(ctx context.Context, machineID string, allowedPackage
 		return v1.MobileDiscovery{}, DeviceTarget{}, "", err
 	}
 	target := DeviceTarget{MachineID: device.ID, BuildFingerprint: device.BuildFingerprint, WorkerVersion: WorkerVersion, WorkerSHA256: b.workerSHA256, Transport: device.Transport}
-	profiles := []v1.MobileProfile{readOnlyProfile()}
-	if len(allowedPackages) > 0 {
-		profiles = append(profiles, targetedProfile(allowedPackages), sharedProfile(allowedPackages))
+	profiles := adbProfiles(b, opts)
+	root, err := b.rootProfiles(ctx, device, opts)
+	if err == nil {
+		profiles = append(profiles, root...)
 	}
 	offers := v1.MobileDiscovery{
 		Mobiles:      []v1.MobileSession{},
@@ -460,25 +532,78 @@ func (b *Backend) Discover(ctx context.Context, machineID string, allowedPackage
 	return offers, target, b.InstanceFingerprint(device, 2000), nil
 }
 
-func readOnlyProfile() v1.MobileProfile {
+func adbProfiles(b *Backend, opts DiscoverOptions) []v1.MobileProfile {
+	profiles := []v1.MobileProfile{readOnlyProfile(v1.MobilePrivilegeADBShell)}
+	if len(opts.AllowedPackages) == 0 {
+		return profiles
+	}
+	profiles = append(profiles,
+		targetedProfile(v1.MobilePrivilegeADBShell, opts.AllowedPackages),
+		sharedProfile(v1.MobileTargetInteractive, v1.MobilePolicyShared, v1.MobilePrivilegeADBShell, opts.AllowedPackages),
+	)
+	if b.opts.AllowVirtualDisplay && opts.AllowVirtualDisplay {
+		profiles = append(profiles, sharedProfile(v1.MobileTargetManaged, v1.MobilePolicyShared, v1.MobilePrivilegeADBShell, opts.AllowedPackages))
+	}
+	if opts.AllowExclusive {
+		profiles = append(profiles, sharedProfile(v1.MobileTargetManaged, v1.MobilePolicyIsolated, v1.MobilePrivilegeADBShell, opts.AllowedPackages))
+	}
+	return profiles
+}
+
+func (b *Backend) rootProfiles(ctx context.Context, device DeviceInfo, opts DiscoverOptions) ([]v1.MobileProfile, error) {
+	if !b.opts.AllowRoot || !opts.AllowRoot {
+		return nil, nil
+	}
+	if _, err := b.ProbeRoot(ctx, device.Serial); err != nil {
+		return nil, err
+	}
+	profiles := []v1.MobileProfile{readOnlyProfile(v1.MobilePrivilegeRoot)}
+	if len(opts.AllowedPackages) == 0 {
+		return profiles, nil
+	}
+	profiles = append(profiles,
+		targetedProfile(v1.MobilePrivilegeRoot, opts.AllowedPackages),
+		sharedProfile(v1.MobileTargetInteractive, v1.MobilePolicyShared, v1.MobilePrivilegeRoot, opts.AllowedPackages),
+	)
+	if b.opts.AllowVirtualDisplay && opts.AllowVirtualDisplay {
+		profiles = append(profiles, sharedProfile(v1.MobileTargetManaged, v1.MobilePolicyShared, v1.MobilePrivilegeRoot, opts.AllowedPackages))
+	}
+	if opts.AllowExclusive {
+		profiles = append(profiles, sharedProfile(v1.MobileTargetManaged, v1.MobilePolicyIsolated, v1.MobilePrivilegeRoot, opts.AllowedPackages))
+	}
+	return profiles, nil
+}
+
+func UIDForPrivilegeTier(tier string) (int, bool) {
+	switch tier {
+	case v1.MobilePrivilegeRoot:
+		return 0, true
+	case v1.MobilePrivilegeADBShell:
+		return 2000, true
+	default:
+		return 0, false
+	}
+}
+
+func readOnlyProfile(privilegeTier string) v1.MobileProfile {
 	return v1.MobileProfile{
 		Target: v1.MobileTargetInteractive, InputPolicy: v1.MobilePolicyReadOnly,
-		PrivilegeTier: v1.MobilePrivilegeADBShell,
+		PrivilegeTier: privilegeTier,
 		Observations:  []string{v1.MobileObservationScreenshot, v1.MobileObservationWindows, v1.MobileObservationTree},
 		Actions:       []v1.MobileActionSpec{},
 	}
 }
 
-func targetedProfile(packages []string) v1.MobileProfile {
+func targetedProfile(privilegeTier string, packages []string) v1.MobileProfile {
 	return v1.MobileProfile{
 		Target: v1.MobileTargetInteractive, InputPolicy: v1.MobilePolicyTargeted,
-		PrivilegeTier: v1.MobilePrivilegeADBShell, AllowedPackages: slices.Clone(packages),
+		PrivilegeTier: privilegeTier, AllowedPackages: slices.Clone(packages),
 		Observations: []string{v1.MobileObservationScreenshot, v1.MobileObservationWindows, v1.MobileObservationTree},
 		Actions:      []v1.MobileActionSpec{{Kind: "invoke", Mode: "accessibility"}, {Kind: "set_value", Mode: "accessibility"}},
 	}
 }
 
-func sharedProfile(packages []string) v1.MobileProfile {
+func sharedProfile(target, policy, privilegeTier string, packages []string) v1.MobileProfile {
 	actions := []v1.MobileActionSpec{
 		{Kind: "tap", CoordSpace: "frame"},
 		{Kind: "long_press", CoordSpace: "frame"},
@@ -490,19 +615,44 @@ func sharedProfile(packages []string) v1.MobileProfile {
 		actions = append(actions, v1.MobileActionSpec{Kind: "key", Key: key})
 	}
 	actions = append(actions, v1.MobileActionSpec{Kind: "launch_app"})
+	if privilegeTier == v1.MobilePrivilegeRoot {
+		actions = append(actions,
+			v1.MobileActionSpec{Kind: "stop_app"},
+			v1.MobileActionSpec{Kind: "pm_clear"},
+			v1.MobileActionSpec{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSystem},
+			v1.MobileActionSpec{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceSecure},
+			v1.MobileActionSpec{Kind: "settings_put", Namespace: v1.MobileSettingsNamespaceGlobal},
+		)
+	}
 	return v1.MobileProfile{
-		Target: v1.MobileTargetInteractive, InputPolicy: v1.MobilePolicyShared,
-		PrivilegeTier: v1.MobilePrivilegeADBShell, AllowedPackages: slices.Clone(packages),
+		Target: target, InputPolicy: policy,
+		PrivilegeTier: privilegeTier, AllowedPackages: slices.Clone(packages),
 		Observations: []string{v1.MobileObservationScreenshot, v1.MobileObservationWindows, v1.MobileObservationTree},
 		Actions:      actions,
 	}
 }
 
 func (b *Backend) StartStrictSession(ctx context.Context, opts mobile.Options, device DeviceInfo, target DeviceTarget) (*mobile.Session, v1.MobileSession, error) {
-	if opts.Request.Require.PrivilegeTier != v1.MobilePrivilegeADBShell {
+	tier := opts.Request.Require.PrivilegeTier
+	if tier != v1.MobilePrivilegeADBShell && (tier != v1.MobilePrivilegeRoot || !b.opts.AllowRoot) {
 		return nil, v1.MobileSession{}, v1.ErrCapabilityUnavailable
 	}
-	driver, err := newDriver(ctx, b, device, target, opts.Request.Require)
+	if opts.Request.Require.Target == v1.MobileTargetManaged &&
+		opts.Request.Require.InputPolicy == v1.MobilePolicyShared && !b.opts.AllowVirtualDisplay {
+		return nil, v1.MobileSession{}, v1.ErrCapabilityUnavailable
+	}
+	if b.agentJAR == "" {
+		return nil, v1.MobileSession{}, errors.New("android agent JAR is required")
+	}
+	var root *RootAccess
+	if tier == v1.MobilePrivilegeRoot {
+		access, err := b.ProbeRoot(ctx, device.Serial)
+		if err != nil {
+			return nil, v1.MobileSession{}, v1.ErrCapabilityUnavailable
+		}
+		root = &access
+	}
+	driver, err := newDriver(ctx, b, device, target, opts.Request, root)
 	if err != nil {
 		return nil, v1.MobileSession{}, err
 	}

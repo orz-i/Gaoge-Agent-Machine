@@ -45,7 +45,7 @@ func TestAndroidIntegration(t *testing.T) {
 		t.Fatalf("device %q not found in %+v", serial, devices)
 	}
 
-	offers, target, _, err := backend.Discover(t.Context(), dev.ID, nil)
+	offers, target, _, err := backend.Discover(t.Context(), dev.ID, DiscoverOptions{})
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestAndroidIntegration(t *testing.T) {
 		},
 		Request: v1.MobileStrictCreate{
 			DisplayID: "0",
-			Require:   readOnlyProfile(),
+			Require:   readOnlyProfile(v1.MobilePrivilegeADBShell),
 		},
 		Discovery:   offers,
 		Reauthorize: func(context.Context) error { return nil },
