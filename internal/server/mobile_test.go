@@ -1202,3 +1202,64 @@ func TestAndroidTunnelResponseHeadersPreserved(t *testing.T) {
 		t.Fatal("timed out waiting for tunnel res_start")
 	}
 }
+
+func TestServerInjectedAndroidBackendAndOnDevice(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	privDir := filepath.Join(root, "private")
+	if err := platform.MkdirAllPrivate(privDir); err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(privDir, "mobile-policy.json")
+	profile := testMobileReadOnlyProfile()
+	profile.PrivilegeTier = v1.MobilePrivilegeAppSandbox
+	rawPolicy, err := json.Marshal(map[string]any{
+		"version": 1,
+		"devices": []any{mobilePolicyGrant(testAndroidID, v1.MobileTransportOnDevice, false, profile)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.WritePrivateFile(policyPath, rawPolicy); err != nil {
+		t.Fatal(err)
+	}
+	driver := newMockMobileDriver(testAndroidID)
+	onDevice := android.DeviceInfo{
+		ID: testAndroidID, Transport: v1.MobileTransportOnDevice, Arch: "arm64",
+		BuildFingerprint: testAndroidFP, BootID: "boot-od", State: v1.Running,
+	}
+	backend := &mockAndroidBackend{driver: driver, devices: map[string]android.DeviceInfo{testAndroidID: onDevice}}
+	base := Config{
+		Token:            strings.Repeat("t", 32),
+		AllowAndroid:     true,
+		MobilePolicyFile: policyPath,
+		AndroidBackend:   backend,
+	}
+	for _, bad := range []func(*Config){
+		func(c *Config) { c.ADBExecutable = "/bin/adb" },
+		func(c *Config) { c.AndroidAgentJAR = "/tmp/agent.jar" },
+		func(c *Config) { c.AllowAndroidSandbox = true },
+	} {
+		cfg := base
+		bad(&cfg)
+		if _, err := New(cfg); err == nil {
+			t.Fatal("expected conflicting AndroidBackend flag to fail")
+		}
+	}
+	s, err := New(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := s.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	out, err := s.mobileDiscovery(t.Context(), testAndroidID, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.instances[v1.MobilePrivilegeAppSandbox]; got != "boot-od-uid--1" {
+		t.Fatalf("app_sandbox instance = %q, want boot-od-uid--1", got)
+	}
+}

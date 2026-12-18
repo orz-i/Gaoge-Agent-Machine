@@ -667,3 +667,112 @@ func remotePathForTest(h *fakeAgentHarness) string {
 	}
 	return remote
 }
+
+func TestStartConnectedSession(t *testing.T) {
+	t.Parallel()
+	dev := DeviceInfo{
+		ID:               "android-" + strings.Repeat("a", 64),
+		Transport:        v1.MobileTransportOnDevice,
+		BuildFingerprint: "google/test/test:14/A/1:user/release-keys",
+		BootID:           "boot-pipe",
+		State:            v1.Running,
+	}
+	req := v1.MobileStrictCreate{
+		DisplayID: "0",
+		Require: v1.MobileProfile{
+			Target:        v1.MobileTargetInteractive,
+			InputPolicy:   v1.MobilePolicyReadOnly,
+			PrivilegeTier: v1.MobilePrivilegeAppSandbox,
+			Observations:  []string{v1.MobileObservationWindows},
+			Actions:       []v1.MobileActionSpec{},
+		},
+	}
+	workerSHA := "sha256:" + strings.Repeat("b", 64)
+	if _, _, err := StartConnectedSession(t.Context(), ConnectedSessionOptions{}); err == nil {
+		t.Fatal("expected nil Conn to fail")
+	}
+	for _, tc := range []struct {
+		name    string
+		uid     int
+		version string
+		wantErr bool
+	}{
+		{name: "uid_mismatch", uid: 99999, version: "android-app-1", wantErr: true},
+		{name: "version_mismatch", uid: 10123, version: "wrong", wantErr: true},
+		{name: "ok", uid: 10123, version: "android-app-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, serverConn := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer closeResource(serverConn)
+				for {
+					frame, err := readFrame(serverConn)
+					if err != nil {
+						return
+					}
+					id, err := headerUint64(frame.raw, "id")
+					if err != nil {
+						return
+					}
+					switch headerString(frame.header, "op") {
+					case "hello":
+						ignoreError(writeFrame(serverConn, map[string]any{
+							"id": id, "ok": true, "uid": tc.uid, "workerVersion": tc.version, "displayId": "0",
+						}, nil))
+					case "state", "snapshot":
+						ignoreError(writeFrame(serverConn, map[string]any{
+							"id": id, "ok": true, "uid": 10123, "locked": false, "view": "v-od", "activePackage": "com.demo.app",
+							"display": map[string]any{"id": "0", "name": "Built-in", "primary": true, "width": 720, "height": 1600, "rotation": 0},
+							"windows": []map[string]any{},
+						}, nil))
+					case "close":
+						ignoreError(writeFrame(serverConn, map[string]any{"id": id, "ok": true, "reclaimed": true}, nil))
+						return
+					}
+				}
+			}()
+			now := time.Now().UTC()
+			opts := ConnectedSessionOptions{
+				Mobile: mobile.Options{
+					Info: v1.ComputerSession{
+						ID: "ms-1", MachineID: dev.ID, Kind: "mobile",
+						ExpiresAt: now.Add(time.Hour).Format(time.RFC3339),
+					},
+					Request: req,
+					Discovery: v1.MobileDiscovery{
+						Mobiles:      []v1.MobileSession{},
+						Capabilities: []v1.MobileProfile{req.Require},
+						Displays:     []v1.MobileDisplay{{ID: "0", Name: "Built-in", Primary: true, Width: 720, Height: 1600, Rotation: 0}},
+						Device:       &v1.MobileDeviceInfo{Platform: "android", Transport: v1.MobileTransportOnDevice},
+					},
+					Reauthorize: func(context.Context) error { return nil },
+				},
+				Device: dev, Conn: clientConn, AuthToken: strings.Repeat("c", 64),
+				ExpectedUID: 10123, WorkerVersion: "android-app-1", WorkerSHA256: workerSHA, DisplayID: "0",
+			}
+			sess, info, err := StartConnectedSession(t.Context(), opts)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected handshake failure")
+				}
+				<-done
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.DisplayID != "0" || info.Width != 720 {
+				t.Fatalf("unexpected session info: %+v", info)
+			}
+			if _, err := sess.Snapshot(t.Context(), "", v1.DesktopElementQuery{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := sess.Close(); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+		})
+	}
+}

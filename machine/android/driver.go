@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"regexp"
@@ -40,6 +41,8 @@ type driver struct {
 
 	expectedUID    int
 	displayID      string
+	workerVersion  string
+	workerSHA256   string
 	isolationID    string
 	sharedChannels []string
 
@@ -54,6 +57,37 @@ type readyInfo struct {
 	version   string
 	sdk       int
 	displayID string
+}
+
+// ConnectedSessionOptions starts a mobile session over an already-connected
+// Android agent socket.
+type ConnectedSessionOptions struct {
+	Mobile        mobile.Options
+	Device        DeviceInfo
+	Conn          net.Conn
+	AuthToken     string
+	ExpectedUID   int
+	WorkerVersion string
+	WorkerSHA256  string
+	DisplayID     string
+}
+
+// StartConnectedSession reuses the Android driver for an already-connected
+// agent, including its handshake, binding, observation, action, and teardown.
+func StartConnectedSession(ctx context.Context, cfg ConnectedSessionOptions) (*mobile.Session, v1.MobileSession, error) {
+	if cfg.Conn == nil {
+		return nil, v1.MobileSession{}, errors.New("connected Android agent socket is required")
+	}
+	d := &driver{
+		device: cfg.Device, bound: copyMobileProfile(cfg.Mobile.Request.Require), client: nil,
+		expectedUID: cfg.ExpectedUID, displayID: cfg.DisplayID,
+		workerVersion: cfg.WorkerVersion, workerSHA256: cfg.WorkerSHA256,
+	}
+	if err := d.handshakeAgent(ctx, cfg.Conn, cfg.AuthToken); err != nil {
+		ignoreError(cfg.Conn.Close())
+		return nil, v1.MobileSession{}, err
+	}
+	return mobile.New(ctx, cfg.Mobile, d)
 }
 
 func newDriver(ctx context.Context, backend *Backend, device DeviceInfo, target DeviceTarget, request v1.MobileStrictCreate, root *RootAccess) (mobile.Driver, error) {
@@ -81,7 +115,7 @@ func newDriver(ctx context.Context, backend *Backend, device DeviceInfo, target 
 	d := &driver{
 		backend: backend, device: device, target: target,
 		bound: copyMobileProfile(request.Require), expectedUID: expectedUID, displayID: "0",
-		serial: device.Serial,
+		workerVersion: WorkerVersion, workerSHA256: backend.workerSHA256, serial: device.Serial,
 	}
 	displayDPI := 320
 	if request.Require.Target == v1.MobileTargetManaged {
@@ -254,6 +288,10 @@ func (d *driver) connectAgent(ctx context.Context, socket, token string) error {
 	if err != nil {
 		return fmt.Errorf("connect android agent: %w", err)
 	}
+	return d.handshakeAgent(ctx, conn, token)
+}
+
+func (d *driver) handshakeAgent(ctx context.Context, conn net.Conn, token string) error {
 	d.client = NewAgentClient(conn)
 	helloCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	hello, _, helloErr := d.client.Call(helloCtx, map[string]any{"op": "hello", "token": token})
@@ -262,10 +300,31 @@ func (d *driver) connectAgent(ctx context.Context, socket, token string) error {
 		return fmt.Errorf("android agent handshake: %w", helloErr)
 	}
 	if !headerBool(hello, "ok") || headerInt(hello, "uid") != d.expectedUID ||
-		headerString(hello, "workerVersion") != WorkerVersion || headerString(hello, "displayId") != d.displayID {
+		headerString(hello, "workerVersion") != d.agentWorkerVersion() || headerString(hello, "displayId") != d.displayID {
 		return errors.New("android agent handshake identity mismatch")
 	}
 	return nil
+}
+
+func (d *driver) agentWorkerVersion() string {
+	if d.workerVersion != "" {
+		return d.workerVersion
+	}
+	return WorkerVersion
+}
+
+func (d *driver) agentWorkerSHA256() string {
+	if d.workerSHA256 != "" {
+		return d.workerSHA256
+	}
+	if d.backend != nil {
+		return d.backend.workerSHA256
+	}
+	return ""
+}
+
+func (d *driver) instanceFingerprint() string {
+	return instanceFingerprint(d.device, d.agentWorkerSHA256(), d.expectedUID)
 }
 
 func copyMobileProfile(profile v1.MobileProfile) v1.MobileProfile {
@@ -472,7 +531,7 @@ func (d *driver) Binding(ctx context.Context, target mobile.Target) (mobile.Bind
 	d.view = envelope.View
 	d.viewMu.Unlock()
 	return mobile.Binding{
-		MachineID: d.device.ID, Instance: d.backend.InstanceFingerprint(d.device, d.expectedUID),
+		MachineID: d.device.ID, Instance: d.instanceFingerprint(),
 		IsolationID: d.isolationID, SharedChannels: slices.Clone(d.sharedChannels), View: envelope.View,
 		ActivePackage: envelope.ActivePackage, Locked: envelope.Locked, Bound: copyMobileProfile(d.bound),
 		Display: mobileDisplay(envelope.Display),
@@ -755,6 +814,9 @@ func (d *driver) removeForwardCleanup(errs *[]error) {
 }
 
 func (d *driver) removeForwardContext(ctx context.Context) error {
+	if d.backend == nil || d.port <= 0 {
+		return nil
+	}
 	var stderr strings.Builder
 	return d.backend.run(ctx, []string{"-s", d.serial, "forward", "--remove", "tcp:" + strconv.Itoa(d.port)}, io.Discard, &stderr)
 }

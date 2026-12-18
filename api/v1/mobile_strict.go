@@ -21,6 +21,7 @@ const (
 const (
 	MobileTargetInteractive = DesktopTargetInteractive
 	MobileTargetManaged     = DesktopTargetManaged
+	MobileTransportOnDevice = "on_device"
 
 	MobilePolicyReadOnly = DesktopPolicyReadOnly
 	MobilePolicyTargeted = DesktopPolicyTargeted

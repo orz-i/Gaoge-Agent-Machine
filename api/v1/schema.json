@@ -773,7 +773,7 @@
       "type": "object", "additionalProperties": false, "required": ["platform"],
       "properties": {
         "platform": { "type": "string", "const": "android" }, "model": { "type": "string" }, "osVersion": { "type": "string" },
-        "sdkInt": { "type": "integer", "minimum": 0 }, "transport": { "type": "string", "enum": ["usb", "tls_mdns", "emulator", "tcp"] },
+        "sdkInt": { "type": "integer", "minimum": 0 }, "transport": { "type": "string", "enum": ["usb", "tls_mdns", "emulator", "tcp", "on_device"] },
         "serialSuffix": { "type": "string" }
       }
     },

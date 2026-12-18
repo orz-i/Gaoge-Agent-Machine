@@ -125,6 +125,18 @@ func TestMobileProfilesRequireExactPrivilegeAndPackageScope(t *testing.T) {
 	}
 }
 
+func TestMobileOnDeviceTransportAndAppSandbox(t *testing.T) {
+	t.Parallel()
+	profile := mobileInteractiveReadOnly()
+	if profile.PrivilegeTier != v1.MobilePrivilegeAppSandbox {
+		t.Fatal("expected app_sandbox profile fixture")
+	}
+	device := v1.MobileDeviceInfo{Platform: "android", Transport: v1.MobileTransportOnDevice}
+	if err := device.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMobileTargetInputPolicySupport(t *testing.T) {
 	t.Parallel()
 	managedShared := mobileManagedProfile()

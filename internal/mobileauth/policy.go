@@ -215,7 +215,7 @@ func validTargetText(text string, limit int) bool {
 
 func validMobileTransport(transport string) bool {
 	switch transport {
-	case "usb", "tls_mdns", "emulator", "tcp":
+	case "usb", "tls_mdns", "emulator", "tcp", v1.MobileTransportOnDevice:
 		return true
 	default:
 		return false

@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"image/png"
@@ -32,6 +33,7 @@ type mobileState struct {
 	client  *Client
 	path    string
 	expires time.Time
+	request v1.MobileStrictCreate
 
 	mu          sync.Mutex
 	session     v1.MobileSession
@@ -40,6 +42,7 @@ type mobileState struct {
 	tokens      map[string]bool
 	busy        bool
 	uncertain   bool
+	refreshErr  error
 	closed      bool
 }
 
@@ -111,7 +114,7 @@ func (c *Client) OpenStrictMobile(ctx context.Context, mid string, req v1.Mobile
 	}
 	state := &mobileState{
 		client: c, path: mobilePath(mid, session.ID), expires: expires,
-		session: cloneMobileSession(session), seen: make(map[string]bool),
+		request: req, session: cloneMobileSession(session), seen: make(map[string]bool),
 		tokens: map[string]bool{session.Control.Token: true},
 	}
 	return &StrictMobile{state: state}, session, nil
@@ -147,6 +150,8 @@ func (d *mobileState) readyLocked() error {
 		return errors.New("mobile closed")
 	case d.uncertain:
 		return desktopUnknown(errors.New("mobile control state unknown"))
+	case d.refreshErr != nil:
+		return d.refreshErr
 	case d.busy:
 		return errors.New("mobile operation in progress")
 	case !time.Now().Before(d.expires):
@@ -154,6 +159,82 @@ func (d *mobileState) readyLocked() error {
 	default:
 		return nil
 	}
+}
+
+// SignMobileControl creates an operator authorization for one mobile control
+// transfer at the current epoch using domain gam.mobile.control.v1.
+func SignMobileControl(privateKey ed25519.PrivateKey, machineID, sessionID, owner string, epoch uint64) (string, error) {
+	return mobileauth.SignControl(privateKey, machineID, sessionID, owner, epoch)
+}
+
+func listedMobile(listing v1.MobileDiscovery, s v1.MobileSession, req v1.MobileStrictCreate) (v1.MobileSession, error) {
+	for _, candidate := range listing.Mobiles {
+		if candidate.ComputerSession != s.ComputerSession || candidate.DisplayID != s.DisplayID || candidate.Bound == nil {
+			continue
+		}
+		if !candidate.Bound.Covers(*s.Bound) || !s.Bound.Covers(*candidate.Bound) || !slices.Equal(candidate.SharedChannels, s.SharedChannels) {
+			continue
+		}
+		if candidate.ControlEpoch < s.ControlEpoch || candidate.ControlEpoch == s.ControlEpoch && candidate.ControlOwner != s.ControlOwner {
+			return v1.MobileSession{}, errors.New("stale mobile control state")
+		}
+		if err := listing.ValidateBound(req, candidate); err != nil {
+			return v1.MobileSession{}, err
+		}
+		return candidate, nil
+	}
+	return v1.MobileSession{}, errors.New("mobile session not found in listing")
+}
+
+// Refresh checks the redacted listing against the original mobile binding.
+func (h *StrictMobile) Refresh(ctx context.Context) (v1.MobileSession, error) {
+	d := h.state
+	d.mu.Lock()
+	if d.closed || d.busy {
+		d.mu.Unlock()
+		return v1.MobileSession{}, errors.New("mobile closed or busy")
+	}
+	s := cloneMobileSession(d.session)
+	d.busy = true
+	d.mu.Unlock()
+
+	listing, err := d.client.DiscoverMobiles(ctx, s.MachineID)
+	var current v1.MobileSession
+	if err == nil {
+		current, err = listedMobile(listing, s, d.request)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil && !time.Now().Before(d.expires) {
+		err = errors.New("mobile expired")
+	}
+
+	d.mu.Lock()
+	d.busy = false
+	d.observation = mobileObservation{}
+	d.refreshErr = err
+	if err != nil {
+		d.mu.Unlock()
+		return v1.MobileSession{}, err
+	}
+	d.session.Locked = current.Locked
+	d.session.ActivePackage = current.ActivePackage
+	d.session.Width = current.Width
+	d.session.Height = current.Height
+	d.session.Rotation = current.Rotation
+	d.session.Displays = slices.Clone(current.Displays)
+	d.session.ObservationNeeded = current.ObservationNeeded
+	if current.ControlEpoch > s.ControlEpoch {
+		d.session.Control.Token = ""
+		d.session.ControlOwner = current.ControlOwner
+		d.session.ControlEpoch = current.ControlEpoch
+		d.session.Control.Mode = current.Control.Mode
+		d.uncertain = false
+	}
+	result := cloneMobileSession(current)
+	d.mu.Unlock()
+	return result, nil
 }
 
 func (d *mobileState) beginObservation(token string, query *v1.DesktopElementQuery) (v1.MobileSession, error) {
@@ -532,7 +613,7 @@ func (d *mobileState) beginControl(req v1.DesktopStrictControl, authorization st
 	if err := req.ValidateForMobile(*session.Bound); err != nil {
 		return v1.MobileSession{}, "", err
 	}
-	if authorization == "" || strings.ContainsAny(authorization, "\r\n") {
+	if !validDesktopSignature(authorization) || d.tokens[authorization] {
 		return v1.MobileSession{}, "", errors.New("mobile control authorization required")
 	}
 	if req.ExpectedEpoch != session.ControlEpoch || req.ControlToken != "" && req.ControlToken != session.Control.Token || req.Owner == "agent" && session.ControlOwner != "manual" {

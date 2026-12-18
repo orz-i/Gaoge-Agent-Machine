@@ -56,6 +56,7 @@ type Config struct {
 	AllowHostDesktop           bool
 	DesktopPolicyFile          string // Empty preserves legacy access only. A file makes all desktop grants explicit.
 	AllowAndroid               bool
+	AndroidBackend             AndroidBackend
 	ADBExecutable              string
 	AndroidAgentJAR            string
 	AndroidGuestDir            string
@@ -76,7 +77,7 @@ type Server struct {
 	local                  *machine.Local
 	ops                    *machine.Operations
 	docker                 machine.ContainerBackend
-	android                androidBackend
+	android                AndroidBackend
 	androidGuest           guestIOBackend
 	containerRuntime       string
 	images                 map[string]bool
@@ -175,15 +176,21 @@ func validateBrowserConfig(cfg Config) error {
 	return nil
 }
 
-func validateAndroidConfig(cfg Config) error {
-	hasFlags := cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.AndroidGuestDir != "" || cfg.EmulatorExecutable != "" ||
+func hasAndroidConfig(cfg Config) bool {
+	return cfg.AndroidBackend != nil || cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.AndroidGuestDir != "" || cfg.EmulatorExecutable != "" ||
 		cfg.MobilePolicyFile != "" || cfg.AllowAndroidRoot || cfg.AllowAndroidDeviceOwner || cfg.AllowAndroidInsecureTCP ||
 		cfg.AllowAndroidVirtualDisplay || cfg.AllowAndroidSandbox
+}
+
+func validateAndroidConfig(cfg Config) error {
 	if !cfg.AllowAndroid {
-		if hasFlags {
+		if hasAndroidConfig(cfg) {
 			return errors.New("android flags require AllowAndroid")
 		}
 		return nil
+	}
+	if cfg.AndroidBackend != nil && (cfg.ADBExecutable != "" || cfg.AndroidAgentJAR != "" || cfg.AllowAndroidSandbox) {
+		return errors.New("AndroidBackend cannot be combined with ADBExecutable, AndroidAgentJAR, or AllowAndroidSandbox")
 	}
 	if cfg.MobilePolicyFile == "" {
 		return errors.New("AllowAndroid requires an explicit MobilePolicyFile")
@@ -282,6 +289,10 @@ func (s *Server) openBackends(cfg Config) error {
 		}
 	}
 	if cfg.AllowAndroid {
+		if cfg.AndroidBackend != nil {
+			s.android = cfg.AndroidBackend
+			return nil
+		}
 		backend, err := android.Open(android.Options{
 			ADBExecutable:       cfg.ADBExecutable,
 			AgentJAR:            cfg.AndroidAgentJAR,

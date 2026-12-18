@@ -122,6 +122,20 @@ func TestMobilePolicyRuntimeGates(t *testing.T) {
 	}
 }
 
+func TestMobilePolicyAcceptsOnDeviceAppSandbox(t *testing.T) {
+	t.Parallel()
+	public, _ := mobileOperator(t)
+	target := mobileTarget(v1.MobileTransportOnDevice)
+	profile := mobileGrantProfile(v1.MobilePrivilegeAppSandbox)
+	policy, err := decodePolicy(mustMarshalMobileDocument(t, mobileGrantDocument(t, public, makeMobileGrant(target, profile))), RuntimeFlags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.MayDiscover(target.MachineID) {
+		t.Fatal("on-device app_sandbox grant was denied")
+	}
+}
+
 func managedSharedProfile(tier string) v1.MobileProfile {
 	profile := mobileGrantProfile(tier)
 	profile.InputPolicy = v1.MobilePolicyShared

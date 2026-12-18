@@ -127,3 +127,26 @@ func TestMobileSessionSharedChannelsSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestMobileDeviceInfoOnDeviceTransportSchema(t *testing.T) {
+	t.Parallel()
+	var doc schemaDoc
+	if err := json.Unmarshal(v1.SchemaJSON(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"platform":"android","transport":"on_device"}`
+	var raw any
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateExtensionSchema(doc, doc.Defs["MobileDeviceInfo"], raw); err != nil {
+		t.Fatal(err)
+	}
+	var device v1.MobileDeviceInfo
+	if err := v1.DecodeMobileJSON([]byte(body), &device); err != nil {
+		t.Fatal(err)
+	}
+	if device.Transport != v1.MobileTransportOnDevice || device.Validate() != nil {
+		t.Fatalf("unexpected on-device device info: %+v", device)
+	}
+}

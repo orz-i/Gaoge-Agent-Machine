@@ -29,25 +29,25 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
 /** Binary length-prefixed JSON framing used by the local socket protocol. */
-final class Framing {
-    static final int MAX_HEADER_BYTES = 4 * 1024 * 1024;
-    static final int MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+public final class Framing {
+    public static final int MAX_HEADER_BYTES = 4 * 1024 * 1024;
+    public static final int MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 
     private Framing() {
     }
 
-    static final class Frame {
-        final JSONObject header;
-        final byte[] payload;
+    public static final class Frame {
+        public final JSONObject header;
+        public final byte[] payload;
 
-        Frame(JSONObject header, byte[] payload) {
+        public Frame(JSONObject header, byte[] payload) {
             this.header = header;
             this.payload = payload;
         }
     }
 
-    static final class ProtocolException extends IOException {
-        ProtocolException(String message) {
+    public static final class ProtocolException extends IOException {
+        public ProtocolException(String message) {
             super(message);
         }
     }
@@ -56,7 +56,7 @@ final class Framing {
      * Reads one complete frame. A null result means a clean EOF before a new
      * frame started.
      */
-    static Frame readFrame(InputStream input) throws IOException {
+    public static Frame readFrame(InputStream input) throws IOException {
         byte[] lengthBytes = new byte[4];
         int first = input.read();
         if (first < 0) {
@@ -92,7 +92,7 @@ final class Framing {
     }
 
     /** Writes one frame and flushes while holding the caller's single write lock. */
-    static void writeFrame(OutputStream output, JSONObject header, byte[] payload,
+    public static void writeFrame(OutputStream output, JSONObject header, byte[] payload,
             Object writeLock) throws IOException {
         byte[] actualPayload = payload == null ? new byte[0] : payload;
         if (actualPayload.length > MAX_PAYLOAD_BYTES) {

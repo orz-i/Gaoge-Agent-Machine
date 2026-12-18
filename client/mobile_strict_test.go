@@ -131,6 +131,86 @@ func TestStrictMobileSessionClonesSharedChannels(t *testing.T) {
 	}
 }
 
+func TestSignMobileControl(t *testing.T) {
+	t.Parallel()
+	public, private := desktopOperator(t)
+	signature, err := SignMobileControl(private, "m", "ms1", "manual", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := desktopauth.VerifyControlWithDomain(mobileauth.ControlDomain, public, "m", "ms1", "manual", 4, []string{signature}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStrictMobileRefresh(t *testing.T) {
+	t.Parallel()
+	req := mobileTestRequest(false)
+	rotated := mobileTestDisplay(640, 360, 90)
+	updated := mobileTestSession("ms1", req, true)
+	updated.ControlOwner = "manual"
+	updated.ControlEpoch = 2
+	updated.Control.Mode = "manual"
+	updated.Rotation = 90
+	updated.Width = 640
+	updated.Height = 360
+	updated.Displays = []v1.MobileDisplay{rotated}
+	updatedDisc := mobileTestDiscovery(req)
+	updatedDisc.Displays = []v1.MobileDisplay{rotated}
+	updatedDisc.Mobiles = []v1.MobileSession{updated}
+
+	regressed := updated
+	regressed.ControlEpoch = 1
+	regressedDisc := updatedDisc
+	regressedDisc.Mobiles = []v1.MobileSession{regressed}
+
+	emptyDisc := updatedDisc
+	emptyDisc.Mobiles = []v1.MobileSession{}
+
+	steps := append(openMobileStep(t, req),
+		mobileServerStep{route: mobileTestList, handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeDesktopResponse(t, w, http.StatusOK, []byte(wireJSON(t, updatedDisc)))
+		}},
+		mobileServerStep{route: mobileTestList, handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeDesktopResponse(t, w, http.StatusOK, []byte(wireJSON(t, regressedDisc)))
+		}},
+		mobileServerStep{route: mobileTestList, handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeDesktopResponse(t, w, http.StatusOK, []byte(wireJSON(t, emptyDisc)))
+		}},
+		mobileServerStep{route: mobileTestList, handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeDesktopResponse(t, w, http.StatusOK, []byte(wireJSON(t, updatedDisc)))
+		}},
+	)
+	c := newScriptedMobileClient(t, steps...)
+	h, _, err := c.OpenStrictMobile(t.Context(), "m", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.state.uncertain = true
+	got, err := h.Refresh(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ControlEpoch != 2 || got.ControlOwner != "manual" || got.Rotation != 90 {
+		t.Fatalf("unexpected refreshed session: %+v", got)
+	}
+	if h.state.session.Control.Token != "" || h.state.uncertain {
+		t.Fatal("epoch advance did not clear stale token and uncertain flag")
+	}
+	if _, err := h.Refresh(t.Context()); err == nil {
+		t.Fatal("expected epoch regression to fail refresh")
+	}
+	if _, err := h.Snapshot(t.Context(), "", v1.DesktopElementQuery{}); err == nil {
+		t.Fatal("expected refreshErr to block subsequent observation")
+	}
+	if _, err := h.Refresh(t.Context()); err == nil {
+		t.Fatal("expected missing session to fail refresh")
+	}
+	if _, err := h.Refresh(t.Context()); err != nil {
+		t.Fatalf("expected valid refresh to recover: %v", err)
+	}
+}
+
 func mobileTestPNG(t *testing.T, width, height int) []byte {
 	t.Helper()
 	var buf bytes.Buffer

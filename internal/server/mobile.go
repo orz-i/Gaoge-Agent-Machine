@@ -14,7 +14,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine/android"
 )
 
-type androidBackend interface {
+type AndroidBackend interface {
 	ListDevices(context.Context) ([]android.DeviceInfo, error)
 	InspectDevice(context.Context, string) (android.DeviceInfo, error)
 	Discover(context.Context, string, android.DiscoverOptions) (v1.MobileDiscovery, android.DeviceTarget, string, error)
@@ -24,7 +24,7 @@ type androidBackend interface {
 	Close() error
 }
 
-var _ androidBackend = (*android.Backend)(nil)
+var _ AndroidBackend = (*android.Backend)(nil)
 
 type mobileGrant struct {
 	policy   mobileauth.Policy
@@ -248,12 +248,15 @@ func (s *Server) mobileDiscovery(ctx context.Context, mid string, expanded bool,
 		return o, errNotFound
 	}
 	o.device = dev
-	o.instances = make(map[string]string, 2)
+	o.instances = make(map[string]string, 3)
 	for _, tier := range []string{v1.MobilePrivilegeADBShell, v1.MobilePrivilegeRoot} {
 		uid, ok := android.UIDForPrivilegeTier(tier)
 		if ok {
 			o.instances[tier] = s.android.InstanceFingerprint(dev, uid)
 		}
+	}
+	if dev.Transport == v1.MobileTransportOnDevice {
+		o.instances[v1.MobilePrivilegeAppSandbox] = s.android.InstanceFingerprint(dev, -1)
 	}
 	if !expanded || dev.State != machine.Running {
 		return o, nil

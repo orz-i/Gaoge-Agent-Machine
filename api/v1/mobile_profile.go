@@ -263,7 +263,7 @@ func (d MobileDeviceInfo) Validate() error {
 	if d.Platform != "android" {
 		return errors.New("mobile device platform must be android")
 	}
-	if d.Transport != "" && d.Transport != "usb" && d.Transport != "tls_mdns" && d.Transport != "emulator" && d.Transport != "tcp" {
+	if d.Transport != "" && d.Transport != "usb" && d.Transport != "tls_mdns" && d.Transport != "emulator" && d.Transport != "tcp" && d.Transport != MobileTransportOnDevice {
 		return errors.New("invalid mobile transport")
 	}
 	if d.SDKInt < 0 || !validMobileText(d.Model) || !validMobileText(d.OSVersion) || !validMobileText(d.SerialSuffix) {
