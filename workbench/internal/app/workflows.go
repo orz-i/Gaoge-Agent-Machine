@@ -50,6 +50,7 @@ func (c *Controller) closeSelectionLocked() {
 	}
 	c.cancelFilesLocked()
 	c.desktop.resetLocked()
+	c.mobile.resetLocked()
 }
 
 func (c *Controller) cloneWorkflowsLocked(s *Snapshot) {

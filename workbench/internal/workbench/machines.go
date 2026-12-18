@@ -194,6 +194,12 @@ func machineList(state *ui.Signal[app.Snapshot], rows *ui.Memo[[]app.Machine], s
 		}
 		ui.Table(rows, func(m app.Machine) string { return m.ID }, columns, func(m app.Machine, col int) {
 			text := value([...]string{m.ID, m.Backend, machineState(m.State), m.Workspace, m.Image}[col])
+			if col == 1 && m.Backend == "android" {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Badge("Android").Tooltip("Android 移动设备").Style(s.Background(s.Palette.Accent.Alpha(0.12)), s.TextColor(s.Palette.Accent))
+				})
+				return
+			}
 			if col == 2 {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					statusDot(func() s.Color { return stateColor(app.State(m.State)) })

@@ -74,6 +74,9 @@ type WorkflowActions interface {
 	ManageDesktop(DesktopCommand, string) error
 	ApplyDesktop(DesktopCommand, DesktopInput) error
 	HideDesktop()
+	ManageMobile(MobileCommand, string) error
+	ApplyMobile(MobileCommand, MobileInput) error
+	HideMobile()
 	SubmitTask(Target, string, string) (string, error)
 	TrackTask(Target, string) error
 	SelectTask(string)
@@ -85,7 +88,8 @@ type WorkflowActions interface {
 // no separate files capability; terminal=true is the server's guest marker for
 // containers. No capability is inferred for an unknown backend.
 func MachineEligible(m Machine) bool {
-	return m.State == "running" && (m.Backend == "local" || ((m.Backend == "docker" || m.Backend == "container" || m.Backend == "wslc") && m.Terminal))
+	return m.State == "running" && (m.Backend == "local" || m.Backend == "android" && m.Terminal ||
+		(m.Backend == "docker" || m.Backend == "container" || m.Backend == "wslc") && m.Terminal)
 }
 
 func ContainerMachine(m Machine) bool {

@@ -34,6 +34,7 @@ type Controller struct {
 	files     *fileManager
 	terminal  *terminalManager
 	desktop   *desktopManager
+	mobile    *mobileManager
 	workflows *workflowRunner
 }
 
@@ -84,6 +85,7 @@ func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
 	c.files = &fileManager{Controller: c}
 	c.terminal = &terminalManager{Controller: c}
 	c.desktop = &desktopManager{Controller: c}
+	c.mobile = &mobileManager{Controller: c}
 	c.workflows = &workflowRunner{Controller: c}
 	return c
 }
@@ -286,6 +288,7 @@ func (c *Controller) snapshotLocked() Snapshot {
 	snapshot.Monitor.Samples = slices.Clone(snapshot.Monitor.Samples)
 	snapshot.Machines = slices.Clone(snapshot.Machines)
 	snapshot.Desktop = snapshot.Desktop.clone()
+	snapshot.Mobile = snapshot.Mobile.clone()
 	c.cloneWorkflowsLocked(&snapshot)
 	if snapshot.Terminal.Outcome.Result != nil {
 		result := *snapshot.Terminal.Outcome.Result
@@ -317,6 +320,7 @@ func (c *Controller) reconcileSelectionLocked() {
 	}
 	if s.MachineError != "" || s.hasMachineList() {
 		c.desktop.checkMachineLocked()
+		c.mobile.checkMachineLocked()
 	}
 }
 

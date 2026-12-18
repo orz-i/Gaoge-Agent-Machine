@@ -22,6 +22,7 @@ var (
 	filesIcon      = lineIcon("M2 4h6l2 2h8v10H2z M2 8h16")
 	tasksIcon      = lineIcon("M3 2h14v16H3z M6 6l1.5 1.5L10 5 M12 6.5h2 M6 12l1.5 1.5L10 11 M12 12.5h2")
 	desktopIcon    = lineIcon("M2 3h16v11H2z M10 14v3 M6 17h8")
+	mobileIcon     = lineIcon("M6 2h8a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 14 18H6a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 6 2z M9.5 15h1")
 	connectionIcon = lineIcon("M7 2v4 M13 2v4 M4 6h12 M5 6v3a5 5 0 0 0 10 0V6 M10 14v4")
 	oneLine        = s.Of(s.MinWidth(0), s.SingleLine(true))
 	cardStyle      = s.Of(s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(10))
@@ -38,6 +39,7 @@ func workbenchSidebar(page *ui.Signal[string]) {
 			ui.SidebarItem("files", filesIcon, "文件")
 			ui.SidebarItem("tasks", tasksIcon, "任务")
 			ui.SidebarItem("desktop", desktopIcon, "桌面")
+			ui.SidebarItem("mobile", mobileIcon, "移动端")
 		})
 		ui.SidebarSection("设置", nil, func() {
 			ui.SidebarItem("connections", connectionIcon, "连接")

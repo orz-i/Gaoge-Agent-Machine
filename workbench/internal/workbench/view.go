@@ -49,6 +49,7 @@ func View(parent context.Context, cleanup *sync.WaitGroup) func() {
 			cancel()
 			controller.Close()
 			cleanup.Go(controller.WaitDesktop)
+			cleanup.Go(controller.WaitMobile)
 		})
 		render(state, actions)
 	}
@@ -123,6 +124,8 @@ func render(state *ui.Signal[app.Snapshot], actions Actions) {
 						tasksView(workflows)
 					case "desktop":
 						desktopView(workflows)
+					case "mobile":
+						mobileView(workflows)
 					default:
 						machinesView(state, selected, tab, page, actions, terminal, workflows)
 					}
@@ -151,7 +154,11 @@ func machineDetails(state *ui.Signal[app.Snapshot], selected *ui.Signal[string])
 				ui.Text("机器："+m.ID).Style(s.FontWeight(s.Semibold), s.BreakAll(true)).Selectable()
 				ui.Text("工作区：" + value(m.Workspace) + " · 镜像：" + value(m.Image)).Style(s.BreakAll(true)).Selectable()
 				ui.Text("系统：" + value(m.OS) + " / " + value(m.Arch) + " · Shell：" + value(m.Shell)).Style(s.BreakAll(true)).Selectable()
-				ui.Text(fmt.Sprintf("终端 %s · 浏览器 %s · 请到“桌面”页查询可协商的策略", yesNo(m.Terminal), yesNo(m.Browser))).Style(muted)
+				hint := fmt.Sprintf("终端 %s · 浏览器 %s · 请到“桌面”页查询可协商的策略", yesNo(m.Terminal), yesNo(m.Browser))
+				if m.Backend == "android" {
+					hint = fmt.Sprintf("终端 %s · 浏览器 %s · 请到“移动端”页查询可协商的移动策略", yesNo(m.Terminal), yesNo(m.Browser))
+				}
+				ui.Text(hint).Style(muted)
 			})
 		})
 	})

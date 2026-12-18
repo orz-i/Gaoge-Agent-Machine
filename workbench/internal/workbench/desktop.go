@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -181,19 +182,24 @@ func desktopOffer(w *workflowUI, cmd app.DesktopCommand, p v1.DesktopProfile, di
 	})
 }
 
-func desktopDetails(info app.DesktopInfo) {
+func sessionControlSummary(owner string, epoch uint64, needsObservation, locked bool, lockedText string) string {
 	control := "只读 · 无控制权"
-	if info.Epoch != 0 {
-		control = fmt.Sprintf("控制者 %s · 代次 %d", info.Owner, info.Epoch)
-		if info.NeedsObservation {
+	if epoch != 0 {
+		control = fmt.Sprintf("控制者 %s · 代次 %d", owner, epoch)
+		if needsObservation {
 			control += " · 需重新观察"
 		} else {
 			control += " · 已观察"
 		}
 	}
-	if info.Locked {
-		control += " · 桌面已锁定"
+	if locked {
+		control += " · " + lockedText
 	}
+	return control
+}
+
+func desktopDetails(info app.DesktopInfo) {
+	control := sessionControlSummary(info.Owner, info.Epoch, info.NeedsObservation, info.Locked, "桌面已锁定")
 	ui.Text("会话 ID：" + info.ID + " · " + control)
 	ui.Text(fmt.Sprintf("显示 %s · %d×%d · 到期 %s", info.DisplayID, info.Width, info.Height, timestamp(info.Expires))).Style(muted)
 	ui.Text(profileText(info.Bound)).Style(muted)
@@ -243,33 +249,39 @@ func desktopSession(w *workflowUI, d app.DesktopState, cmd app.DesktopCommand) {
 	desktopPreview(w, d, cmd)
 }
 
-func desktopControl(w *workflowUI, d app.DesktopState, cmd app.DesktopCommand) {
+func controlTransferForm(w *workflowUI, machineID, sessionID string, epoch uint64, canAgent bool, hint string, submit func(owner, signature string) error) {
 	owner := ui.NewSignal("")
 	ui.Row().Style(s.Gap(8)).Children(func() {
 		ui.Button("手动接管…").OnClick(func() { owner.Set("manual") })
-		if d.CanTransfer("agent") {
+		if canAgent {
 			ui.Button("交还 Agent…").OnClick(func() { owner.Set("agent") })
 		}
-		ui.Text("换权需要外部签名。仅私有应用支持手动提交动作。").Style(muted, s.Grow(1), s.MinWidth(0))
+		ui.Text(hint).Style(muted, s.Grow(1), s.MinWidth(0))
 	})
 	ui.DynamicOn(owner.Get, func(to string) {
 		if to == "" {
 			return
 		}
-		ui.Text(fmt.Sprintf("签名目标：机器 %s · 会话 %s · owner=%s · 当前代次 %d", cmd.Target.MachineID, d.Active.ID, to, d.Active.Epoch))
+		ui.Text(fmt.Sprintf("签名目标：机器 %s · 会话 %s · owner=%s · 当前代次 %d", machineID, sessionID, to, epoch))
 		auth := ui.NewSignal("")
 		ui.OnCleanup(func() { auth.Set("") })
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.TextInput(auth).Password(true).MaxLength(128).Placeholder("仅粘贴本次签名，请勿输入私钥").Label("换权签名").Style(s.Grow(1), s.MinWidth(0))
 			ui.Button("取消换权").OnClick(func() { owner.Set("") })
 			ui.Button("提交换权").Disabled(func() bool { return auth.Get() == "" }).OnClick(func() {
-				transfer := cmd
-				transfer.Kind = to
 				signature := auth.Peek()
 				owner.Set("")
-				w.result(w.actions.ManageDesktop(transfer, signature))
+				w.result(submit(to, signature))
 			})
 		})
+	})
+}
+
+func desktopControl(w *workflowUI, d app.DesktopState, cmd app.DesktopCommand) {
+	controlTransferForm(w, cmd.Target.MachineID, d.Active.ID, d.Active.Epoch, d.CanTransfer("agent"), "换权需要外部签名。仅私有应用支持手动提交动作。", func(to, signature string) error {
+		transfer := cmd
+		transfer.Kind = to
+		return w.actions.ManageDesktop(transfer, signature)
 	})
 }
 
@@ -294,11 +306,15 @@ func desktopLive(w *workflowUI, target app.Target) {
 	})
 }
 
-func desktopBitmap(d app.DesktopState, label string) {
+func asyncBitmap(frame image.Image, label string, height float32) {
 	bitmap := ui.NewAsync(nil, func(context.Context, int) (ui.ImageSource, error) {
-		return ui.NewBitmap(d.Frame), nil
+		return ui.NewBitmap(frame), nil
 	})
-	ui.Image(bitmap).Label(label).Style(s.Width(s.Fill), s.Height(420))
+	ui.Image(bitmap).Label(label).Style(s.Width(s.Fill), s.Height(height))
+}
+
+func desktopBitmap(d app.DesktopState, label string) {
+	asyncBitmap(d.Frame, label, 420)
 }
 
 func desktopPreview(w *workflowUI, d app.DesktopState, cmd app.DesktopCommand) {

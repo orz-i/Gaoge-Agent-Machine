@@ -87,6 +87,7 @@ type Snapshot struct {
 	SelectedMachine     string
 	Terminal            TerminalState
 	Desktop             DesktopState
+	Mobile              MobileState
 	ProfileGeneration   uint64
 	SelectionGeneration uint64
 	MachineAction       ActionState

@@ -116,30 +116,46 @@ func (j *desktopJob) open(ctx context.Context) error {
 	return nil
 }
 
+func reconcileRefreshedEpoch(prevEpoch, nextEpoch uint64, token *string, uncertain *bool, okMessage string) (bool, string) {
+	if nextEpoch != prevEpoch {
+		*token, *uncertain = "", false
+	}
+	if *uncertain {
+		return true, "换权结果未确认，尚未查询到新的控制代次"
+	}
+	return false, okMessage
+}
+
+func controlTransferRequest(owner string, epoch uint64, token string) v1.DesktopStrictControl {
+	request := v1.DesktopStrictControl{Owner: owner, ExpectedEpoch: epoch}
+	if request.Owner == "agent" {
+		request.ControlToken = token
+	}
+	return request
+}
+
+func recheckInterruptedRefresh(refresh func(context.Context) error, closeFn func(context.Context) error, logUnconfirmed func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if refresh(ctx) != nil || closeFn(ctx) != nil {
+		logUnconfirmed()
+	}
+}
+
 func (j *desktopJob) refresh(ctx context.Context) error {
 	current, err := j.lease.handle.Refresh(ctx)
 	if err != nil {
 		return err
 	}
 	active := j.info(current)
-	if active.Epoch != j.state.Active.Epoch {
-		j.lease.token, j.lease.uncertain = "", false
-	}
-	j.state.Active, j.state.NeedsRefresh = active, j.lease.uncertain
-	j.state.Action.Message = "已核对当前会话状态"
-	if j.lease.uncertain {
-		j.state.Action.Message = "换权结果未确认，尚未查询到新的控制代次"
-	}
+	needsRefresh, message := reconcileRefreshedEpoch(j.state.Active.Epoch, active.Epoch, &j.lease.token, &j.lease.uncertain, "已核对当前会话状态")
+	j.state.Active, j.state.NeedsRefresh, j.state.Action.Message = active, needsRefresh, message
 	return nil
 }
 
 func (j *desktopJob) transfer(ctx context.Context, authorization string) error {
 	s := &j.state.Active
-	request := v1.DesktopStrictControl{Owner: j.cmd.Kind, ExpectedEpoch: s.Epoch}
-	if request.Owner == "agent" {
-		request.ControlToken = j.lease.token
-	}
-	result, err := j.lease.handle.Control(ctx, request, authorization)
+	result, err := j.lease.handle.Control(ctx, controlTransferRequest(j.cmd.Kind, s.Epoch, j.lease.token), authorization)
 	if err != nil {
 		return err
 	}
@@ -264,9 +280,23 @@ func (j *desktopJob) info(s v1.DesktopSession) DesktopInfo {
 }
 
 func (j *desktopJob) text(raw string) string {
-	text := j.session.redact(raw)
-	if j.lease.token != "" {
-		text = strings.ReplaceAll(text, j.lease.token, "[REDACTED]")
+	return redactSessionText(j.session.redact, j.lease.token, raw)
+}
+
+func closeDesktop(h *client.StrictDesktop) error {
+	return closeWithTimeout(h)
+}
+
+func closeWithTimeout(h interface{ Close(context.Context) error }) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return h.Close(ctx)
+}
+
+func redactSessionText(redact func(string) string, token, raw string) string {
+	text := redact(raw)
+	if token != "" {
+		text = strings.ReplaceAll(text, token, "[REDACTED]")
 	}
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
@@ -276,36 +306,31 @@ func (j *desktopJob) text(raw string) string {
 	}, boundedText(text, 256))
 }
 
-func closeDesktop(h *client.StrictDesktop) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return h.Close(ctx)
-}
-
 func cleanupUnconfirmed() {
 	log.Print("桌面会话结果未确认，请重新连接查询状态")
 }
 
-func (j *desktopJob) retire(err error) {
-	if errors.Is(err, client.ErrDesktopOutcomeUnknown) {
-		cleanupUnconfirmed()
+func retireStrictSession(kind string, err error, unknown bool, uncertain bool, expires time.Time, refresh, closeFn func(context.Context) error, dispose, logUnconfirmed func()) {
+	if unknown {
+		logUnconfirmed()
 		// Only an interrupted action still has a confirmed handle to close.
-		if j.cmd.Kind != "action" {
+		if kind != "action" {
 			return
 		}
 	}
-	if j.cmd.Kind == "refresh" && errors.Is(err, context.Canceled) && !j.lease.uncertain && time.Now().Before(j.state.Active.Expires) {
+	if kind == "refresh" && errors.Is(err, context.Canceled) && !uncertain && time.Now().Before(expires) {
 		// The SDK blocks Close after a failed Refresh. Recheck the original
 		// binding once with a cleanup deadline independent of the selection.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		h := j.lease.handle
-		if _, checkErr := h.Refresh(ctx); checkErr != nil || h.Close(ctx) != nil {
-			cleanupUnconfirmed()
-		}
+		recheckInterruptedRefresh(refresh, closeFn, logUnconfirmed)
 		return
 	}
-	j.lease.dispose()
+	dispose()
+}
+
+func (j *desktopJob) retire(err error) {
+	h := j.lease.handle
+	retireStrictSession(j.cmd.Kind, err, errors.Is(err, client.ErrDesktopOutcomeUnknown), j.lease.uncertain, j.state.Active.Expires,
+		func(ctx context.Context) error { _, e := h.Refresh(ctx); return e }, func(ctx context.Context) error { return h.Close(ctx) }, j.lease.dispose, cleanupUnconfirmed)
 }
 
 func (l desktopLease) dispose() {

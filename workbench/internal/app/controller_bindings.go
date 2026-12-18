@@ -47,6 +47,19 @@ func (c *Controller) HideDesktop() {
 	c.desktop.hide()
 }
 
+func (c *Controller) ManageMobile(cmd MobileCommand, authorization string) error {
+	return c.mobile.submit(cmd, authorization, nil)
+}
+
+func (c *Controller) ApplyMobile(cmd MobileCommand, input MobileInput) error {
+	cmd.Kind = "action"
+	return c.mobile.submit(cmd, "", &input)
+}
+
+func (c *Controller) HideMobile() {
+	c.mobile.hide()
+}
+
 func (c *Controller) ManageMachine(cmd MachineCommand) error {
 	return c.workflows.ManageMachine(cmd)
 }
