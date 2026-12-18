@@ -186,6 +186,12 @@ compiles the shared public `Framing.java` from `tools/android-agent/`, and packs
 `classes.dex` and `lib/<abi>/libgamnode.so` uncompressed with 16 KB `zipalign`
 (`-P 16 -f 4`) and `apksigner`.
 
+- **UI layout**: Keeps everyday flows focused across three bottom-navigation
+  tabs (`首页`, `权限`, `设置`) with a dedicated pairing sub-page (`连接服务端`)
+  and an opt-in `高级与开发者` sub-page for raw device fingerprints,
+  `mobile-policy.json` editing, and on-demand `su` / `Shizuku` / `Device Owner`
+  probing. The default access mode is deny-all (`全部禁止`); a single tap
+  switches to `仅查看` using the native pinned read-only policy template.
 - **Execution & security boundary**: Executes `L0` (`app_sandbox`) only via
   `GamAccessibilityService` (does **not** set `isAccessibilityTool="true"`;
   API 30+ `takeScreenshot` maps `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW` to
@@ -308,6 +314,84 @@ All routes live under `/v1/machines/{machine}`:
 Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
 
 ## Verification record
+
+### Phase 2 & Phase 3 physical device verification (2026-12-18, OnePlus 8T, non-root)
+
+- **Host**: Windows 11 (build `26200`, `amd64`), USB ADB (`adb.exe` 37.0.1).
+- **Device**: OnePlus 8T (`KB2000`, `...a6a3`), Android 14 (SDK 34, ColorOS 14,
+  `arm64-v8a`, security patch `2024-08-05`,
+  `OnePlus/OnePlus8T_CH/OnePlus8T:14/UKQ1.230924.001/R.1983865_1_2:user/release-keys`),
+  `1080x2400`, `480 dpi`, `uid=2000(shell)`, non-root.
+- **Artifacts verified**:
+  - `.cache/android-agent/gam-android-agent.jar` (`android-agent-2`, 39,355 B,
+    `sha256:daef648a05a4fdf86f8156669ea69a0bfe8de4e2235c5f4c9d1fe8b759910f7a`).
+  - `.cache/quality/reports/build/gam-linux-arm64` (18,731,984 B,
+    `sha256:4c522ffebb892d34a280fc6484861633b8725febd3da9c242c992d18bf128037`).
+  - `.cache/android-app/gam-android-node.apk` (`android-app-1`, 28,245,027 B,
+    `sha256:54e3d0c976881d144b4c5004b49b4f7e7a8206d6c03057fc64aa984b5e1d837f`;
+    `zipalign -c -P 16 4` PASS, `apksigner verify` PASS).
+- **Phase 2 USB `gam serve` E2E (`10/10` PASS, empty `gam serve` stderr, zero
+  leaked forwards or stray `app_process`/`gam-guest` processes)**:
+  - `GET /v1/machines` (319 ms): `backend=android`, `state=running`,
+    `arch=arm64`, `terminal=true`, `browser=false`, `desktop=false`.
+  - `DiscoverMobiles` (1.248 s): 3 `adb_shell` offers
+    (`interactive/read_only`, `interactive/shared`, `managed/shared`); `root`
+    omitted on non-root even with `--allow-android-root`.
+  - `POST /mobiles/strict` `root` -> `409 capability_unavailable` (1.212 s).
+  - Sandbox Files (4.997 s): `Upload` / `List` / `Download` / `Remove`
+    round-tripped a 46-byte binary payload containing `\r\n\x00\xff\n` bit-for-bit.
+  - Sandbox Operation (2.93 s): `Submit` / `Query` / `ReadOutput`
+    (`state=succeeded`, `exit=0`, `stdout="gam-op-ok\naarch64\n2000"`).
+  - Sandbox Terminal (1.526 s): PTY `exit=0`, 109 bytes output, clean close.
+  - Interactive `read_only` (8.036 s): `android-agent-2` screenshot
+    (150,354 B, `1080x2400`, `rot=0`), 2 windows, `Refresh` matched, closed.
+  - Interactive `shared` (6.963 s): `SignMobileControl` `manual` (epoch 2) ->
+    `Refresh` -> `agent` (epoch 3), closed.
+  - `VirtualDisplay managed/shared (720x1280)` (10.987 s): created display `4`
+    with `shared=[audio clipboard notifications]`, launched
+    `com.coloros.calculator` via `launch_app`, captured 58,005 B PNG
+    (`720x1280`), `Refresh` matched, closed. (Note: capturing a `VirtualDisplay`
+    before any app renders a frame returns `422 operation_failed`.)
+- **Real-device bugs fixed during Phase 2 acceptance**:
+  - Windows `adb.exe` 37.0.1 `shell -T` strips `0x0d` (`\r`) from stdin and
+    expands `\n` -> `\r\n` on stdout, corrupting chunked uploads and binary
+    downloads. [`machine/android/guest.go`](../machine/android/guest.go) and
+    [`machine/android_guest.go`](../machine/android_guest.go) now base64-tunnel
+    guest stdin (and `Download` stdout) under `set -o pipefail`.
+  - [`machine/android_guest.go`](../machine/android_guest.go) now discards a
+    benign `Kill` race error (such as Windows `TerminateProcess: Access is
+    denied.`) when `adb.exe` already terminated with an `*exec.ExitError`.
+  - [`VirtualDisplayHost.java`](../tools/android-agent/src/com/gaoge/gam/agent/VirtualDisplayHost.java)
+    now resolves the `com.android.shell` package context when running as
+    `UID 2000` (`SHELL_UID`), avoiding `DisplayManagerService` rejecting the
+    default `"android"` (`UID 1000`) system context.
+- **Phase 3 standalone APK (`on_device`) live checks**:
+  - Cold-launched on `KB2000` (439 ms, `arm64-v8a`, `libgamnode.so` loaded
+    directly from `base.apk`, zero crash). Displayed `Worker SHA-256` matched the
+    installed APK SHA-256 bit-for-bit; dark status-bar icons rendered cleanly on
+    light backgrounds.
+  - One-tap `仅查看` mode generated and atomically saved the pinned
+    `mobile-policy.json` (1 grant, `0600`) without manual JSON editing.
+  - On-demand `按需探测` in `高级与开发者` reported `Device Owner: 否`,
+    `Shizuku: 未安装`, `su: 未检测到 su`.
+  - Reverse tunnel over `adb reverse tcp:18792 tcp:18792` (against a local mock
+    hub): pairing (`PAIRED name="KB2000" backends=["android"]`), WebSocket
+    connect (`CONNECTED`), `GET /v1/machines` over the tunnel
+    (`backend=android`, `terminal=false`, `arch=arm64`, and fail-closed
+    `state=stopped` while `GamAccessibilityService` remained disabled), and
+    graceful stop/disconnect (`DISCONNECTED`) all passed.
+  - Because ColorOS 14 denied `WRITE_SECURE_SETTINGS` and
+    `MANAGE_APP_OPS_MODES` to `uid=2000(shell)`, `GamAccessibilityService` was
+    not toggled on via ADB during the automated run; live `on_device`
+    `DiscoverMobiles`, `POST /mobiles/strict`, `takeScreenshot`, and
+    `snapshot`/`includeTree` remain pending a manual toggle on-device.
+- **Workbench controller live smoke (`workbench/internal/app`, `12.30 s`, PASS)**:
+  - Connected a real `app.Controller` to live Phase 2 `gam serve` against
+    `KB2000`: `SelectMachine` (`MobileEligible=true`), `discover` (998 ms),
+    `open` (`read_only`, 4.011 s, `hasLease=false`), `screenshot` (1.343 s,
+    `1080x2400`), and `close` (361 ms), asserting full JSON-marshaled snapshots
+    contained zero copies of the bearer token and `gam serve` stderr remained
+    empty.
 
 ### Phase 3 automated verification (2026-12-18, mock/unit/build/lint)
 
@@ -499,19 +583,14 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
   run, and `DELETE /mobiles/{session}` -> `204` was verified via `httptest`
   (`internal/server/mobile_test.go`) while live `sess.Close()` / driver teardown
   was verified in `TestAndroidIntegration -race`.
-- **Phase 2 live-device gaps**: No physical Android device was connected after
-  Phase 2 implementation finished (`adb devices -l` was empty), and no rooted
-  Android device is available locally. The following are verified by unit/mock
-  tests and cross-builds only, **not** yet on a live Android device:
-  - `android-agent-2` live session lifecycle, `VirtualDisplay` (`managed` +
-    `shared` and `managed` + `isolated`), `InputEvent.setDisplayId` reflection,
-    and `am start --display`.
+- **Phase 2 live-device gaps**: No rooted Android device is available locally.
+  The following remain verified by unit/mock tests and cross-builds only,
+  **not** yet on a live Android device:
+  - `VirtualDisplay` `managed` + `isolated` (note: `managed` + `shared`
+    `720x1280` + `launch_app` + screenshot passed on OnePlus 8T).
   - Live `root` (`UID 0`) discovery, `su 0` / `su -c` launch, `stop_app`,
-    `pm_clear`, and `settings_put` execution/readback (plus non-root `root`-tier
-    rejection against `android-agent-2`).
-  - Live end-to-end Android Files, Terminal, and Durable Operations via
-    `gam-linux-arm64` / `gam-linux-amd64` over `adb shell -T` (only the standalone
-    `gam-linux-arm64 version` / `ls` feasibility probe ran earlier).
+    `pm_clear`, and `settings_put` execution/readback (non-root `root`-tier
+    omission and `409 capability_unavailable` rejection passed live).
   - Live `gam android pair` (wireless TLS pairing) and `gam android avd start` /
     `stop`.
 - **Tooling gap**: `govulncheck` is not installed in `%PATH%`, so
@@ -524,18 +603,21 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
   Linux/macOS host `adb` runs remain unverified live (unit-tested and
   cross-compiled only).
 - **Phase 3 unverified items**:
-  - Standalone APK (`gam-android-node.apk`) has **not** been installed or run on
-    a live Android device (including `GamAccessibilityService` enabling,
-    `takeScreenshot` / `FLAG_SECURE`, single-use `MediaProjection` on Android
-    14+/15+, Restricted Settings on Android 13+, Android 17+ Advanced
-    Protection, Android `netd` DNS/TLS over `tunnel.Run`, and `build-android-app.sh`
-    execution on Linux/macOS — only syntax/shellcheck/shfmt and the Windows
-    `.ps1` build ran).
+  - Standalone APK (`gam-android-node.apk`) live `GamAccessibilityService`
+    enabling (and thus live `on_device` `DiscoverMobiles`, `POST /mobiles/strict`,
+    `takeScreenshot`, `FLAG_SECURE`, and `snapshot`/`includeTree`), because
+    ColorOS 14 denied `WRITE_SECURE_SETTINGS` / `MANAGE_APP_OPS_MODES` to
+    `uid=2000`; plus manual Android 13+ Restricted Settings UI, single-use
+    `MediaProjection` on Android 14+/15+, Android 17+ Advanced Protection, real
+    WAN `netd` DNS/TLS over `tunnel.Run` (only `adb reverse` loopback was
+    tested), and `build-android-app.sh` execution on Linux/macOS (only
+    syntax/shellcheck/shfmt and the Windows `.ps1` build ran).
   - Standalone APK `root` / `Shizuku` / `device_owner` execution is intentionally
     not advertised or implemented (use host-managed ADB for Phase 2 `root`).
-  - Workbench mobile UI is verified only via offline `-race` HTTP fixtures and
-    MyGo's in-memory `ui.Tester` (not real GUI, Windows DPI scaling, IME, or a
-    live Android device).
+  - Workbench mobile **GUI** is verified only via offline `-race` HTTP fixtures
+    and MyGo's in-memory `ui.Tester` (not real native window rendering, Windows
+    DPI scaling, or IME); the underlying `app.Controller` was verified live
+    against the OnePlus 8T (`discover`/`open`/`screenshot`/`close`).
   - Android Developer Verification / production Play signing (only an ephemeral
     local debug keystore was used).
 - **Deferred work**: `uinput_tap` / `uinput_swipe` native helper (requires a

@@ -187,7 +187,10 @@ profile 和 selection generation 拒绝旧结果和过期确认，离开读取�
    并提供 `invoke` / `set_value` 操作。`FLAG_SECURE`、设备锁屏与屏幕旋转会显示对应提示横幅。
 6. 移动端页面于 2026-12-18 通过离线 `-race` HTTP 替身与 MyGo 内存 Tester 验证（`internal/app`
    65.405 s、`internal/workbench` 11.620 s、`vet`、共享 `golangci-lint` 0 问题及 `go build -trimpath`）；
-   尚未在真实 GUI、Windows DPI/IME 或真机 Android 链路上人工验证。
+   同日 `internal/app.Controller` 已在真机 OnePlus 8T（USB `gam serve`）上通过实时冒烟
+   （`discover` 998 ms / `open` 只读 4.011 s / `screenshot` 1.343 s / `close` 361 ms，
+   全程快照 JSON 零凭据泄漏、服务端零 stderr）。真实原生 GUI 渲染、Windows DPI 缩放与 IME
+   仍待人工验证。
 
 ## 版本和依赖
 
