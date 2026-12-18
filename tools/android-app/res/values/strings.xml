@@ -5,48 +5,132 @@
 -->
 <resources>
     <string name="app_name">GAM 节点</string>
-    <string name="app_subtitle">端侧受控 Android 节点 · 仅执行应用沙箱（L0）</string>
     <string name="accessibility_description">允许 GAM 节点在你显式配对并写入本地私有策略后，按会话授权读取窗口与控件树、截取非受保护画面，以及执行点按、滑动、返回/主页/最近任务、无障碍文本输入和应用启动。受 FLAG_SECURE 保护的窗口与密码内容不会被绕过或明文读取。</string>
 
-    <string name="badge_tier_l0">L0 · 应用沙箱</string>
-    <string name="badge_transport">on_device</string>
-    <string name="status_stopped">已停止</string>
-    <string name="status_running">运行中</string>
-    <string name="status_unpaired">未配对</string>
-    <string name="status_paired">已配对</string>
+    <!-- Bottom navigation -->
+    <string name="nav_home">首页</string>
+    <string name="nav_permissions">权限</string>
+    <string name="nav_settings">设置</string>
+    <string name="cd_back">返回</string>
 
-    <string name="section_connection">连接与配对</string>
-    <string name="label_server_url">服务端地址（默认仅允许 HTTPS）</string>
-    <string name="hint_server_url">https://gam.example.com</string>
-    <string name="label_pair_token">一次性配对令牌（提交后立即清空）</string>
-    <string name="hint_pair_token">粘贴配对令牌，不落盘、不记录日志</string>
-    <string name="label_device_name">设备显示名称</string>
-    <string name="hint_device_name">例如：Pixel 9 测试机</string>
-    <string name="label_allow_http">允许明文 HTTP（仅限本机回环或受控局域网调试）</string>
-    <string name="btn_pair">配对并保存凭据</string>
-    <string name="btn_clear_creds">清除凭据</string>
-    <string name="btn_start_node">启动节点</string>
+    <!-- Home -->
+    <string name="pill_unpaired">未连接</string>
+    <string name="pill_stopped">已暂停</string>
+    <string name="pill_connecting">连接中</string>
+    <string name="pill_running">运行中</string>
+
+    <string name="hero_title_unpaired">尚未连接服务端</string>
+    <string name="hero_sub_unpaired">配对服务端后，即可按你的授权连接此设备</string>
+    <string name="hero_title_stopped">已暂停</string>
+    <string name="hero_sub_stopped_setup">完成下方准备项后即可开启节点</string>
+    <string name="hero_sub_stopped_ready">一切就绪，随时可以开启节点</string>
+    <string name="hero_title_connecting">正在连接…</string>
+    <string name="hero_sub_connecting">正在与服务端建立安全通道，请稍候</string>
+    <string name="hero_title_reconnecting">正在重连…</string>
+    <string name="hero_sub_reconnecting">连接暂时中断，节点将自动重新连接</string>
+    <string name="hero_title_running">节点运行中</string>
+    <string name="hero_sub_running_active">已连接，当前按你的授权接受远程访问</string>
+    <string name="hero_sub_running_no_a11y">已连接，请先开启无障碍控制以允许远程访问</string>
+    <string name="hero_sub_running_deny">已连接，当前为“全部禁止”模式，不会接受访问</string>
+
+    <string name="btn_connect_server">连接服务端</string>
+    <string name="btn_start_node">开启节点</string>
     <string name="btn_stop_node">停止节点</string>
-    <string name="btn_refresh">刷新状态</string>
 
-    <string name="section_permissions">权限与设备能力</string>
-    <string name="btn_open_a11y">前往无障碍设置</string>
-    <string name="btn_grant_projection">授予单次截屏权限</string>
-    <string name="btn_stop_projection">停止单次截屏</string>
-    <string name="btn_request_notif">授予通知权限</string>
-    <string name="btn_probe_privilege">按需探测特权环境</string>
-    <string name="notice_restricted_settings">侧载提示：Android 13+ 请先在“应用信息 → 右上角菜单”允许受限设置后再开启无障碍服务；Android 17+ 如开启“高级保护模式”，系统可能限制非商店应用的无障碍控制。</string>
-    <string name="notice_privilege_boundary">独立 App 当前仅执行 L0（应用沙箱）能力，不会在启动时探测 su。root、虚拟显示与端侧沙箱文件/终端请通过宿主机 ADB（gam serve）使用。</string>
+    <string name="section_checklist">使用前准备</string>
+    <string name="section_checklist_ready">当前状态</string>
+    <string name="check_server">连接服务端</string>
+    <string name="check_a11y">开启无障碍控制</string>
+    <string name="check_policy">本机访问权限</string>
 
-    <string name="section_identity">设备标识与私有策略</string>
+    <string name="state_unpaired">未连接</string>
+    <string name="state_paired">已配对</string>
+    <string name="state_connected">已连接</string>
+    <string name="state_on">已开启</string>
+    <string name="state_off">未开启</string>
+    <string name="state_go_enable">去开启</string>
+    <string name="state_active">进行中</string>
+    <string name="state_deny_all">全部禁止</string>
+    <string name="state_read_only">仅查看</string>
+    <string name="state_custom">自定义</string>
+
+    <!-- Permissions -->
+    <string name="title_permissions">权限</string>
+    <string name="section_access_mode">访问模式</string>
+    <string name="helper_access_mode">随时可切换，默认拒绝所有远程查看与操作。</string>
+    <string name="mode_deny_title">全部禁止</string>
+    <string name="mode_deny_tag">默认</string>
+    <string name="mode_deny_desc">暂不允许任何远程查看或操作</string>
+    <string name="mode_readonly_title">仅查看</string>
+    <string name="mode_readonly_tag">推荐</string>
+    <string name="mode_readonly_desc">允许查看当前屏幕与窗口，禁止点击或输入</string>
+    <string name="mode_custom_title">自定义规则</string>
+    <string name="mode_custom_desc_fmt">当前使用 %1$d 条自定义策略规则，点击前往编辑</string>
+
+    <string name="section_system_perms">系统权限</string>
+    <string name="perm_a11y_title">无障碍控制</string>
+    <string name="perm_a11y_desc">读取窗口内容并执行已授权的交互操作</string>
+    <string name="perm_a11y_help_link">开启时遇到“受限设置”？</string>
+    <string name="perm_a11y_help_title">如何允许受限设置</string>
+    <string name="perm_a11y_help_body">如果是手动安装的应用，系统默认会保护无障碍开关：\n\n1. 在系统设置中打开本应用的“应用信息”\n2. 点击右上角菜单，选择“允许受限设置”\n3. 返回“无障碍”页面重新开启“GAM 节点”\n\n注：Android 17+ 如开启“高级保护模式”，系统可能限制非商店应用的无障碍控制。</string>
+    <string name="perm_proj_title">单次屏幕共享</string>
+    <string name="perm_proj_desc_optional">可选 · 无障碍截屏不可用时的备选方式</string>
+    <string name="perm_proj_desc_required">用于获取当前屏幕画面（仅本次有效）</string>
+    <string name="perm_notif_title">后台运行通知</string>
+    <string name="perm_notif_desc">显示常驻通知，保持节点在后台稳定运行</string>
+
+    <!-- Settings -->
+    <string name="title_settings">设置</string>
+    <string name="section_connection">连接</string>
+    <string name="settings_current_server">当前服务端</string>
+    <string name="settings_repair">更换或重新配对</string>
+    <string name="settings_clear_creds">断开并清除凭据</string>
+    <string name="settings_clear_creds_running">请先停止节点后再清除凭据</string>
+    <string name="dialog_clear_title">清除本地凭据？</string>
+    <string name="dialog_clear_body">清除后将移除已保存的服务端连接凭据，下次需要重新配对。</string>
+    <string name="dialog_confirm_clear">确认清除</string>
+    <string name="dialog_cancel">取消</string>
+    <string name="dialog_ok">知道了</string>
+
+    <string name="section_other">其他</string>
+    <string name="settings_advanced">高级与开发者</string>
+    <string name="settings_advanced_desc">设备指纹、策略规则与运行环境探测</string>
+    <string name="settings_about_fmt">GAM 节点 %1$s · 本机仅运行在受控沙箱中</string>
+
+    <!-- Pairing sub-page -->
+    <string name="title_pair">连接服务端</string>
+    <string name="label_server_url">服务端地址</string>
+    <string name="hint_server_url">https://gam.example.com</string>
+    <string name="label_pair_token">配对令牌</string>
+    <string name="hint_pair_token">粘贴一次性配对令牌</string>
+    <string name="helper_pair_token">仅用于本次配对，提交后立即清空，不会保存。</string>
+    <string name="toggle_more_options_show">更多选项 ▾</string>
+    <string name="toggle_more_options_hide">收起更多选项 ▴</string>
+    <string name="label_device_name">设备名称</string>
+    <string name="hint_device_name">例如：我的测试机</string>
+    <string name="label_allow_http">允许本地 HTTP 连接</string>
+    <string name="helper_allow_http">仅限本机回环或受控局域网调试，默认仅允许 HTTPS</string>
+    <string name="btn_pair_submit">连接并配对</string>
+    <string name="btn_pairing">正在连接…</string>
+
+    <!-- Advanced sub-page -->
+    <string name="title_advanced">高级与开发者</string>
+    <string name="section_fingerprint">设备指纹（点击复制）</string>
     <string name="label_machine_id">Machine ID</string>
     <string name="label_build_fp">Build Fingerprint</string>
     <string name="label_worker_sha">Worker SHA-256</string>
-    <string name="btn_copy">复制</string>
-    <string name="btn_fill_template">填入只读策略模板</string>
-    <string name="btn_copy_template">复制只读模板</string>
-    <string name="btn_reload_policy">重新读取</string>
-    <string name="btn_save_policy">校验并保存策略</string>
+    <string name="label_node_id">节点 ID</string>
+    <string name="label_device_meta">设备信息</string>
+    <string name="hint_tap_copy">复制</string>
+
+    <string name="section_policy_json">策略 JSON（高级）</string>
     <string name="hint_policy_editor">{\"version\":1,\"devices\":[]}</string>
-    <string name="warn_zero_grants">默认拒绝：当前策略包含 0 条设备授权。远端无法发现能力或创建会话，直到你填入并保存至少一条有效授权。</string>
+    <string name="btn_fill_template">填入只读模板</string>
+    <string name="btn_copy_template">复制模板</string>
+    <string name="btn_reload_policy">重新读取</string>
+    <string name="btn_save_policy">校验并保存</string>
+
+    <string name="section_env_probe">运行环境探测</string>
+    <string name="notice_privilege_boundary">独立 App 仅在应用沙箱（L0）内运行，不会在启动时探测 su。root、虚拟显示与端侧沙箱文件/终端请通过电脑 ADB（gam serve）使用。</string>
+    <string name="btn_probe_privilege">按需探测</string>
 </resources>
