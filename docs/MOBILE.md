@@ -78,8 +78,13 @@ delivery reporting as negotiated desktops (see [API.md](API.md) and
   with an `Android` badge, enables Files/Tasks when `terminal: true` (while
   keeping container lifecycle actions disabled), and provides a dedicated
   `移动端` view for strict mobile discovery, negotiation, preview, and
-  confirmation-gated actions. Downstream `Gaoge` / `GAR` capability enum
-  integration remains deferred.
+  confirmation-gated actions. Downstream `Gaoge` integration (`backend`,
+  `agent-server`, and `frontend`) is now implemented (note `Gaoge/desktop` only
+  runs `gam connect --local-only` and remains unchanged, and
+  `Gaoge-Agent-Runtime` requires zero changes because it is tool-agnostic and
+  already allowlists `agent.transport_paused`); live end-to-end runs against a
+  full `Gaoge` + PostgreSQL stack and a physical Android device remain
+  unverified.
 
 ## Privilege tiers
 
@@ -637,7 +642,9 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
     tunnel.
   - Android Developer Verification / production Play signing (only an ephemeral
     local debug keystore was used).
-- **Deferred work**: `uinput_tap` / `uinput_swipe` native helper (requires a
-  rooted device to verify kernel `/dev/uinput` `ioctl` structs), `device_owner`
-  and `system_privileged` executors, Redroid / Cuttlefish lifecycle management,
-  and downstream `Gaoge` / `GAR` capability enum integration.
+- **Deferred / unverified downstream work**: `uinput_tap` / `uinput_swipe`
+  native helper (requires a rooted device to verify kernel `/dev/uinput`
+  `ioctl` structs), `device_owner` and `system_privileged` executors, Redroid /
+  Cuttlefish lifecycle management, and live end-to-end verification of the
+  downstream `Gaoge` (`backend` + `agent-server` + `frontend`) stack against a
+  running PostgreSQL instance and a physical Android device.
