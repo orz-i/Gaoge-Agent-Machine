@@ -375,23 +375,42 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
   - On-demand `按需探测` in `高级与开发者` reported `Device Owner: 否`,
     `Shizuku: 未安装`, `su: 未检测到 su`.
   - Reverse tunnel over `adb reverse tcp:18792 tcp:18792` (against a local mock
-    hub): pairing (`PAIRED name="KB2000" backends=["android"]`), WebSocket
-    connect (`CONNECTED`), `GET /v1/machines` over the tunnel
-    (`backend=android`, `terminal=false`, `arch=arm64`, and fail-closed
-    `state=stopped` while `GamAccessibilityService` remained disabled), and
-    graceful stop/disconnect (`DISCONNECTED`) all passed.
-  - Because ColorOS 14 denied `WRITE_SECURE_SETTINGS` and
-    `MANAGE_APP_OPS_MODES` to `uid=2000(shell)`, `GamAccessibilityService` was
-    not toggled on via ADB during the automated run; live `on_device`
-    `DiscoverMobiles`, `POST /mobiles/strict`, `takeScreenshot`, and
-    `snapshot`/`includeTree` remain pending a manual toggle on-device.
-- **Workbench controller live smoke (`workbench/internal/app`, `12.30 s`, PASS)**:
-  - Connected a real `app.Controller` to live Phase 2 `gam serve` against
-    `KB2000`: `SelectMachine` (`MobileEligible=true`), `discover` (998 ms),
-    `open` (`read_only`, 4.011 s, `hasLease=false`), `screenshot` (1.343 s,
-    `1080x2400`), and `close` (361 ms), asserting full JSON-marshaled snapshots
-    contained zero copies of the bearer token and `gam serve` stderr remained
-    empty.
+    hub):
+    - **Before enabling `GamAccessibilityService`** (ColorOS 14 denied
+      `WRITE_SECURE_SETTINGS` and `MANAGE_APP_OPS_MODES` to `uid=2000(shell)`):
+      pairing (`PAIRED name="KB2000" backends=["android"]`), WebSocket connect
+      (`CONNECTED`), `GET /v1/machines` fail-closed `state=stopped`
+      (`backend=android`, `terminal=false`, `arch=arm64`), and graceful
+      disconnect (`DISCONNECTED`) all passed.
+    - **After manually enabling `GamAccessibilityService` and single-use
+      `MediaProjection` on-device** (`7/7` PASS): `ListMachines` (227 ms,
+      `state=running`), `DiscoverMobiles` (242 ms, `transport=on_device`,
+      `[interactive/read_only/app_sandbox]`, `model=KB2000`,
+      `android=14(sdk=34)`), `OpenStrictMobile` (522 ms), `Screenshot` via
+      `MediaProjection` (472 ms, 159,838 B PNG, `1080x2400`, `rot=0`),
+      `Snapshot(windows)` (250 ms, 2 windows), `Snapshot(tree)` (269 ms,
+      `win=788`, 10 nodes), and `Close` (219 ms).
+    - **`MediaProjection` non-persistence & `AccessibilityService.takeScreenshot`
+      path** (`7/7` PASS): after tapping `停止节点`, `单次屏幕共享` automatically
+      returned to `未开启` (not persisted). Re-running with only
+      `GamAccessibilityService` enabled passed `ListMachines` (235 ms),
+      `DiscoverMobiles` (235 ms), `OpenStrictMobile` (516 ms), `Screenshot` via
+      API 30+ `AccessibilityService.takeScreenshot` (563 ms, 159,633 B PNG,
+      `1080x2400`, `rot=0`), `Snapshot(windows)` (284 ms, 2 windows),
+      `Snapshot(tree)` (280 ms, `win=788`, 10 nodes), and `Close` (225 ms).
+    - Cleanup via UI (`全部禁止` toggle + `断开并清除凭据` confirmation dialog)
+      and `pairToken` non-leak into UI hierarchy passed.
+- **Workbench controller live smoke (`workbench/internal/app`, PASS)**:
+  - Against live Phase 2 USB `gam serve` on `KB2000` (`12.30 s`):
+    `SelectMachine` (`MobileEligible=true`), `discover` (998 ms), `open`
+    (`read_only`, 4.011 s, `hasLease=false`), `screenshot` (1.343 s,
+    `1080x2400`), and `close` (361 ms); full JSON-marshaled snapshots contained
+    zero copies of the bearer token and `gam serve` stderr remained empty.
+  - Against live Phase 3 `on_device` reverse tunnel on `KB2000` (`1.76 s`):
+    `SelectMachine` (`MobileEligible=true`), `discover` (236 ms,
+    `transport=on_device`), `open` (`read_only`, 506 ms, `hasLease=false`),
+    `screenshot` (568 ms, `1080x2400`, `takeScreenshot`), and `close` (220 ms);
+    zero bearer token leaks across JSON-marshaled snapshots.
 
 ### Phase 3 automated verification (2026-12-18, mock/unit/build/lint)
 
@@ -603,21 +622,19 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
   Linux/macOS host `adb` runs remain unverified live (unit-tested and
   cross-compiled only).
 - **Phase 3 unverified items**:
-  - Standalone APK (`gam-android-node.apk`) live `GamAccessibilityService`
-    enabling (and thus live `on_device` `DiscoverMobiles`, `POST /mobiles/strict`,
-    `takeScreenshot`, `FLAG_SECURE`, and `snapshot`/`includeTree`), because
-    ColorOS 14 denied `WRITE_SECURE_SETTINGS` / `MANAGE_APP_OPS_MODES` to
-    `uid=2000`; plus manual Android 13+ Restricted Settings UI, single-use
-    `MediaProjection` on Android 14+/15+, Android 17+ Advanced Protection, real
-    WAN `netd` DNS/TLS over `tunnel.Run` (only `adb reverse` loopback was
-    tested), and `build-android-app.sh` execution on Linux/macOS (only
-    syntax/shellcheck/shfmt and the Windows `.ps1` build ran).
+  - Standalone APK (`gam-android-node.apk`) live `FLAG_SECURE` screenshot
+    blocking, writable `on_device` actions (only `read_only` was exercised live),
+    Android 15+ single-use `MediaProjection` (verified on Android 14), Android
+    17+ Advanced Protection, real WAN `netd` DNS/TLS over `tunnel.Run` (only
+    `adb reverse` loopback was tested), and `build-android-app.sh` execution on
+    Linux/macOS (only syntax/shellcheck/shfmt and the Windows `.ps1` build ran).
   - Standalone APK `root` / `Shizuku` / `device_owner` execution is intentionally
     not advertised or implemented (use host-managed ADB for Phase 2 `root`).
   - Workbench mobile **GUI** is verified only via offline `-race` HTTP fixtures
     and MyGo's in-memory `ui.Tester` (not real native window rendering, Windows
     DPI scaling, or IME); the underlying `app.Controller` was verified live
-    against the OnePlus 8T (`discover`/`open`/`screenshot`/`close`).
+    against the OnePlus 8T over both USB `gam serve` and the `on_device` reverse
+    tunnel.
   - Android Developer Verification / production Play signing (only an ephemeral
     local debug keystore was used).
 - **Deferred work**: `uinput_tap` / `uinput_swipe` native helper (requires a
