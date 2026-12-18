@@ -42,8 +42,20 @@ func (g *AndroidGuest) resolve(ctx context.Context, machineID string) (android.D
 }
 
 func (g *AndroidGuest) runFor(serial string) guestRunFunc {
+	return g.runForMode(serial, false)
+}
+
+func (g *AndroidGuest) runForMode(serial string, binaryStdout bool) guestRunFunc {
 	return func(ctx context.Context, _ string, req Command, streams Streams) (ContainerResult, error) {
-		code, err := g.backend.ExecGuest(ctx, serial, req.Args, streams.Stdin, streams.Stdout, streams.Stderr)
+		var (
+			code int
+			err  error
+		)
+		if binaryStdout {
+			code, err = g.backend.ExecGuestBinaryStdout(ctx, serial, req.Args, streams.Stdin, streams.Stdout, streams.Stderr)
+		} else {
+			code, err = g.backend.ExecGuest(ctx, serial, req.Args, streams.Stdin, streams.Stdout, streams.Stderr)
+		}
 		var exitErr *exec.ExitError
 		if code >= 0 && (err == nil || errors.As(err, &exitErr)) {
 			return ContainerResult{ExitCode: &code}, nil
@@ -108,7 +120,7 @@ func (g *AndroidGuest) Download(ctx context.Context, id, name string, dst io.Wri
 	if err != nil {
 		return 0, err
 	}
-	return layout.download(ctx, g.runFor(dev.Serial), dev.ID, name, dst)
+	return layout.download(ctx, g.runForMode(dev.Serial, true), dev.ID, name, dst)
 }
 
 func (g *AndroidGuest) SearchFiles(ctx context.Context, id string, req SearchFilesRequest) (SearchFilesResponse, error) {
@@ -221,12 +233,13 @@ func (t *adbTerminalTransport) Close() error {
 			<-t.waitCh
 		}
 		waitErr := t.waitErr
-		// If the process finished cleanly while Kill raced with exit, discard
-		// the benign Kill error (e.g. Windows ERROR_ACCESS_DENIED).
-		if killErr != nil && waitErr == nil {
+		// If the process finished while Kill raced with exit (including a
+		// non-zero ExitError after stdout/stdin closed), discard the benign
+		// Kill error (e.g. Windows ERROR_ACCESS_DENIED on TerminateProcess).
+		var exitErr *exec.ExitError
+		if killErr != nil && (waitErr == nil || errors.As(waitErr, &exitErr)) {
 			killErr = nil
 		}
-		var exitErr *exec.ExitError
 		if killErr == nil && errors.As(waitErr, &exitErr) {
 			waitErr = nil
 		}

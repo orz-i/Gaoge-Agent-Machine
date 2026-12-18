@@ -1,8 +1,10 @@
 package android
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -150,5 +152,80 @@ func TestEnsureGuestPushesVerifiesAndReusesBinary(t *testing.T) {
 	}
 	if _, _, err := backend.EnsureGuest(t.Context(), "-bad", "arm64"); err == nil {
 		t.Fatal("EnsureGuest accepted an invalid serial")
+	}
+}
+
+type ioStubRunner struct {
+	run func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+}
+
+func (r *ioStubRunner) Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	return r.run(ctx, args, stdin, stdout, stderr)
+}
+
+func (r *ioStubRunner) Start(context.Context, []string) (Process, error) {
+	return nil, errors.New("unexpected Start")
+}
+
+func TestExecGuestBinaryStdioRoundTrip(t *testing.T) {
+	t.Parallel()
+	payload := []byte("hello\r\n\x00\xff\nworld\r")
+	var lastCmd string
+	var gotEncodedStdin string
+	runner := &ioStubRunner{run: func(_ context.Context, args []string, stdin io.Reader, stdout, _ io.Writer) (int, error) {
+		if len(args) != 5 || args[0] != "-s" || args[1] != "SER001" || args[2] != "shell" || args[3] != "-T" {
+			t.Fatalf("unexpected args: %v", args)
+		}
+		lastCmd = args[4]
+		if stdin != nil {
+			raw, err := io.ReadAll(stdin)
+			if err != nil {
+				t.Fatalf("read stdin: %v", err)
+			}
+			gotEncodedStdin = string(raw)
+		}
+		if stdout != nil {
+			encoded := base64.StdEncoding.EncodeToString(payload)
+			// Simulate Windows adb.exe shell -T inserting CRLF line breaks.
+			writeString(stdout, encoded[:6]+"\r\n"+encoded[6:]+"\r\n")
+		}
+		return 0, nil
+	}}
+	backend, err := Open(Options{AgentJAR: writeTempJAR(t, []byte("jar")), Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, err := backend.ExecGuest(t.Context(), "SER001", []string{"/bin/gam", "write"}, bytes.NewReader(payload), nil, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("ExecGuest = %d, %v", code, err)
+	}
+	if lastCmd != "set -o pipefail; base64 -d | '/bin/gam' 'write'" {
+		t.Fatalf("stdin cmd = %q", lastCmd)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(gotEncodedStdin)
+	if err != nil || !bytes.Equal(decoded, payload) {
+		t.Fatalf("decoded stdin = %q, err=%v, want %q", decoded, err, payload)
+	}
+
+	var out bytes.Buffer
+	code, err = backend.ExecGuestBinaryStdout(t.Context(), "SER001", []string{"/bin/gam", "read"}, nil, &out, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("ExecGuestBinaryStdout = %d, %v", code, err)
+	}
+	if lastCmd != "set -o pipefail; '/bin/gam' 'read' | base64 -w 0" {
+		t.Fatalf("stdout cmd = %q", lastCmd)
+	}
+	if !bytes.Equal(out.Bytes(), payload) {
+		t.Fatalf("stdout = %q, want %q", out.Bytes(), payload)
+	}
+
+	out.Reset()
+	code, err = backend.ExecGuestBinaryStdout(t.Context(), "SER001", []string{"/bin/gam", "echo"}, bytes.NewReader(payload), &out, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("ExecGuestBinaryStdout duplex = %d, %v", code, err)
+	}
+	if lastCmd != "set -o pipefail; base64 -d | '/bin/gam' 'echo' | base64 -w 0" {
+		t.Fatalf("duplex cmd = %q", lastCmd)
 	}
 }
