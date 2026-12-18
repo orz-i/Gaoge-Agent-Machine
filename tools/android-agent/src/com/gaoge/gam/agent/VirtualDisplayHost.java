@@ -17,6 +17,7 @@
 package com.gaoge.gam.agent;
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
@@ -25,6 +26,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Process;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
@@ -287,6 +289,31 @@ final class VirtualDisplayHost implements AutoCloseable {
             Method getSystemContext = activityThreadClass.getDeclaredMethod("getSystemContext");
             getSystemContext.setAccessible(true);
             Context context = (Context) getSystemContext.invoke(activityThread);
+            if (Process.myUid() == Process.SHELL_UID) {
+                // getSystemContext() reports package "android" (UID 1000), which
+                // DisplayManagerService rejects for UID 2000 shell callers.
+                try {
+                    context = context.createPackageContext("com.android.shell",
+                            Context.CONTEXT_IGNORE_SECURITY);
+                } catch (Throwable ignored) {
+                    context = new ContextWrapper(context) {
+                        @Override
+                        public String getPackageName() {
+                            return "com.android.shell";
+                        }
+
+                        @Override
+                        public String getOpPackageName() {
+                            return "com.android.shell";
+                        }
+
+                        @Override
+                        public String getAttributionTag() {
+                            return null;
+                        }
+                    };
+                }
+            }
             DisplayManager displayManager = context.getSystemService(DisplayManager.class);
             if (displayManager == null) {
                 throw new IllegalStateException("DisplayManager is unavailable");
