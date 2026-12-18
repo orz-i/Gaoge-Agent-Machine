@@ -1,8 +1,11 @@
-# Android Mobile Support (Phase 1 & Phase 2)
+# Android Mobile Support (Phase 1 – Phase 3)
 
 Android devices are exposed as GAM-managed compute targets (`backend: "android"`,
-`os: "android"`) controlled by a host running `gam serve` or `gam connect` over
-ADB. GAM does not port `workbench` to Android, and iOS is out of scope.
+`os: "android"`) either through a host running `gam serve` or `gam connect` over
+ADB, or directly from the standalone on-device Android app
+([`tools/android-app/`](../tools/android-app/)) over an outbound reverse tunnel
+(`transport: "on_device"`). GAM does not port `workbench` to Android, and iOS is
+out of scope.
 
 Mobile sessions are **strict-only** and **HTTP-only** (no legacy fallback route
 and no WebSocket screencast). They reuse the same `Content-Digest` validation,
@@ -11,13 +14,20 @@ semantics, and `verified` / `unverified` / `not_delivered` / `outcome_unknown`
 delivery reporting as negotiated desktops (see [API.md](API.md) and
 [COMPUTER.md](COMPUTER.md)).
 
-## Scope (Phase 1 & Phase 2)
+## Scope (Phase 1 – Phase 3)
 
-- **Topology**: Host-managed Android over ADB (`usb`, `tls_mdns`, `emulator`,
-  and opt-in `tcp`). Phase 2 adds lightweight CLI helpers (`gam android devices`,
-  `gam android pair`, and `gam android avd list|start|stop`). Redroid (Docker
-  `--privileged`), Cuttlefish, and a standalone on-device Android app (Phase 3)
-  remain deferred.
+- **Topology**:
+  - Host-managed Android over ADB (`usb`, `tls_mdns`, `emulator`, and opt-in
+    `tcp`), plus lightweight CLI helpers (`gam android devices`,
+    `gam android pair`, and `gam android avd list|start|stop`).
+  - Standalone on-device Android app (`transport: "on_device"`,
+    `workerVersion: "android-app-1"`, `tools/android-app/`) embedding the Go
+    node (`internal/androidnode/` + `cmd/gam-android-node/` `libgamnode.so` via
+    NDK `-buildmode=c-shared`, zero `golang.org/x/mobile` dependency) and
+    reusing `internal/tunnel`, `internal/server` (via exported
+    `server.AndroidBackend` / `Config.AndroidBackend`), `internal/mobileauth`,
+    and `machine/android.StartConnectedSession`.
+  - Redroid (Docker `--privileged`) and Cuttlefish remain deferred.
 - **Session surface**:
   - `target: "interactive"` (primary display `0`) with `inputPolicy` in
     `read_only`, `targeted`, or `shared`.
@@ -63,9 +73,13 @@ delivery reporting as negotiated desktops (see [API.md](API.md) and
   - `browser` and `desktop` remain `false` (`409 disabled`); physical lifecycle
     mutations (`start`, `stop`, `remove`) return `403 denied`; legacy
     `POST /mobiles` returns `405`.
-- **Downstream independence**: Only `Gaoge-Agent-Machine` is modified. The
-  Workbench GUI and downstream `Gaoge` backend capability enums do not yet
-  surface Android machines.
+- **Workbench & downstream status**: The desktop MyGo Workbench
+  ([`workbench/`](../workbench/README.md#移动端会话)) surfaces Android machines
+  with an `Android` badge, enables Files/Tasks when `terminal: true` (while
+  keeping container lifecycle actions disabled), and provides a dedicated
+  `移动端` view for strict mobile discovery, negotiation, preview, and
+  confirmation-gated actions. Downstream `Gaoge` / `GAR` capability enum
+  integration remains deferred.
 
 ## Privilege tiers
 
@@ -76,7 +90,7 @@ exact: a request never silently upgrades or downgrades across tiers.
 
 | Tier | Intent | Runtime gate | Execution status |
 |---|---|---|---|
-| `app_sandbox` | On-device unprivileged app | Policy only | Not implemented (Phase 3) |
+| `app_sandbox` | On-device unprivileged app (`android-app-1`) | Policy only (`on_device`) | **Implemented** (standalone APK `L0`; unverified live on device) |
 | `adb_shell` | Host ADB shell (`UID 2000`) | `--allow-android` + policy | **Supported** |
 | `device_owner` | Managed Device Owner | `--allow-android-device-owner` + policy | Policy skeleton only (rejected at start) |
 | `root` | Privileged `UID 0` (`stop_app`, `pm_clear`, `settings_put`) | `--allow-android-root` + policy + live `uid=0` probe | **Implemented** (`uinput_*` explicitly `action_unsupported`; unverified on a live rooted device) |
@@ -159,6 +173,49 @@ Bash (Linux / macOS):
 Both scripts auto-detect `ANDROID_HOME` / `ANDROID_SDK_ROOT` (and standard SDK
 install paths) and print the output path, size, and `sha256:` digest to pin in
 `mobile-policy.json`.
+
+## Build the standalone on-device Android app (APK)
+
+The standalone app (`com.gaoge.gam.node`, `minSdk 29`, `targetSdk 35`,
+`workerVersion: "android-app-1"`) lives in [`tools/android-app/`](../tools/android-app/)
+with zero Gradle/Maven dependencies. It embeds the Go node
+([`internal/androidnode/`](../internal/androidnode/) +
+[`cmd/gam-android-node/`](../cmd/gam-android-node/)) as `libgamnode.so`
+(compiled with NDK `c-shared` and `-Wl,-z,max-page-size=16384`), directly
+compiles the shared public `Framing.java` from `tools/android-agent/`, and packs
+`classes.dex` and `lib/<abi>/libgamnode.so` uncompressed with 16 KB `zipalign`
+(`-P 16 -f 4`) and `apksigner`.
+
+- **Execution & security boundary**: Executes `L0` (`app_sandbox`) only via
+  `GamAccessibilityService` (does **not** set `isAccessibilityTool="true"`;
+  API 30+ `takeScreenshot` maps `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW` to
+  `secure_window_blocked`; optional single-use `MediaProjection` for API 29 or
+  opt-in without persisting consent `Intent`). Communicates with `libgamnode.so`
+  over a private filesystem Unix socket `<filesDir>/gam/b.sock` (`0600`) gated
+  by `SO_PEERCRED` (`uid == Process.myUid()`) and a 64-hex per-start
+  `authToken` verified with `MessageDigest.isEqual`. Does **not** advertise or
+  execute `root`, `Shizuku`, or `device_owner` in the standalone APK; `su` is
+  probed only when the operator explicitly taps the probe button.
+- **Sideload & Android 13+/17+ notice**: Sideloaded installs on Android 13+ must
+  allow Restricted Settings in App Info before enabling the Accessibility
+  Service. Android 17+ Advanced Protection may restrict accessibility control
+  for non-store apps.
+
+PowerShell (Windows):
+
+```powershell
+pwsh -NoProfile -File .\scripts\build-android-app.ps1
+```
+
+POSIX shell (Linux / macOS):
+
+```sh
+./scripts/build-android-app.sh
+```
+
+Default output: `.cache/android-app/gam-android-node.apk` (not committed to
+Git; signed with an ephemeral `.cache/android-app/debug.keystore` unless
+`-Keystore` / `KEYSTORE` and `-KeystorePassEnv` / `KEYSTORE_PASS_ENV` are set).
 
 ## Configure and run
 
@@ -250,9 +307,40 @@ All routes live under `/v1/machines/{machine}`:
 
 Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
 
-## Verification record (2026-12-17)
+## Verification record
 
-### Phase 2 automated verification (mock/unit/build/lint)
+### Phase 3 automated verification (2026-12-18, mock/unit/build/lint)
+
+- **Artifacts built**:
+  - `.cache/android-agent/gam-android-agent.jar` (`android-agent-2`, 39,148 bytes,
+    `sha256:8d8f34349e4e1f5b0aca6c0403963ca05145a5d7d37b8a51de92c57273554c94`;
+    rebuilt after making `Framing.java` `public` for direct reuse).
+  - `.cache/android-app/gam-android-node.apk` (`android-app-1`, 28,177,923 bytes,
+    `sha256:fc0d529ec15d8851483641536367dbd383dc4222e96ce6e383d9143a253c805a`;
+    `zipalign -c -P 16 4` passed, `apksigner verify` passed; uncompressed
+    `classes.dex` 84,092 B, `lib/arm64-v8a/libgamnode.so` 13,500,392 B,
+    `lib/x86_64/libgamnode.so` 14,536,584 B).
+- **Quality gates (all passed)**:
+  - `go run ./tools/quality fmt`
+  - `go run ./tools/quality dup` (268 production Go files, 55,489 lines, 0 clones)
+  - `go run ./tools/quality lint` (`0 issues.` × 2)
+  - `go run ./tools/quality api` (API race and protocol contracts)
+  - `go run ./tools/quality scripts` (11 shell files; 16 PowerShell files)
+  - `go run ./tools/quality build` (6 `CGO_ENABLED=0` targets)
+  - `go mod verify`, `go -C api mod verify`, `go -C workbench mod verify`
+  - `go -C api` WASI (`wasip1/wasm`) and JS (`js/wasm`) cross-builds
+  - `GOOS=android GOARCH=arm64 CGO_ENABLED=1 golangci-lint run ./cmd/gam-android-node/...` (`0 issues.`) and `llvm-nm -D` confirmed all 11 `GamNode*` and 10 `Java_com_gaoge_gam_node_NativeNode_native*` symbols exported.
+  - `workbench/`: `go vet ./...`, `golangci-lint run --config ..\.golangci.yml ./...` (`0 issues.`), `go build -trimpath ./...`.
+- **Race tests (`go test -race -count=1`, all passed)**:
+  - Root/API: `./api/v1` (1.239 s), `./internal/mobileauth` (1.077 s),
+    `./client` (6.028 s), `./machine/android` (3.260 s),
+    `./internal/server -run "Mobile|Android"` (2.855 s),
+    `./internal/androidnode` (1.635 s).
+  - Workbench: `./internal/app` (65.405 s), `./internal/workbench` (11.620 s).
+- **ADB device check**: `adb devices -l` returned empty (no physical device or
+  emulator connected).
+
+### Phase 2 automated verification (2026-12-17, mock/unit/build/lint)
 
 - **Artifacts built**:
   - `.cache/android-agent/gam-android-agent.jar` (`android-agent-2`, 39,136 bytes,
@@ -435,8 +523,22 @@ Writable observation requests pass the lease token in `X-Mobile-Control-Token`.
   tests). Wireless TLS mDNS (`tls_mdns`), plaintext `tcp` opt-in, and
   Linux/macOS host `adb` runs remain unverified live (unit-tested and
   cross-compiled only).
+- **Phase 3 unverified items**:
+  - Standalone APK (`gam-android-node.apk`) has **not** been installed or run on
+    a live Android device (including `GamAccessibilityService` enabling,
+    `takeScreenshot` / `FLAG_SECURE`, single-use `MediaProjection` on Android
+    14+/15+, Restricted Settings on Android 13+, Android 17+ Advanced
+    Protection, Android `netd` DNS/TLS over `tunnel.Run`, and `build-android-app.sh`
+    execution on Linux/macOS — only syntax/shellcheck/shfmt and the Windows
+    `.ps1` build ran).
+  - Standalone APK `root` / `Shizuku` / `device_owner` execution is intentionally
+    not advertised or implemented (use host-managed ADB for Phase 2 `root`).
+  - Workbench mobile UI is verified only via offline `-race` HTTP fixtures and
+    MyGo's in-memory `ui.Tester` (not real GUI, Windows DPI scaling, IME, or a
+    live Android device).
+  - Android Developer Verification / production Play signing (only an ephemeral
+    local debug keystore was used).
 - **Deferred work**: `uinput_tap` / `uinput_swipe` native helper (requires a
   rooted device to verify kernel `/dev/uinput` `ioctl` structs), `device_owner`
   and `system_privileged` executors, Redroid / Cuttlefish lifecycle management,
-  standalone on-device app (Phase 3), Workbench UI, and downstream `Gaoge`
-  capability enum updates.
+  and downstream `Gaoge` / `GAR` capability enum integration.

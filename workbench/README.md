@@ -164,6 +164,31 @@ profile 和 selection generation 拒绝旧结果和过期确认，离开读取�
    保持暂停。代次更新后需明确授权重新接管。无法复核时，“停止管理此会话”只丢弃本地会话，
    远端可能运行至到期。退出时的清理失败只记录固定提示，重新连接后可查询确认。
 
+## 移动端会话
+
+工作台在“环境”页的后端列为 `backend: "android"` 的机器显示 `Android` 徽章。当 Android 机器
+处于 `running` 且服务报告 `terminal: true`（Phase 2 端侧沙箱）时，可复用“文件”与“任务”工作流；
+物理/端侧设备的容器生命周期按钮（启动/停止/移除）保持禁用。
+
+1. 选中运行中的 Android 机器后，从侧栏进入“移动端”，点击“查询能力和会话”按需调用
+   `client.DiscoverMobiles`。顶部卡片显示设备型号、系统/API 版本、序列尾号、传输方式徽章
+   （`USB` / `无线 TLS` / `模拟器` / `TCP` / `端侧 App`）、权限层级徽章（`L0`–`L4`）与当前旋转角。
+2. 选择一条完整策略并确认：交互屏幕须先选显示器；`managed` 虚拟显示支持输入宽高（默认
+   `720×1280`），若为 `managed / shared`，会话页会显式提示 `audio` / `clipboard` / `notifications`
+   共享通道。
+3. 当会话权限层级为 `root`、`device_owner` 或 `system_privileged` 时，页面顶部显示红色高权限
+   警告条，并提供无需二次弹窗的**“立即停写并关闭”**按钮。
+4. 可写会话通过外部 Ed25519 签名换权（域 `gam.mobile.control.v1`，可用
+   `client.SignMobileControl` 生成）。控制令牌、一次性观察号与签名均不进入 UI 快照、日志或配置。
+5. 预览画布按竖屏（520）与横屏（360）自适应高度。点击画面只填入点按坐标，拖动（> 12px）只填入
+   滑动起止坐标，均需点击“发送点按”/“发送长按 (600ms)”/“发送滑动 (300ms)”才会发送；下方按实际
+   绑定显示快捷系统按键、文本通道密码输入、应用启停/清数据（`stop_app` 与 `pm_clear` 需破坏性确认）
+   和 `settings_put`（需破坏性确认）。`targeted` 控件树隐藏密码控件内容（显示 `[密码内容已隐藏]`）
+   并提供 `invoke` / `set_value` 操作。`FLAG_SECURE`、设备锁屏与屏幕旋转会显示对应提示横幅。
+6. 移动端页面于 2026-12-18 通过离线 `-race` HTTP 替身与 MyGo 内存 Tester 验证（`internal/app`
+   65.405 s、`internal/workbench` 11.620 s、`vet`、共享 `golangci-lint` 0 问题及 `go build -trimpath`）；
+   尚未在真实 GUI、Windows DPI/IME 或真机 Android 链路上人工验证。
+
 ## 版本和依赖
 
 - MyGo 固定 `github.com/egoist/mygo v1.0.0-beta.9`；插件 `Options.Conn` 提供
