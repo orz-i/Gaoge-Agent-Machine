@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright 2026 Gaoge Agent Machine contributors.
+  Licensed under the Apache License, Version 2.0.
+-->
+<resources>
+    <string name="app_name">GAM 节点</string>
+    <string name="app_subtitle">端侧受控 Android 节点 · 仅执行应用沙箱（L0）</string>
+    <string name="accessibility_description">允许 GAM 节点在你显式配对并写入本地私有策略后，按会话授权读取窗口与控件树、截取非受保护画面，以及执行点按、滑动、返回/主页/最近任务、无障碍文本输入和应用启动。受 FLAG_SECURE 保护的窗口与密码内容不会被绕过或明文读取。</string>
+
+    <string name="badge_tier_l0">L0 · 应用沙箱</string>
+    <string name="badge_transport">on_device</string>
+    <string name="status_stopped">已停止</string>
+    <string name="status_running">运行中</string>
+    <string name="status_unpaired">未配对</string>
+    <string name="status_paired">已配对</string>
+
+    <string name="section_connection">连接与配对</string>
+    <string name="label_server_url">服务端地址（默认仅允许 HTTPS）</string>
+    <string name="hint_server_url">https://gam.example.com</string>
+    <string name="label_pair_token">一次性配对令牌（提交后立即清空）</string>
+    <string name="hint_pair_token">粘贴配对令牌，不落盘、不记录日志</string>
+    <string name="label_device_name">设备显示名称</string>
+    <string name="hint_device_name">例如：Pixel 9 测试机</string>
+    <string name="label_allow_http">允许明文 HTTP（仅限本机回环或受控局域网调试）</string>
+    <string name="btn_pair">配对并保存凭据</string>
+    <string name="btn_clear_creds">清除凭据</string>
+    <string name="btn_start_node">启动节点</string>
+    <string name="btn_stop_node">停止节点</string>
+    <string name="btn_refresh">刷新状态</string>
+
+    <string name="section_permissions">权限与设备能力</string>
+    <string name="btn_open_a11y">前往无障碍设置</string>
+    <string name="btn_grant_projection">授予单次截屏权限</string>
+    <string name="btn_stop_projection">停止单次截屏</string>
+    <string name="btn_request_notif">授予通知权限</string>
+    <string name="btn_probe_privilege">按需探测特权环境</string>
+    <string name="notice_restricted_settings">侧载提示：Android 13+ 请先在“应用信息 → 右上角菜单”允许受限设置后再开启无障碍服务；Android 17+ 如开启“高级保护模式”，系统可能限制非商店应用的无障碍控制。</string>
+    <string name="notice_privilege_boundary">独立 App 当前仅执行 L0（应用沙箱）能力，不会在启动时探测 su。root、虚拟显示与端侧沙箱文件/终端请通过宿主机 ADB（gam serve）使用。</string>
+
+    <string name="section_identity">设备标识与私有策略</string>
+    <string name="label_machine_id">Machine ID</string>
+    <string name="label_build_fp">Build Fingerprint</string>
+    <string name="label_worker_sha">Worker SHA-256</string>
+    <string name="btn_copy">复制</string>
+    <string name="btn_fill_template">填入只读策略模板</string>
+    <string name="btn_copy_template">复制只读模板</string>
+    <string name="btn_reload_policy">重新读取</string>
+    <string name="btn_save_policy">校验并保存策略</string>
+    <string name="hint_policy_editor">{\"version\":1,\"devices\":[]}</string>
+    <string name="warn_zero_grants">默认拒绝：当前策略包含 0 条设备授权。远端无法发现能力或创建会话，直到你填入并保存至少一条有效授权。</string>
+</resources>
