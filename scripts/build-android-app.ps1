@@ -111,6 +111,10 @@ if (-not (Test-Path -LiteralPath $sdk -PathType Container)) { throw 'Android SDK
 $sdk = [IO.Path]::GetFullPath($sdk)
 $platform = Get-PlatformDirectory (Join-Path $sdk 'platforms') $ApiLevel
 $androidJar = Join-Path $platform 'android.jar'
+$zxingJar = Join-Path $root 'tools/android-app/lib/zxing-core-3.5.4.jar'
+$zxingSha256 = '71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13'
+if (-not (Test-Path -LiteralPath $zxingJar -PathType Leaf)) { throw "ZXing core jar was not found: $zxingJar" }
+if ((Get-FileHash -LiteralPath $zxingJar -Algorithm SHA256).Hash.ToLowerInvariant() -ne $zxingSha256) { throw 'ZXing core jar checksum mismatch' }
 $buildToolsDirectory = Get-BuildToolsDirectory (Join-Path $sdk 'build-tools') $BuildTools
 $ndk = Get-NdkDirectory $sdk $NdkDir
 $aapt2 = Join-Path $buildToolsDirectory 'aapt2.exe'
@@ -153,12 +157,12 @@ try {
     $sources = @((Join-Path $root 'tools/android-agent/src/com/gaoge/gam/agent/Framing.java'))
     $sources += @(Get-ChildItem -LiteralPath (Join-Path $root 'tools/android-app/src') -Recurse -File -Filter '*.java' | Sort-Object FullName | ForEach-Object FullName)
     $sources += @(Get-ChildItem -LiteralPath (Join-Path $temporaryDirectory 'gen') -Recurse -File -Filter '*.java' | Sort-Object FullName | ForEach-Object FullName)
-    & $javac --release 11 -encoding UTF-8 -classpath $androidJar -d $classes @sources
+    & $javac --release 11 -encoding UTF-8 -classpath "$androidJar;$zxingJar" -d $classes @sources
     if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
     $classesJar = Join-Path $temporaryDirectory 'classes.jar'
     & $jar --create --file $classesJar -C $classes .
     if ($LASTEXITCODE -ne 0) { throw 'jar creation failed' }
-    & $d8 --min-api 29 --lib $androidJar --output $dex $classesJar
+    & $d8 --min-api 29 --lib $androidJar --output $dex $classesJar $zxingJar
     if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
     Copy-Item -LiteralPath (Join-Path $dex 'classes.dex') -Destination (Join-Path $stage 'classes.dex')
     $jarEntries = @('-0uf', $baseApk, '-C', $stage, 'classes.dex')

@@ -64,6 +64,21 @@ android_jar=$platform_dir/android.jar
   printf 'android.jar was not found: %s\n' "$android_jar" >&2
   exit 1
 }
+zxing_jar=$root/tools/android-app/lib/zxing-core-3.5.4.jar
+zxing_sha256=71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13
+[ -f "$zxing_jar" ] || {
+  printf 'ZXing core jar was not found: %s\n' "$zxing_jar" >&2
+  exit 1
+}
+if command -v sha256sum >/dev/null 2>&1; then
+  actual_zxing_sha256=$(sha256sum "$zxing_jar" | awk '{print $1}')
+else
+  actual_zxing_sha256=$(shasum -a 256 "$zxing_jar" | awk '{print $1}')
+fi
+[ "$actual_zxing_sha256" = "$zxing_sha256" ] || {
+  printf 'ZXing core jar checksum mismatch\n' >&2
+  exit 1
+}
 
 build_tools=${BUILD_TOOLS:-}
 if [ -n "$build_tools" ]; then
@@ -199,10 +214,10 @@ find "$temporary_directory/gen" -type f -name '*.java' -print | LC_ALL=C sort | 
   escaped=$(printf '%s' "$source" | sed 's/\\/\\\\/g; s/"/\\"/g')
   printf '"%s"\n' "$escaped"
 done >>"$sources_file"
-"$javac" --release 11 -encoding UTF-8 -classpath "$android_jar" -d "$classes" "@$sources_file"
+"$javac" --release 11 -encoding UTF-8 -classpath "$android_jar:$zxing_jar" -d "$classes" "@$sources_file"
 classes_jar=$temporary_directory/classes.jar
 "$jar_tool" --create --file "$classes_jar" -C "$classes" .
-"$d8" --min-api 29 --lib "$android_jar" --output "$dex" "$classes_jar"
+"$d8" --min-api 29 --lib "$android_jar" --output "$dex" "$classes_jar" "$zxing_jar"
 cp "$dex/classes.dex" "$stage/classes.dex"
 
 "$jar_tool" -0uf "$base_apk" -C "$stage" classes.dex
