@@ -63,6 +63,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 1001;
     private static final int REQ_POST_NOTIFICATIONS = 1002;
+    private static final int REQ_PAIR_SCAN = 3001;
     private static final String PREFS_NAME = "gam_node_ui_prefs";
     private static final String PREF_SERVER_URL = "server_url";
     private static final String PREF_DEVICE_NAME = "device_name";
@@ -433,6 +434,10 @@ public final class MainActivity extends Activity {
         findViewById(R.id.row_settings_advanced).setOnClickListener(v -> openSubPage(SubPage.ADVANCED));
 
         findViewById(R.id.btn_pair_back).setOnClickListener(v -> closeSubPage());
+        findViewById(R.id.btn_pair_scan).setOnClickListener(v -> {
+            Intent intent = new Intent(this, QrScanActivity.class);
+            startActivityForResult(intent, REQ_PAIR_SCAN);
+        });
         btnToggleMorePair.setOnClickListener(v -> toggleMorePairOptions());
         btnPairSubmit.setOnClickListener(v -> handlePair());
 
@@ -1177,6 +1182,25 @@ public final class MainActivity extends Activity {
                     metrics[2]);
             Toast.makeText(this, "已开启单次屏幕共享（不持久保存）", Toast.LENGTH_SHORT).show();
             mainHandler.postDelayed(() -> refreshState(false), 400);
+            return;
+        }
+        if (requestCode == REQ_PAIR_SCAN && resultCode == RESULT_OK && data != null) {
+            String serverUrl = data.getStringExtra(QrScanActivity.EXTRA_SERVER_URL);
+            String pairToken = data.getStringExtra(QrScanActivity.EXTRA_PAIR_TOKEN);
+            if (serverUrl == null || pairToken == null) {
+                showBanner(bannerPairError, getString(R.string.qr_scan_invalid));
+                return;
+            }
+            inputServerUrl.setText(serverUrl);
+            inputPairToken.setText(pairToken);
+            // HTTP authorization is per scanned origin and cannot inherit a saved preference.
+            if (serverUrl.regionMatches(true, 0, "http://", 0, 7)) {
+                switchAllowHttp.setChecked(false);
+                morePairExpanded = true;
+                pairMoreContainer.setVisibility(View.VISIBLE);
+                btnToggleMorePair.setText(R.string.toggle_more_options_hide);
+                showBanner(bannerPairError, getString(R.string.qr_scan_http_warning));
+            }
         }
     }
 

@@ -112,6 +112,12 @@
     <string name="helper_allow_http">仅限本机回环或受控局域网调试，默认仅允许 HTTPS</string>
     <string name="btn_pair_submit">连接并配对</string>
     <string name="btn_pairing">正在连接…</string>
+    <string name="btn_pair_scan">扫一扫配对</string>
+    <string name="qr_scan_cancel">取消扫描</string>
+    <string name="qr_scan_hint">请扫描 Gaoge 网页中的 GAM 配对二维码</string>
+    <string name="qr_scan_camera_denied">需要相机权限才能扫描二维码。你也可以继续手动输入。</string>
+    <string name="qr_scan_invalid">这不是有效的 GAM 配对二维码</string>
+    <string name="qr_scan_http_warning">二维码使用明文 HTTP。请确认手机与服务端处于可信局域网，并手动打开“允许本地 HTTP 连接”后再配对。</string>
 
     <!-- Advanced sub-page -->
     <string name="title_advanced">高级与开发者</string>
