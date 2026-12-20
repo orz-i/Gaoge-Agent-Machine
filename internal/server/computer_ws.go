@@ -17,37 +17,22 @@ type computerWS struct {
 	cancel  context.CancelFunc
 	conn    websocketRelayConn
 	writeMu sync.Mutex
-	kind    string
 	state   func() any
 	allowed func() bool
 }
 
 type computerSocketHandler func(context.Context, websocketRelayConn, func())
 
-// Resolve capabilities before either HTTP upgrade or tunnel Ready. Only host
-// desktops have a live stream. A container desktop still has an HTTP lease.
+// Resolve browser sessions before either HTTP upgrade or tunnel Ready.
 func (s *Server) computerSocket(ctx context.Context, mid, id, kind string) (computerSocketHandler, error) {
 	c, err := s.lookupComputer(ctx, mid, id, kind)
 	if err != nil {
 		return nil, err
 	}
 	var serve func(*computerWS)
-	var allowed func() bool
 	switch kind {
 	case "browser":
 		serve = func(ws *computerWS) { s.serveBrowserScreencast(ws, c) }
-	case "desktop":
-		if c.strict != nil {
-			return nil, errDisabled
-		}
-		host, ok := c.desktop.(hostDesktopSurface)
-		if !ok {
-			return nil, errDisabled
-		}
-		if s.desktopPolicySet {
-			allowed = func() bool { return s.checkLegacySession(c) }
-		}
-		serve = func(ws *computerWS) { serveDesktopScreencast(ws, c, host) }
 	default:
 		return nil, errDisabled
 	}
@@ -56,7 +41,7 @@ func (s *Server) computerSocket(ctx context.Context, mid, id, kind string) (comp
 		stopSession := context.AfterFunc(c.ctx, cancel)
 		stopClose := context.AfterFunc(ctx, closeConn)
 		defer func() { stopSession(); stopClose(); cancel(); closeConn() }()
-		serve(&computerWS{ctx: ctx, cancel: cancel, conn: conn, kind: kind, allowed: allowed})
+		serve(&computerWS{ctx: ctx, cancel: cancel, conn: conn})
 	}, nil
 }
 
@@ -93,7 +78,7 @@ func runComputerWS[C, G any](ws *computerWS, surface liveControl[G], stream func
 		if err != nil && ws.ctx.Err() == nil {
 			ws.report(err, "screencast_failed", "screencast stopped")
 		}
-		if err != nil || ws.kind == "desktop" {
+		if err != nil {
 			ws.cancel()
 		}
 	})
@@ -139,7 +124,7 @@ func readComputerCommands[C any](ws *computerWS, dispatch func(C) error) {
 			return
 		}
 		if err := dispatch(cmd); err != nil {
-			if ws.kind == "browser" && errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) {
 				return
 			}
 			ws.report(err, "input_rejected", "control request was rejected")
@@ -148,13 +133,10 @@ func readComputerCommands[C any](ws *computerWS, dispatch func(C) error) {
 }
 
 func (ws *computerWS) decode(kind int, data []byte, cmd any) bool {
-	bounded := ws.kind == "desktop"
-	if kind == websocket.TextMessage && (!bounded || len(data) <= computerMessageLimit) && json.Unmarshal(data, cmd) == nil {
+	if kind == websocket.TextMessage && json.Unmarshal(data, cmd) == nil {
 		return true
 	}
-	if bounded {
-		ws.report(nil, "invalid_json", "control requires bounded JSON text messages")
-	} else if kind != websocket.TextMessage {
+	if kind != websocket.TextMessage {
 		ws.report(nil, "invalid_frame", "control requires JSON text messages")
 	} else {
 		ws.report(nil, "invalid_json", "control message is invalid")
@@ -197,13 +179,8 @@ type computerSocketError struct {
 }
 
 func (ws *computerWS) report(err error, code, message string) {
-	if ws.kind == "desktop" && err != nil {
-		if _, specific := desktopError(err); specific != "" {
-			code = specific
-		}
-	}
 	frame := computerSocketError{Type: "error"}
-	frame.Error.Code, frame.Error.Message = code, ws.kind+" "+message
+	frame.Error.Code, frame.Error.Message = code, "browser "+message
 	switch code {
 	case "input_rejected", "desktop_locked", "uipi_blocked", "hotkey_blocked",
 		"screen_recording_permission_required", "accessibility_permission_required":

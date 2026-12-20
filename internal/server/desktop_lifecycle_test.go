@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -12,12 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
-
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/desktopauth"
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
@@ -231,7 +227,6 @@ func TestStrictDesktopDeleteRevokesBeforeAdmission(t *testing.T) {
 		}
 		c := f.computerByID(state.ID)
 		other, err := f.openComputer(desktopHTTP("POST", "/", nil, nil), privateMachine, "desktop", func(other *computerSession) error {
-			other.desktop = newMockDesktop()
 			return nil
 		})
 		if err != nil {
@@ -262,29 +257,6 @@ func TestStrictDesktopDeleteRevokesBeforeAdmission(t *testing.T) {
 		if f.driver.closes.Load() != 1 || !other.live() || !errors.Is(f.Close(), f.driver.closeErr) {
 			t.Fatal("close replayed, closed another session or lost the error")
 		}
-	}
-}
-
-type failingLegacyHost struct {
-	*mockDesktopController
-	err error
-}
-
-func (h *failingLegacyHost) Close() error { return errors.Join(h.mockDesktopController.Close(), h.err) }
-
-func TestDesktopLegacyHostRollbackRetainsCleanupFailure(t *testing.T) {
-	f := newStrictFixture(t, "legacy")
-	f.driver.closeErr = errors.New(privateError)
-	host := &failingLegacyHost{newMockDesktop(), f.driver.closeErr}
-	f.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error) {
-		f.authorize(t, "shared")
-		return host, nil
-	}
-	w := f.request("POST", localDesktops, nil, nil)
-	detail := desktopRejectionBody(t, w, 503, v1.CodeOutcomeUnknown)
-	var cleanup *machine.DesktopCleanupError
-	if detail.Retry == nil || *detail.Retry || host.closed != 1 || !errors.As(f.Close(), &cleanup) || !errors.Is(cleanup, host.err) {
-		t.Fatal("rollback lost its failure type or permitted retry")
 	}
 }
 
@@ -330,14 +302,15 @@ func TestStrictDesktopCreationDeliveryFailure(t *testing.T) {
 }
 
 func TestStrictDesktopLateCreationFailureLeavesReplacement(t *testing.T) {
-	f := newStrictFixture(t, "shared", "legacy")
+	f := newStrictFixture(t, "shared")
 	var replacement *computerSession
 	w := &lateDisconnectWriter{beforeFailure: func() {
 		first := f.computerSessions("local", "desktop")[0]
 		if deleted := f.request("DELETE", localDesktops+"/"+first.info.ID, nil, nil); deleted.Code != 204 {
 			t.Fatalf("delete HTTP %d", deleted.Code)
 		}
-		if opened := f.request("POST", localDesktops, nil, nil); opened.Code != 201 {
+		body := desktopJSON(t, desktopRequirement("shared"))
+		if opened := f.request("POST", localDesktops+"/strict", body, digestHeaders(body)); opened.Code != 201 {
 			t.Fatalf("replacement HTTP %d", opened.Code)
 		}
 		replacement = f.computerSessions("local", "desktop")[0]
@@ -437,59 +410,5 @@ func TestStrictDesktopStopFailure(t *testing.T) {
 	waitDesktop(t, f.driver.closed)
 	if f.driver.stopped.Load() != 1 || len(f.computerSessions("local", "desktop")) != 0 {
 		t.Fatal("frozen session remained usable")
-	}
-}
-
-func TestStrictDesktopLegacyPolicyAndStreams(t *testing.T) {
-	for _, revoke := range []string{"idle", "request", "socket"} {
-		t.Run(revoke, func(t *testing.T) {
-			f := newStrictFixture(t, "legacy")
-			w := f.request("POST", localDesktops, nil, nil)
-			var info v1.DesktopSession
-			if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || w.Code != 201 || info.Bound != nil || info.Control.Token == "" {
-				t.Fatalf("legacy open: %d %v", w.Code, err)
-			}
-			c := f.computerSessions("local", "desktop")[0]
-			base := localDesktops + "/" + info.ID
-			change := []byte(`{"owner":"manual","expectedEpoch":1}`)
-			checkDesktopNonDelivery(t, f.request("POST", base+"/control", change, nil), 400, "invalid_request")
-			checkDesktopNonDelivery(t, f.request("POST", base+"/control", []byte(`{"owner":"manual"}`), http.Header{desktopauth.AuthorizationHeader: {"private-signature"}}), 400, "invalid_request")
-			checkDesktopNonDelivery(t, f.request("POST", base+"/actions", desktopJSON(t, desktopType(info.Control.Token, 1, "observation")), nil), 400, "invalid_request")
-			if w := f.request("POST", base+"/actions", []byte(`{"kind":"type","text":"legacy"}`), nil); w.Code != 200 {
-				t.Fatalf("legacy host action: %d %s", w.Code, w.Body)
-			}
-			stream := newMemoryPreviewConn(t)
-			finished := make(chan error, 1)
-			go func() { finished <- f.HandleTunnelWS(stream.ctx, base+"/screencast", nil, stream) }()
-			waitDesktop(t, stream.ready)
-			readBrowserMessageType(t, stream, "frame")
-			f.authorize(t, "read_only")
-			switch revoke {
-			case "request":
-				if w := f.request("POST", base+"/control", []byte(`{"owner":"manual"}`), nil); w.Code != 403 && w.Code != 404 {
-					t.Fatalf("legacy handoff allowed after revocation: %d", w.Code)
-				}
-			case "socket":
-				stream.send(t, websocket.TextMessage, []byte(`{"type":"control","owner":"manual"}`))
-			}
-			waitDesktop(t, c.ctx.Done())
-			waitDesktop(t, stream.ctx.Done())
-			if err := <-finished; err != nil {
-				t.Fatal(err)
-			}
-			if desktopSessionInfo(c).ControlOwner != "agent" {
-				t.Fatal("revoked stream transferred control")
-			}
-			fresh := newMemoryPreviewConn(t)
-			var denial *tunnel.WSCloseError
-			if err := f.HandleTunnelWS(fresh.ctx, base+"/screencast", nil, fresh); !errors.As(err, &denial) {
-				t.Fatalf("revoked stream reopened: %v", err)
-			}
-			select {
-			case <-fresh.ready:
-				t.Fatal("sent Ready after revocation")
-			default:
-			}
-		})
 	}
 }

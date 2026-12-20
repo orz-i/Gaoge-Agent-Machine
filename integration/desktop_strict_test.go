@@ -58,12 +58,9 @@ type strictFixture struct {
 
 // These disposable grants are valid only for the test container and its
 // immutable content ID. They are not acceptance records for other machines.
-func (f *strictFixture) authorize(t *testing.T, legacy bool, apps ...string) {
+func (f *strictFixture) authorize(t *testing.T, apps ...string) {
 	t.Helper()
 	doc := map[string]any{"version": 1}
-	if legacy {
-		doc["legacyMachines"] = []string{f.ID}
-	}
 	if len(apps) > 0 {
 		var grants []map[string]any
 		for _, app := range apps {
@@ -119,7 +116,7 @@ func TestStrictDesktopService(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &strictFixture{ctx: ctx, operator: key, policy: filepath.Join(privateTempDir(t), "desktop.json")}
-	f.authorize(t, false)
+	f.authorize(t)
 	args := append(f.dockerArgs(image), "--desktop-policy-file", f.policy)
 	p, token, hub := startDesktopConnect(t, binary, args)
 	f.local = p.client
@@ -129,13 +126,12 @@ func TestStrictDesktopService(t *testing.T) {
 	direct := desktopEndpoint{sdk: f.local, url: p.url, token: token}
 	reverse := hub.edge(t, f.ID)
 	f.denied(t, direct)
-	f.authorize(t, false, tkEditor, idleEditor)
+	f.authorize(t, tkEditor, idleEditor)
 	for _, path := range []struct {
 		name string
 		ep   desktopEndpoint
 	}{{"direct", direct}, {"reverse", reverse}} {
 		if !t.Run(path.name, func(t *testing.T) {
-			f.compatibility(t, path.ep)
 			f.editors(t, path.ep)
 			f.interrupt(t, path.ep)
 		}) {
@@ -143,7 +139,7 @@ func TestStrictDesktopService(t *testing.T) {
 		}
 	}
 	f.revoke(t, reverse)
-	f.authorize(t, false, tkEditor, idleEditor)
+	f.authorize(t, tkEditor, idleEditor)
 	// Stop connect with a live tunneled editor. Reattach serve over mTLS to
 	// the same scoped container, without restarting it or reusing credentials.
 	previous := f.open(t, reverse, tkEditor)
@@ -185,8 +181,6 @@ func (f *strictFixture) denied(t *testing.T, ep desktopEndpoint) {
 	if _, _, err := ep.sdk.OpenStrictDesktop(f.ctx, f.ID, desktopRequest(tkEditor)); !errors.Is(err, v1.ErrCapabilityUnavailable) {
 		t.Fatalf("unexpected negotiation without a grant: %v", err)
 	}
-	_, err = ep.sdk.OpenDesktop(f.ctx, f.ID, v1.DesktopCreate{})
-	checkStatus(t, err, 403)
 }
 
 func (f *strictFixture) post(t *testing.T, ep desktopEndpoint, suffix string, data []byte, headers http.Header) *http.Response {
@@ -223,50 +217,11 @@ func (f *strictFixture) rejectPost(t *testing.T, ep desktopEndpoint, suffix stri
 	}
 }
 
-func (f *strictFixture) compatibility(t *testing.T, ep desktopEndpoint) {
-	t.Helper()
-	c := ep.sdk
-	_, err := c.OpenDesktop(f.ctx, f.ID, v1.DesktopCreate{})
-	checkStatus(t, err, 403)
-	f.authorize(t, true, tkEditor, idleEditor)
-	defer f.authorize(t, false, tkEditor, idleEditor)
-	req := desktopRequest(tkEditor)
-	f.rejectPost(t, ep, "", req, nil, 400)
-	f.rejectPost(t, ep, "/strict", req, nil, 400)
-	f.rejectPost(t, ep, "/strict", req, http.Header{v1.ContentDigestHeader: {v1.DesktopContentDigest([]byte("{}"))}}, 400)
-	if _, _, err := c.OpenStrictDesktop(f.ctx, f.ID, desktopRequest("not.authorized")); !errors.Is(err, v1.ErrCapabilityUnavailable) {
-		t.Fatalf("unlisted app negotiation: %v", err)
-	}
-	f.reclaimed(t)
-	old, err := c.OpenDesktop(f.ctx, f.ID, v1.DesktopCreate{Width: 800, Height: 600})
-	if err != nil || old.Control.Token == "" || old.Bound != nil {
-		t.Fatalf("legacy open: %v", err)
-	}
-	a := desktopType("must not reach the legacy editor")
-	a.ExpectedEpoch, a.ObservationID, a.ControlToken = 1, "foreign", old.Control.Token
-	f.rejectPost(t, ep, "/"+old.ID+"/actions", a, nil, 400)
-	control := v1.DesktopStrictControl{Owner: "manual", ExpectedEpoch: 1}
-	f.rejectPost(t, ep, "/"+old.ID+"/control", control, nil, 400)
-	for _, a := range []v1.DesktopAction{{Kind: "click", X: 80, Y: 80}, {Kind: "type", Text: "legacy"}, {Kind: "click", X: 60, Y: 24}} {
-		a.ControlToken = old.Control.Token
-		if err := c.DesktopAction(f.ctx, f.ID, old.ID, a); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := f.saved(t); got != "legacy" {
-		t.Fatalf("unexpected legacy draft: %q", got)
-	}
-	if err := c.CloseDesktop(f.ctx, f.ID, old.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.reclaimed(t)
-}
-
 func (f *strictFixture) revoke(t *testing.T, ep desktopEndpoint) {
 	t.Helper()
 	s := f.open(t, ep, tkEditor)
 	a := s.prepare(desktopType("revoked"))
-	f.authorize(t, false)
+	f.authorize(t)
 	// No request should be needed to trigger revocation and worker teardown.
 	start := time.Now()
 	f.reclaimed(t)
@@ -278,10 +233,8 @@ func (f *strictFixture) revoke(t *testing.T, ep desktopEndpoint) {
 
 func (f *strictFixture) retired(t *testing.T, sid string) {
 	t.Helper()
-	_, err := f.local.DesktopScreenshot(f.ctx, f.ID, sid)
-	checkStatus(t, err, 404)
-	list, err := f.local.ListDesktops(f.ctx, f.ID)
-	if err != nil || len(list) != 0 {
+	listing, err := f.local.DiscoverDesktops(f.ctx, f.ID)
+	if err != nil || len(listing.Desktops) != 0 {
 		t.Fatalf("retired desktop still listed: %v", err)
 	}
 	f.reclaimed(t)
@@ -413,20 +366,16 @@ func (s *strictEditor) transfer(t *testing.T, owner string) time.Duration {
 func (s *strictEditor) edit(t *testing.T) {
 	t.Helper()
 	c, id := s.ep.sdk, s.state.ID
-	plain, err := s.local.ListDesktops(s.ctx, s.ID)
-	if err != nil || len(plain) != 1 || plain[0].ID != id || plain[0].Control.Token != "" || plain[0].Bound != nil {
+	plain, err := s.local.DiscoverDesktops(s.ctx, s.ID)
+	if err != nil || len(plain.Desktops) != 1 || plain.Desktops[0].ID != id || plain.Desktops[0].Control.Token != "" || plain.Desktops[0].Bound == nil {
 		t.Fatalf("unexpected ordinary listing: %v", err)
 	}
 	expanded, err := c.DiscoverDesktops(s.ctx, s.ID)
 	if err != nil || len(expanded.Desktops) != 1 || expanded.Desktops[0].ID != id || expanded.Desktops[0].Control.Token != "" || expanded.Desktops[0].Bound == nil {
 		t.Fatalf("unexpected negotiated listing: %v", err)
 	}
-	checkStatus(t, c.DesktopAction(s.ctx, s.ID, id, v1.DesktopAction{Kind: "type", Text: "legacy", ControlToken: s.state.Control.Token}), 400)
-	_, err = c.TransferDesktopControl(s.ctx, s.ID, id, "manual")
-	checkStatus(t, err, 400)
 	claim := v1.DesktopStrictControl{Owner: "manual", ExpectedEpoch: s.state.ControlEpoch}
 	if s.ep.url != "" {
-		s.rejectScreencast(t)
 		s.rejectPost(t, s.ep, "/"+id+"/control", claim, nil, 403)
 	}
 	_, err = s.handle.Control(s.ctx, claim, s.signature(t, "manual", claim.ExpectedEpoch+1))

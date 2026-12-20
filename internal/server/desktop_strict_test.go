@@ -163,7 +163,7 @@ type strictFixture struct {
 	key                                         ed25519.PrivateKey
 	driver                                      *strictTestDriver
 	offers                                      []v1.DesktopProfile
-	queries, starts, legacyChecks, legacyStarts atomic.Int32
+	queries, starts atomic.Int32
 }
 
 func newStrictFixture(t *testing.T, policies ...string) *strictFixture {
@@ -199,11 +199,6 @@ func newStrictFixture(t *testing.T, policies ...string) *strictFixture {
 			t.Errorf("server cleanup error = %v, expected %v", err, f.driver.closeErr)
 		}
 	})
-	f.hostDesktopReady = func() bool { f.legacyChecks.Add(1); return true }
-	f.newHostDesktop = func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error) {
-		f.legacyStarts.Add(1)
-		return newMockDesktop(), nil
-	}
 	f.discoverHostDesktops = func(ctx context.Context, allowed func(string) bool) (v1.DesktopDiscovery, error) {
 		f.queries.Add(1)
 		if !allowed("shared") && !allowed("targeted") && !allowed("read_only") {
@@ -235,8 +230,6 @@ func (f *strictFixture) authorize(t *testing.T, purposes ...string) {
 	var interactive []string
 	for _, purpose := range purposes {
 		switch purpose {
-		case "legacy":
-			doc["legacyMachines"] = []string{"local"}
 		case "isolated":
 			doc["managed"] = []any{map[string]any{
 				"machineId": privateMachine, "runtime": "docker", "imageId": privateImage, "workerVersion": privateWorker,

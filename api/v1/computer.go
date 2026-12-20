@@ -123,12 +123,6 @@ type BrowserActionResult struct {
 	Viewport          BrowserViewport `json:"viewport"`
 }
 
-type DesktopCreate struct {
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	DisplayID string `json:"displayId,omitempty"`
-}
-
 // DesktopControl is a single-writer lease, not a new identity authority.
 // The authenticated operator transfers control between agent and manual use.
 type DesktopControl struct {
@@ -152,7 +146,6 @@ type DesktopSession struct {
 }
 
 type DesktopAction struct {
-	ControlToken string   `json:"control_token,omitempty"`
 	Kind         string   `json:"kind"`
 	Ref          string   `json:"ref,omitempty"`
 	Mode         string   `json:"mode,omitempty"`

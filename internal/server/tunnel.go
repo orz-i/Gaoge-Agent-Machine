@@ -91,11 +91,7 @@ func (s *Server) handleTunnelPreviewRoute(ctx context.Context, path string, head
 func (s *Server) handleTunnelComputer(ctx context.Context, mid, id, kind string, conn tunnel.TunnelWSConn, closeConn func()) error {
 	serve, err := s.computerSocket(ctx, mid, id, kind)
 	if err != nil {
-		message := kind + " session is unavailable"
-		if kind == "desktop" && errors.Is(err, errDisabled) {
-			message = "desktop screencast is unavailable"
-		}
-		return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: message}
+		return &tunnel.WSCloseError{Status: websocket.ClosePolicyViolation, Message: kind + " session is unavailable"}
 	}
 	if err := conn.Ready(); err != nil {
 		return err

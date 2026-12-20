@@ -70,7 +70,6 @@ func TestCapabilityEnvironmentLimitsFullSuiteToLocalFixtures(t *testing.T) {
 	fixture := map[string]string{
 		"GAM_DOCKER_HOST": host, "GAM_DOCKER_IMAGE": "node:local", "GAM_DOCKER_VOLUME_IMAGE": "volume:local",
 		"GAM_DOCKER_DESKTOP_IMAGE": "fixture:xvfb", "GAM_BROWSER_EXECUTABLE": "browser", "GAM_REMOTE_DOCKER_IMAGE": "node:local",
-		legacyDesktopBinary: "old gam",
 	}
 	for key, value := range fixture {
 		t.Setenv(key, value)

@@ -14,7 +14,6 @@ type Handoff struct {
 	ExpectedEpoch uint64
 	Token         string
 	Authorized    bool
-	check         func(context.Context) error // legacy Machine revalidation after Stop
 }
 
 // TransferStrict permits explicit manual claims (including reclaims without
@@ -44,7 +43,6 @@ const (
 	remote changeKind = iota
 	disconnect
 	physical
-	legacyGuest
 )
 
 type stop struct {
@@ -55,9 +53,6 @@ type stop struct {
 
 func (l *Lease) allowedLocked(req Handoff, kind changeKind) bool {
 	s := l.strict
-	if kind != disconnect && (s.legacyGuest || kind == legacyGuest) {
-		return s.legacyGuest && kind == legacyGuest && s.stopping == nil
-	}
 	if kind == physical {
 		return s.AllowPhysical
 	}
@@ -112,7 +107,7 @@ func (l *Lease) change(ctx context.Context, req Handoff, kind changeKind) (Grant
 
 	// Revocation must precede waiting on the gate. The previous owner and
 	// epoch remain visible, without authority, until the atomic commit.
-	err := s.drain(ctx, req.check)
+	err := s.drain(ctx)
 	l.Lock()
 	grant, err := l.finishLocked(ctx, req.Owner, kind, err)
 	l.Unlock()
@@ -136,7 +131,7 @@ func (s *strictState) freezeLocked(err error) error {
 	return s.frozen
 }
 
-func (s *strictState) drain(ctx context.Context, check func(context.Context) error) error {
+func (s *strictState) drain(ctx context.Context) error {
 	op, done, err := Operation(ctx, s.lifetime, s.Gate, InheritRequest)
 	if err != nil {
 		return err
@@ -147,11 +142,6 @@ func (s *strictState) drain(ctx context.Context, check func(context.Context) err
 	go func() {
 		err := s.Stop(op)
 		done()
-		// The old credential is already gone and stopping still excludes
-		// other grants. Remote revalidation must not tie up the PTY gate.
-		if err == nil && check != nil && ctx.Err() == nil {
-			err = check(ctx)
-		}
 		result <- err
 	}()
 	select {
@@ -180,7 +170,7 @@ func (l *Lease) finishLocked(ctx context.Context, owner string, kind changeKind,
 		owner = "manual"
 	}
 	l.advanceLocked(owner)
-	if kind != remote && kind != legacyGuest {
+	if kind != remote {
 		return Grant{}, nil
 	}
 	if pending.physical {

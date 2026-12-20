@@ -72,7 +72,7 @@ func (g workerGuest) launch(t *testing.T, app string, width, height int) *worker
 	var seed [32]byte
 	rand.Read(seed[:])
 	nonce := hex.EncodeToString(seed[:])
-	cmd := desktopWorkerCommand(DesktopOptions{Width: width, Height: height}, app, nonce)
+	cmd := desktopWorkerCommand(desktopOptions{width: width, height: height}, app, nonce)
 	return g.launchCommand(t, cmd, nonce)
 }
 
@@ -566,7 +566,7 @@ func TestDockerDesktopWorkerReclamation(t *testing.T) {
 		// Pause the launcher at the display-ready boundary, before the Tk
 		// process exists. There is no editor to clean up anything on EOF.
 		nonce := strings.Repeat("d", 64)
-		cmd := desktopWorkerCommand(DesktopOptions{Width: 640, Height: 480}, guestTkEditor, nonce)
+		cmd := desktopWorkerCommand(desktopOptions{width: 640, height: 480}, guestTkEditor, nonce)
 		const start = "function startEditor(line) {"
 		cmd.Args[6] = strings.Replace(cmd.Args[6], start, start+` process.stdout.write('display ready\n'); return;`, 1)
 		p := g.launchCommand(t, cmd, nonce)

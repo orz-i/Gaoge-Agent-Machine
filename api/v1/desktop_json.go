@@ -29,9 +29,8 @@ func VerifyDesktopContentDigest(body []byte, values []string) error {
 	return nil
 }
 
-// DecodeDesktopJSON reads one negotiated message into a fresh value. It is also
-// the strict entry point for response types shared with the legacy protocol.
-// Use the corresponding ValidateBound/ValidateResult for request-dependent facts.
+// DecodeDesktopJSON reads one desktop message into a fresh value. Use the
+// corresponding ValidateBound/ValidateResult for request-dependent facts.
 func DecodeDesktopJSON(body []byte, dst any) error {
 	ptr := reflect.ValueOf(dst)
 	if ptr.Kind() != reflect.Pointer || ptr.IsNil() || ptr.Elem().Kind() != reflect.Struct {

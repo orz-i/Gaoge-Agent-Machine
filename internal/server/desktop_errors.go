@@ -40,26 +40,6 @@ func desktopError(err error) (int, string) {
 	return 0, ""
 }
 
-// Never echo wrapped driver errors, JSON values, policy paths or credentials.
-func legacyDesktopFailure(w http.ResponseWriter, err error) bool {
-	if unknownDesktopOutcome(err) {
-		return desktopFailure(w, err)
-	}
-	for _, e := range desktopErrors {
-		if errors.Is(err, e.cause) {
-			fail(w, e.status, e.code, e.cause, nil)
-			return false
-		}
-	}
-	for _, known := range []error{errDisabled, machine.ErrConflict, errDenied, machine.ErrDesktopManualControl, machine.ErrDesktopObservationRequired} {
-		if errors.Is(err, known) {
-			respondError(w, known, nil)
-			return false
-		}
-	}
-	return desktopFailure(w, err)
-}
-
 func unknownDesktopOutcome(err error) bool {
 	return errors.Is(err, machine.ErrDesktopOutcomeUnknown) || errors.Is(err, machine.ErrDesktopFrozen) ||
 		errors.Is(err, machine.ErrMobileOutcomeUnknown) || errors.Is(err, machine.ErrMobileFrozen) ||

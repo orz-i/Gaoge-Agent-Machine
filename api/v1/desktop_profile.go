@@ -166,8 +166,8 @@ func (p DesktopProfile) covers(require DesktopProfile) bool {
 	return true
 }
 
-// Validate rejects incomplete discovery (including a legacy list), ambiguous
-// display identities and negotiated listings that would expose a write token.
+// Validate rejects incomplete discovery, ambiguous display identities and
+// negotiated listings that would expose a write token.
 func (d DesktopDiscovery) Validate() error {
 	if d.Desktops == nil || d.Capabilities == nil {
 		return errors.New("desktops and capabilities lists required")

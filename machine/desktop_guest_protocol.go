@@ -1,8 +1,10 @@
 package machine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,6 +90,8 @@ type guestResult struct {
 	guestReply
 	png []byte
 }
+
+const desktopMaxPNGBytes = 8 << 20
 
 var (
 	guestDisplayName = regexp.MustCompile(`^:[0-9]+$`)
@@ -207,7 +211,11 @@ func (r guestReply) completion(req guestRequest) error {
 		}
 	}
 	if !r.OK || r != want {
-		return errors.New(nonempty(r.Error, "private desktop completion or release unconfirmed"))
+		message := r.Error
+		if message == "" {
+			message = "private desktop completion or release unconfirmed"
+		}
+		return errors.New(message)
 	}
 	return nil
 }
@@ -243,7 +251,7 @@ func (g *guestDesktop) acceptReply(req guestRequest, r guestReply) error {
 	return nil
 }
 
-func (s *Desktop) readGuestReply(ctx context.Context, id uint64) (guestReply, error) {
+func (s *desktopPTY) readGuestReply(ctx context.Context, id uint64) (guestReply, error) {
 	line, err := s.readLine(ctx)
 	if err != nil {
 		return guestReply{}, err
@@ -253,7 +261,11 @@ func (s *Desktop) readGuestReply(ctx context.Context, id uint64) (guestReply, er
 		return guestReply{}, fmt.Errorf("private desktop reply: %w", err)
 	}
 	if reply.Type == "fatal" {
-		return guestReply{}, errors.New(nonempty(reply.Error, "private desktop worker failed"))
+		message := reply.Error
+		if message == "" {
+			message = "private desktop worker failed"
+		}
+		return guestReply{}, errors.New(message)
 	}
 	if reply.ID != id {
 		return guestReply{}, errors.New("invalid private desktop response or request ID")
@@ -314,7 +326,7 @@ func (g *guestDesktop) receive(ctx context.Context, req guestRequest) (guestResu
 			if !r.validChunk() {
 				return guestResult{}, errors.New("invalid private desktop chunk")
 			}
-			png, err = appendDesktopChunk(png, chunk, desktopMessage{Chunk: *r.Chunk, Data: r.Data})
+			png, err = appendDesktopChunk(png, chunk, *r.Chunk, r.Data)
 			if err != nil {
 				return guestResult{}, err
 			}
@@ -323,11 +335,22 @@ func (g *guestDesktop) receive(ctx context.Context, req guestRequest) (guestResu
 		if err := g.acceptReply(req, r); err != nil {
 			return guestResult{}, err
 		}
-		if req.Op == "screenshot" && (len(png) == 0 || r.Bytes != len(png) || r.SHA256 != fmt.Sprintf("%x", sha256.Sum256(png))) {
+		if req.Op == "screenshot" && (len(png) == 0 || !bytes.HasPrefix(png, []byte("\x89PNG\r\n\x1a\n")) || r.Bytes != len(png) || r.SHA256 != fmt.Sprintf("%x", sha256.Sum256(png))) {
 			return guestResult{}, errors.New("private desktop screenshot integrity check failed")
 		}
 		return guestResult{guestReply: r, png: png}, nil
 	}
+}
+
+func appendDesktopChunk(image []byte, expected, actual int, data string) ([]byte, error) {
+	if actual != expected {
+		return nil, errors.New("desktop screenshot chunks are out of order")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || len(image)+len(decoded) > desktopMaxPNGBytes {
+		return nil, errors.New("invalid or oversized desktop screenshot")
+	}
+	return append(image, decoded...), nil
 }
 
 // Dispatch calls Binding before taking the lease read lock. No mutex spans

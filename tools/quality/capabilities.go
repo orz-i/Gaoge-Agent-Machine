@@ -30,11 +30,11 @@ func (r *runner) capabilities() error {
 	runErr := r.capture("capabilities.log", cmd, true)
 	hostErr := checkAcceptanceReport(filepath.Join(dir, "capabilities-tests.jsonl"), requiredHostTests(runtime.GOOS))
 	remoteErr := checkAcceptanceReport(filepath.Join(dir, "remote-node-tests.jsonl"), requiredRemoteNodeTests())
-	// The script must run every phase, including legacy when requested.
+	// The script must run every phase selected by this configuration.
 	// These summaries can only come from this run's new report directory.
 	return errors.Join(runErr, hostErr, remoteErr,
 		requireTestPasses(filepath.Join(dir, "desktop-machine-summary.json"), requiredDesktopMachineTests()),
-		requireTestPasses(filepath.Join(dir, "desktop-service-summary.json"), requiredDesktopServiceTests(os.Getenv(legacyDesktopBinary) != "")),
+		requireTestPasses(filepath.Join(dir, "desktop-service-summary.json"), requiredDesktopServiceTests()),
 		requireTestPasses(filepath.Join(dir, "desktop-remote-summary.json"), requiredRemoteDesktopTests()),
 		requireTestPasses(filepath.Join(dir, "go-test-summary.json"), requiredParallelTests()))
 }
@@ -61,7 +61,7 @@ func (r *runner) capabilityEnvironment(dir string) ([]string, error) {
 	// device configurations, opt-ins, stale binaries or evidence paths.
 	for _, key := range []string{
 		"GAM_BROWSER_EXECUTABLE", "GAM_DOCKER_IMAGE", "GAM_DOCKER_VOLUME_IMAGE", "GAM_DOCKER_DESKTOP_IMAGE",
-		"GAM_DESKTOP_BASE", "GAM_REMOTE_DOCKER_IMAGE", legacyDesktopBinary,
+		"GAM_DESKTOP_BASE", "GAM_REMOTE_DOCKER_IMAGE",
 	} {
 		if value := os.Getenv(key); value != "" {
 			env = append(env, key+"="+value)

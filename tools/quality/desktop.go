@@ -5,28 +5,23 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
 const (
-	legacyDesktopBinary = "GAM_STRICT_DESKTOP_LEGACY_BINARY"
-	strictDesktop       = integration + "TestStrictDesktopService"
-	remoteDesktop       = integration + "TestRemoteDesktopAcceptanceFixture"
-	parallelDesktop     = machine + "TestDockerDesktopIsolationParallel"
+	strictDesktop   = integration + "TestStrictDesktopService"
+	remoteDesktop   = integration + "TestRemoteDesktopAcceptanceFixture"
+	parallelDesktop = machine + "TestDockerDesktopIsolationParallel"
 )
 
 func editorCases(parent string) []string {
 	return withCases(parent, "gam.fixture.editor", "org.python.idle")
 }
 
-func requiredDesktopServiceTests(legacy bool) []string {
+func requiredDesktopServiceTests() []string {
 	required := []string{strictDesktop}
 	for _, transport := range []string{"direct", "reverse", "mtls"} {
 		required = append(required, editorCases(strictDesktop+"/"+transport)...)
-	}
-	if legacy {
-		required = append(required, withCases(integration+"TestStrictDesktopLegacyServer", "direct", "reverse")...)
 	}
 	return required
 }
@@ -109,7 +104,7 @@ func (r *runner) desktopFixture(binary string) error {
 	return r.runDesktopTests(env, binary)
 }
 
-func (r *runner) desktopRuns(env []string, binary, legacy string) []desktopRun {
+func (r *runner) desktopRuns(env []string, binary string) []desktopRun {
 	driver := r.commandAt(r.root, env, "go", "test", "-race", "-count=1", "-timeout=300s", "-json",
 		"-run=^TestDockerDesktop(Worker.*|Strict.*)$", "./machine")
 	serviceEnv := append(env, "GAM_STRICT_DESKTOP=1", "GAM_SERVER_BINARY="+binary)
@@ -117,36 +112,21 @@ func (r *runner) desktopRuns(env []string, binary, legacy string) []desktopRun {
 	// TestRemoteDesktopAcceptance targets a separate operator-owned device.
 	remote := r.commandAt(r.root, serviceEnv, "go", "test", "-race", "-count=1", "-timeout=180s", "-json",
 		"-run=^TestRemoteDesktopAcceptanceFixture$", "./integration")
-	pattern := "^TestStrictDesktopService$"
-	if legacy != "" {
-		serviceEnv = append(serviceEnv, legacyDesktopBinary+"="+legacy)
-		pattern = "^TestStrictDesktop(Service|LegacyServer)$"
-	}
-	service := r.commandAt(r.root, serviceEnv, "go", "test", "-race", "-count=1", "-timeout=360s", "-json", "-run="+pattern, "./integration")
+	service := r.commandAt(r.root, serviceEnv, "go", "test", "-race", "-count=1", "-timeout=360s", "-json", "-run=^TestStrictDesktopService$", "./integration")
 	// verify.py consumes this exact layout, including the Go package events.
 	parallelEnv := append(env, "GAM_DESKTOP_PARALLEL=1", "GAM_DESKTOP_PARALLEL_EVIDENCE_DIR="+r.reports)
 	parallel := r.commandAt(r.root, parallelEnv, "go", "test", "-race", "-count=1", "-timeout=240s", "-json",
 		"-run=^TestDockerDesktopIsolationParallel$", "./machine")
 	return []desktopRun{
 		{"desktop-machine", driver, requiredDesktopMachineTests()},
-		{"desktop-service", service, requiredDesktopServiceTests(legacy != "")},
+		{"desktop-service", service, requiredDesktopServiceTests()},
 		{"desktop-remote", remote, requiredRemoteDesktopTests()},
 		{"go-test", parallel, requiredParallelTests()},
 	}
 }
 
 func (r *runner) runDesktopTests(env []string, binary string) error {
-	legacy := os.Getenv(legacyDesktopBinary)
-	if legacy == "" {
-		fmt.Println("Legacy desktop server not tested (no GAM_STRICT_DESKTOP_LEGACY_BINARY)")
-	} else {
-		var err error
-		legacy, err = filepath.Abs(legacy)
-		if err != nil {
-			return err
-		}
-	}
-	for _, run := range r.desktopRuns(env, binary, legacy) {
+	for _, run := range r.desktopRuns(env, binary) {
 		fmt.Println("Desktop acceptance", run.name, run.cmd.Args[1:])
 		if err := r.runTests(run.name, run.cmd, run.required); err != nil {
 			return err

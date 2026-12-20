@@ -454,15 +454,6 @@
         "controlEpoch": { "type": "integer" }, "observationNeeded": { "type": "boolean" }, "viewport": { "$ref": "#/$defs/BrowserViewport" }
       }
     },
-    "DesktopCreate": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 },
-        "displayId": { "type": "string" }
-      }
-    },
     "DesktopHeaderID": {
       "type": "string", "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]{1,256}$"
     },
@@ -685,7 +676,6 @@
       "additionalProperties": false,
       "required": ["kind"],
       "properties": {
-        "control_token": { "type": "string" },
         "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "press", "hotkey", "focus_window", "select_display", "wait", "invoke", "set_value", "toggle", "select", "expand", "collapse", "focus"] },
         "ref": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
         "mode": { "type": "string", "enum": ["", "auto", "accessibility", "background", "input"] },

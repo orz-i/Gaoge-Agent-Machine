@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/machine/internal/lifecycle"
@@ -33,15 +32,13 @@ type StrictOptions struct {
 type strictState struct {
 	StrictOptions
 	lifetime, scope        context.Context
-	legacyGuest            bool
 	token                  string
 	observationID, binding string
 	stopping               *stop
 	frozen                 error
 }
 
-// Negotiated desktops return Grant only at creation and successful remote
-// transfer. Only the legacy Guest wire protocol exposes its token on listing.
+// Strict desktops return Grant only at creation and successful remote transfer.
 type Grant struct {
 	Owner string
 	Epoch uint64
@@ -51,10 +48,6 @@ type Grant struct {
 // InitStrict must be called once on a fresh lease before publishing the
 // desktop. A read-only desktop has no lease.
 func (l *Lease) InitStrict(lifetime context.Context, opts StrictOptions) (Grant, error) {
-	return l.initDesktop(lifetime, opts, "")
-}
-
-func (l *Lease) initDesktop(lifetime context.Context, opts StrictOptions, legacyToken string) (Grant, error) {
 	l.Lock()
 	defer l.Unlock()
 	if lifetime == nil || lifetime.Err() != nil {
@@ -63,23 +56,13 @@ func (l *Lease) initDesktop(lifetime context.Context, opts StrictOptions, legacy
 	if l.strict != nil || l.controlEpoch != 0 || l.activeCancel != nil || cap(opts.Gate) != 1 || len(opts.Gate) != 1 || opts.Stop == nil {
 		return Grant{}, ErrControlDenied
 	}
-	l.strict = &strictState{StrictOptions: opts, lifetime: lifetime, legacyGuest: legacyToken != ""}
+	l.strict = &strictState{StrictOptions: opts, lifetime: lifetime}
 	l.RequireObservationLocked(true)
-	if legacyToken != "" {
-		l.strict.token = legacyToken
-		return l.grantLocked(), nil
-	}
 	return l.issueLocked(), nil
 }
 
 func (l *Lease) issueLocked() Grant {
-	if l.strict.legacyGuest {
-		var data [16]byte
-		rand.Read(data[:])
-		l.strict.token = hex.EncodeToString(data[:])
-	} else {
-		l.strict.token = rand.Text()
-	}
+	l.strict.token = rand.Text()
 	return l.grantLocked()
 }
 

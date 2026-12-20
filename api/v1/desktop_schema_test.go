@@ -44,7 +44,6 @@ func TestNegotiatedDesktopWireMatchesSchema(t *testing.T) {
 	for _, body := range []string{managedJSON, unavailableJSON, readOnlyJSON} {
 		check(&v1.DesktopStrictCreate{}, body, true)
 	}
-	check(&v1.DesktopCreate{}, managedJSON, false)
 	for _, body := range []string{
 		`{}`, `{"require":null}`, `{"require":{}}`, strings.Replace(managedJSON, `"width":800,`, "", 1),
 		strings.Replace(managedJSON, "800", "1921", 1), strings.Replace(managedJSON, `"target"`, `"Target"`, 1),

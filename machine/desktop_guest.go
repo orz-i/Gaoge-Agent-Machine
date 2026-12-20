@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -15,10 +16,10 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-// Strict sessions own the same PTY as legacy desktops. Only the session owns
-// the operation gate, control lease, cancellation and reauthorization loop.
+// The strict guest driver owns its PTY, operation gate, control lease,
+// cancellation and reauthorization loop for one session.
 type guestDesktop struct {
-	pty      *Desktop
+	pty      *desktopPTY
 	inspect  func(context.Context, string) (desktopRun, error)
 	instance string
 	binding  StrictDesktopBinding
@@ -31,6 +32,39 @@ type guestDesktop struct {
 	fault   error
 	current guestEvidence
 	view    string
+}
+
+const desktopMaxTextBytes = 4096
+
+var desktopKeys = map[string]string{
+	"enter": "Return", "return": "Return", "tab": "Tab", "backspace": "BackSpace",
+	"escape": "Escape", "esc": "Escape", "left": "Left", "right": "Right", "up": "Up", "down": "Down",
+	"home": "Home", "end": "End", "delete": "Delete", "insert": "Insert", "pageup": "Page_Up",
+	"pagedown": "Page_Down", "space": "space", "f1": "F1", "f2": "F2", "f3": "F3", "f4": "F4",
+	"f5": "F5", "f6": "F6", "f7": "F7", "f8": "F8", "f9": "F9", "f10": "F10", "f11": "F11", "f12": "F12",
+}
+
+func validateDesktopText(value string) error {
+	if len(value) > desktopMaxTextBytes {
+		return fmt.Errorf("desktop text exceeds %d bytes", desktopMaxTextBytes)
+	}
+	if !utf8.ValidString(value) || strings.IndexByte(value, 0) >= 0 {
+		return errors.New("desktop text must be valid UTF-8 without NUL bytes")
+	}
+	return nil
+}
+
+func normalizeDesktopKey(key string) (string, error) {
+	if value, ok := desktopKeys[strings.ToLower(key)]; ok {
+		return value, nil
+	}
+	if len(key) == 1 {
+		c := key[0]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			return key, nil
+		}
+	}
+	return "", errors.New("desktop key is not allowlisted")
 }
 
 func (d *Docker) StartStrictGuestDesktop(ctx context.Context, opts StrictDesktopOptions, instance string) (*StrictDesktopSession, v1.DesktopSession, error) {
@@ -91,9 +125,8 @@ func (g *guestDesktop) launch(ctx context.Context, req v1.DesktopStrictCreate, s
 	var seed [32]byte
 	rand.Read(seed[:])
 	nonce := hex.EncodeToString(seed[:])
-	size := DesktopOptions{Width: req.Width, Height: req.Height}
-	cmd := desktopWorkerCommand(size, req.Require.AppID, nonce)
-	_, err := startDesktopWorker(ctx, g.binding.MachineID, size, cmd, start, func(s *Desktop, ctx context.Context) error {
+	cmd := desktopWorkerCommand(desktopOptions{width: req.Width, height: req.Height}, req.Require.AppID, nonce)
+	_, err := startDesktopWorker(ctx, g.binding.MachineID, cmd, start, func(s *desktopPTY, ctx context.Context) error {
 		g.pty = s
 		msg, err := s.readGuestReply(ctx, 0)
 		if err != nil {
@@ -221,7 +254,7 @@ func (g *guestDesktop) Done() <-chan struct{} { return g.pty.term.done }
 
 // The launcher acknowledges reclamation only after the editor and private
 // display have exited. Also require clean output EOF and the PTY exit status.
-func (s *Desktop) waitGuestExit(ctx context.Context, id uint64, result error) error {
+func (s *desktopPTY) waitGuestExit(ctx context.Context, id uint64, result error) error {
 	if ctx.Err() != nil && errors.Is(result, ctx.Err()) {
 		return result
 	}

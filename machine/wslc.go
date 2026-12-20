@@ -37,8 +37,8 @@ var ErrWSLCPidsUnsupported = errors.New("WSLC cannot enforce a PID limit for roo
 //     limitation; an explicit ContainerConfig.PidsLimit is always rejected.
 //   - WSLC CLI has no --security-opt no-new-privileges flag; containers are
 //     created with GAM_GUEST_NO_NEW_PRIVS=1 so GAM guest-managed paths
-//     (SubmitOperation, StartTerminal, StartDesktop, and all HTTP/WS server
-//     endpoints) apply PR_SET_NO_NEW_PRIVS (NoNewPrivs=1) before spawning
+//     (SubmitOperation, StartTerminal, strict desktop sessions, and all
+//     HTTP/WS server endpoints) apply PR_SET_NO_NEW_PRIVS (NoNewPrivs=1) before spawning
 //     workload processes. Direct WSLC.Run (gam container run --runtime wslc)
 //     bypasses the GAM guest helper and therefore runs with NoNewPrivs=0.
 type WSLCOptions struct {
@@ -70,7 +70,7 @@ type wslcRunner interface {
 
 // WSLC is a Windows ContainerBackend powered by Microsoft's built-in WSL
 // Containers CLI (wslc.exe) for the control plane and the GAM guest CLI over
-// `wslc exec -i` for files, durable operations, PTY terminals, and desktops.
+// `wslc exec -i` for files, durable operations, and PTY terminals.
 type WSLC struct {
 	runner             wslcRunner
 	session            string

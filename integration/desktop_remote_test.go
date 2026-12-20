@@ -180,11 +180,11 @@ func TestRemoteDesktopAcceptanceFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &strictFixture{ctx: ctx, operator: key, policy: filepath.Join(privateTempDir(t), "desktop.json")}
-	f.authorize(t, false)
+	f.authorize(t)
 	f.local = startDesktopTLS(t, binary, append(f.dockerArgs(image), "--desktop-policy-file", f.policy))
 	defer f.remove(t, f.local)
 	f.start(t, ctx, f.local, image)
-	f.authorize(t, false, tkEditor, idleEditor)
+	f.authorize(t, tkEditor, idleEditor)
 	if !t.Run("rotate_operator", func(t *testing.T) { checkRemoteOperatorRotation(t, f) }) {
 		return
 	}
@@ -207,7 +207,7 @@ func checkRemoteOperatorRotation(t *testing.T, f *strictFixture) {
 		t.Fatal(err)
 	}
 	f.operator = next
-	f.authorize(t, false, tkEditor, idleEditor)
+	f.authorize(t, tkEditor, idleEditor)
 	_, err = s.handle.Action(f.ctx, stale)
 	var api *client.APIError
 	if !errors.As(err, &api) || (api.Status != http.StatusForbidden && api.Status != http.StatusNotFound) || api.Detail.Delivery != v1.DesktopDeliveryNotDelivered || api.Detail.Retry == nil || *api.Detail.Retry {

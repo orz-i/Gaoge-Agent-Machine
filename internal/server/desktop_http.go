@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -80,9 +79,6 @@ func readStrictBody(w http.ResponseWriter, r *http.Request, allowed string, dst 
 	if allowed == v1.ContentDigestHeader && v1.VerifyDesktopContentDigest(data, r.Header.Values(allowed)) != nil {
 		return errDesktopRequest
 	}
-	if _, legacy := dst.(*v1.DesktopCreate); legacy && len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
 	if err := v1.DecodeDesktopJSON(data, dst); err != nil {
 		return errors.Join(errDesktopRequest, err)
 	}
@@ -117,7 +113,6 @@ func desktopQuery(r *http.Request, allowed ...string) (url.Values, error) {
 }
 
 type desktopRequest struct {
-	s            *Server
 	c            *computerSession
 	ctx          context.Context
 	w            http.ResponseWriter
@@ -126,33 +121,8 @@ type desktopRequest struct {
 	writeFailed  bool
 }
 
-func (d *desktopRequest) legacyAllowed() bool {
-	return d.ctx.Err() == nil && d.s.computerByID(d.c.info.ID) == d.c && d.s.checkLegacySession(d.c)
-}
-
-func (d *desktopRequest) checkLegacyTarget(ctx context.Context) error {
-	if err := d.s.checkLegacyTarget(ctx, d.c); err != nil {
-		return errors.Join(machine.ErrDesktopNotDelivered, err)
-	}
-	// The policy or indexed session may have changed during Inspect.
-	if !d.legacyAllowed() {
-		return errDenied
-	}
-	return nil
-}
-
-// Resolve the protocol from the admitted session, before choosing a decoder.
-// The public controller must be able to cancel input without waiting on c.mu.
-func (s *Server) desktopOperation(legacy, strict func(*desktopRequest) error) http.HandlerFunc {
-	return s.strictOperation("desktop", machine.ErrDesktopNotDelivered, func(d *desktopRequest) error {
-		if d.c.strict != nil {
-			return strict(d)
-		}
-		if desktopHeaders(d.r, "") != nil {
-			return errDesktopRequest
-		}
-		return legacy(d)
-	})
+func (s *Server) desktopOperation(run func(*desktopRequest) error) http.HandlerFunc {
+	return s.strictOperation("desktop", machine.ErrDesktopNotDelivered, run)
 }
 
 func (s *Server) strictOperation(kind string, notDelivered error, run func(*desktopRequest) error) http.HandlerFunc {
@@ -165,14 +135,10 @@ func (s *Server) strictOperation(kind string, notDelivered error, run func(*desk
 		ctx, cancel := context.WithTimeout(r.Context(), computerActionTimeout)
 		stop := context.AfterFunc(c.ctx, cancel)
 		defer func() { stop(); cancel() }()
-		d := desktopRequest{s: s, c: c, ctx: ctx, r: r, w: w}
+		d := desktopRequest{c: c, ctx: ctx, r: r, w: w}
 		defer d.endManual()
 		if err := run(&d); err != nil {
-			if kind == "desktop" && c.strict == nil {
-				d.writeFailed = legacyDesktopFailure(w, err) || d.writeFailed
-			} else {
-				d.writeFailed = desktopFailure(w, err) || d.writeFailed
-			}
+			d.writeFailed = desktopFailure(w, err) || d.writeFailed
 		}
 		// A buffered write can succeed even on a disconnected transport.
 		// Flush rejections as well as successes before disarming watchManual.
@@ -386,10 +352,6 @@ func (d *desktopRequest) receipt(value any) error {
 	data, err := v1.EncodeDesktopJSON(value)
 	if err != nil || d.ctx.Err() != nil {
 		return errors.Join(machine.ErrDesktopOutcomeUnknown, err, d.ctx.Err())
-	}
-	if d.c.guest != nil {
-		// Preserve the original mode/token JSON line, including its LF.
-		data = append(data, '\n')
 	}
 	d.write("application/json", data)
 	return nil

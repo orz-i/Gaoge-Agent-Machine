@@ -33,7 +33,6 @@ type document struct {
 	Version           int            `json:"version"`
 	OperatorPublicKey *string        `json:"operatorPublicKey,omitempty"`
 	Interactive       []string       `json:"interactive,omitempty"`
-	LegacyMachines    []string       `json:"legacyMachines,omitempty"`
 	Managed           []managedGrant `json:"managed,omitempty"`
 }
 
@@ -43,7 +42,6 @@ type Policy struct {
 	source      Source
 	allowHost   bool
 	interactive []string
-	legacy      []string
 	managed     []managedGrant
 	operator    ed25519.PublicKey
 }
@@ -69,7 +67,7 @@ func decodePolicy(data []byte, allowHost bool) (Policy, error) {
 		return Policy{}, err
 	}
 	return Policy{
-		allowHost: allowHost, interactive: doc.Interactive, legacy: doc.LegacyMachines,
+		allowHost: allowHost, interactive: doc.Interactive,
 		managed: doc.Managed, operator: operator,
 	}, nil
 }
@@ -93,13 +91,6 @@ func (d document) validateGrants() error {
 		if slices.Contains(d.Interactive[:i], name) || !interactivePolicy(name) {
 			return errors.New("unknown or repeated interactive desktop policy")
 		}
-	}
-	legacy := make(map[string]bool)
-	for _, id := range d.LegacyMachines {
-		if legacy[id] || id != "local" && !contentID.MatchString(id) {
-			return errors.New("invalid or repeated legacy desktop machine")
-		}
-		legacy[id] = true
 	}
 	type grantID struct {
 		Target
