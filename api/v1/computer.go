@@ -123,12 +123,6 @@ type BrowserActionResult struct {
 	Viewport          BrowserViewport `json:"viewport"`
 }
 
-type DesktopCreate struct {
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	DisplayID string `json:"displayId,omitempty"`
-}
-
 // DesktopControl is a single-writer lease, not a new identity authority.
 // The authenticated operator transfers control between agent and manual use.
 type DesktopControl struct {
@@ -152,28 +146,27 @@ type DesktopSession struct {
 }
 
 type DesktopAction struct {
-	ControlToken string   `json:"control_token,omitempty"`
-	Kind         string   `json:"kind"`
-	Ref          string   `json:"ref,omitempty"`
-	Mode         string   `json:"mode,omitempty"`
-	CoordSpace   string   `json:"coordSpace,omitempty"`
-	X            float64  `json:"x,omitempty"`
-	Y            float64  `json:"y,omitempty"`
-	Text         string   `json:"text,omitempty"`
-	Key          string   `json:"key,omitempty"`
-	EndX         float64  `json:"endX,omitempty"`
-	EndY         float64  `json:"endY,omitempty"`
-	Button       string   `json:"button,omitempty"`
-	ClickCount   int      `json:"clickCount,omitempty"`
-	DeltaX       int      `json:"deltaX,omitempty"`
-	DeltaY       int      `json:"deltaY,omitempty"`
-	Direction    string   `json:"direction,omitempty"`
-	Modifiers    []string `json:"modifiers,omitempty"`
-	Keys         []string `json:"keys,omitempty"`
-	WindowID     string   `json:"windowId,omitempty"`
-	WindowTitle  string   `json:"windowTitle,omitempty"`
-	DisplayID    string   `json:"displayId,omitempty"`
-	WaitMs       int      `json:"waitMs,omitempty"`
+	Kind        string   `json:"kind"`
+	Ref         string   `json:"ref,omitempty"`
+	Mode        string   `json:"mode,omitempty"`
+	CoordSpace  string   `json:"coordSpace,omitempty"`
+	X           float64  `json:"x,omitempty"`
+	Y           float64  `json:"y,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	Key         string   `json:"key,omitempty"`
+	EndX        float64  `json:"endX,omitempty"`
+	EndY        float64  `json:"endY,omitempty"`
+	Button      string   `json:"button,omitempty"`
+	ClickCount  int      `json:"clickCount,omitempty"`
+	DeltaX      int      `json:"deltaX,omitempty"`
+	DeltaY      int      `json:"deltaY,omitempty"`
+	Direction   string   `json:"direction,omitempty"`
+	Modifiers   []string `json:"modifiers,omitempty"`
+	Keys        []string `json:"keys,omitempty"`
+	WindowID    string   `json:"windowId,omitempty"`
+	WindowTitle string   `json:"windowTitle,omitempty"`
+	DisplayID   string   `json:"displayId,omitempty"`
+	WaitMs      int      `json:"waitMs,omitempty"`
 }
 
 type DesktopDisplay struct {

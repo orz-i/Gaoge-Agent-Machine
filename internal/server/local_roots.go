@@ -53,6 +53,13 @@ func defaultLocalRootName(path string) string {
 	return base
 }
 
+func localRootName(name, path string) string {
+	if name = strings.TrimSpace(name); name != "" {
+		return name
+	}
+	return defaultLocalRootName(path)
+}
+
 func sameLocalPath(a, b string) bool {
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
@@ -266,57 +273,67 @@ func (s *Server) loadLocalRoots() {
 		s.localRoots = make(map[string]*localRootEntry)
 	}
 	for _, saved := range stored.Roots {
-		if !localRootID.MatchString(saved.ID) {
-			log.Printf("GAM: skip saved local root with invalid ID %q", saved.ID)
-			continue
+		canonicalPath, loaded := s.restoreLocalRoot(saved, seenPaths)
+		if loaded {
+			seenPaths = append(seenPaths, canonicalPath)
 		}
-		if _, exists := s.localRoots[saved.ID]; exists {
-			log.Printf("GAM: skip duplicate saved local root ID %q", saved.ID)
-			continue
-		}
-		canonicalPath, err := canonicalLocalRootDir(saved.Path)
-		if err != nil {
-			log.Printf("GAM: skip saved local root %q (%q): %v", saved.ID, saved.Path, err)
-			continue
-		}
-		if err := s.validateLocalRootBoundary(canonicalPath); err != nil {
-			log.Printf("GAM: skip saved local root %q (%q): %v", saved.ID, canonicalPath, err)
-			continue
-		}
-		duplicate := false
-		for _, existing := range seenPaths {
-			if sameLocalPath(existing, canonicalPath) {
-				duplicate = true
-				break
-			}
-		}
-		if duplicate {
-			log.Printf("GAM: skip duplicate saved local root %q (%q)", saved.ID, canonicalPath)
-			continue
-		}
-		name := strings.TrimSpace(saved.Name)
-		if name == "" {
-			name = defaultLocalRootName(canonicalPath)
-		}
-		createdAt := saved.CreatedAt.UTC()
-		if createdAt.IsZero() {
-			createdAt = time.Now().UTC()
-		}
-		meta := v1.LocalRoot{
-			ID:        saved.ID,
-			Name:      name,
-			Path:      canonicalPath,
-			Default:   false,
-			CreatedAt: createdAt,
-		}
-		entry, err := s.openLocalRoot(meta)
-		if err != nil {
-			log.Printf("GAM: skip saved local root %q (%q): %v", saved.ID, canonicalPath, err)
-			continue
-		}
-		s.localRoots[saved.ID] = entry
-		seenPaths = append(seenPaths, canonicalPath)
 	}
+}
+
+func (s *Server) restoreLocalRoot(saved v1.LocalRoot, seenPaths []string) (string, bool) {
+	if !localRootID.MatchString(saved.ID) {
+		log.Printf("GAM: skip saved local root with invalid ID %q", saved.ID)
+		return "", false
+	}
+	if _, exists := s.localRoots[saved.ID]; exists {
+		log.Printf("GAM: skip duplicate saved local root ID %q", saved.ID)
+		return "", false
+	}
+	canonicalPath, err := canonicalLocalRootDir(saved.Path)
+	if err != nil {
+		log.Printf("GAM: skip saved local root %q (%q): %v", saved.ID, saved.Path, err)
+		return "", false
+	}
+	if err := s.validateLocalRootBoundary(canonicalPath); err != nil {
+		log.Printf("GAM: skip saved local root %q (%q): %v", saved.ID, canonicalPath, err)
+		return "", false
+	}
+	if duplicate := containsLocalPath(seenPaths, canonicalPath); duplicate {
+		log.Printf("GAM: skip duplicate saved local root %q (%q)", saved.ID, canonicalPath)
+		return "", false
+	}
+
+	name := strings.TrimSpace(saved.Name)
+	if name == "" {
+		name = defaultLocalRootName(canonicalPath)
+	}
+	createdAt := saved.CreatedAt.UTC()
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	meta := v1.LocalRoot{
+		ID:        saved.ID,
+		Name:      name,
+		Path:      canonicalPath,
+		Default:   false,
+		CreatedAt: createdAt,
+	}
+	entry, err := s.openLocalRoot(meta)
+	if err != nil {
+		log.Printf("GAM: skip saved local root %q (%q): %v", saved.ID, canonicalPath, err)
+		return "", false
+	}
+	s.localRoots[saved.ID] = entry
+	return canonicalPath, true
+}
+
+func containsLocalPath(paths []string, candidate string) bool {
+	for _, path := range paths {
+		if sameLocalPath(path, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) closeLocalRoots() error {
@@ -384,19 +401,10 @@ func (s *Server) addLocalRoot(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "shutdown", errDuplexShutdown, nil)
 		return
 	}
-	defaultRoot := s.defaultLocalRoot()
-	if sameLocalPath(canonicalPath, defaultRoot.Path) {
+	if existing, ok := s.existingLocalRootLocked(canonicalPath); ok {
 		s.localRootsMu.Unlock()
-		jsonResponse(w, http.StatusOK, defaultRoot)
+		jsonResponse(w, http.StatusOK, existing)
 		return
-	}
-	for _, entry := range s.localRoots {
-		if sameLocalPath(canonicalPath, entry.meta.Path) {
-			existing := entry.meta
-			s.localRootsMu.Unlock()
-			jsonResponse(w, http.StatusOK, existing)
-			return
-		}
 	}
 	if err := s.validateLocalRootBoundary(canonicalPath); err != nil {
 		s.localRootsMu.Unlock()
@@ -409,10 +417,7 @@ func (s *Server) addLocalRoot(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "operation_failed", err, nil)
 		return
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		name = defaultLocalRootName(canonicalPath)
-	}
+	name := localRootName(req.Name, canonicalPath)
 	meta := v1.LocalRoot{
 		ID:        id,
 		Name:      name,
@@ -443,6 +448,19 @@ func (s *Server) addLocalRoot(w http.ResponseWriter, r *http.Request) {
 	s.localRootsMu.Unlock()
 
 	jsonResponse(w, http.StatusCreated, meta)
+}
+
+func (s *Server) existingLocalRootLocked(path string) (v1.LocalRoot, bool) {
+	defaultRoot := s.defaultLocalRoot()
+	if sameLocalPath(path, defaultRoot.Path) {
+		return defaultRoot, true
+	}
+	for _, entry := range s.localRoots {
+		if sameLocalPath(path, entry.meta.Path) {
+			return entry.meta, true
+		}
+	}
+	return v1.LocalRoot{}, false
 }
 
 func (s *Server) removeLocalRoot(w http.ResponseWriter, r *http.Request) {

@@ -20,41 +20,40 @@ func digestHeaders(data []byte) http.Header {
 	return http.Header{v1.ContentDigestHeader: {v1.DesktopContentDigest(data)}}
 }
 
-func TestStrictDesktopWithoutPolicyIsLegacyOnly(t *testing.T) {
+type desktopAdmissionBackend struct {
+	machine.ContainerBackend
+	info machine.ContainerInfo
+}
+
+func (b *desktopAdmissionBackend) Inspect(context.Context, string) (machine.ContainerInfo, error) {
+	return b.info, nil
+}
+
+func (*desktopAdmissionBackend) Close() error { return nil }
+
+func TestStrictDesktopRequiresPolicyBeforeDiscovery(t *testing.T) {
 	f := newStrictFixture(t)
-	g := f.attachGuest()
 	ctx := t.Context()
 	for mid, purpose := range map[string]string{"local": "shared", privateMachine: "isolated"} {
-		listing, err := f.api.DiscoverDesktops(ctx, mid)
-		if err != nil || listing.Capabilities == nil || len(listing.Capabilities)+len(listing.Displays)+len(listing.Desktops) != 0 {
-			t.Fatalf("discovery without policy for %s: %+v %v", mid, listing, err)
-		}
+		w := f.request("GET", "/v1/machines/"+mid+"/desktops?include=capabilities", nil, nil)
+		desktopRejectionBody(t, w, http.StatusForbidden, "denied")
 		req := desktopRequirement(purpose)
-		if _, _, err := f.api.OpenStrictDesktop(ctx, mid, req); !errors.Is(err, v1.ErrCapabilityUnavailable) {
-			t.Fatalf("SDK opened %s without a policy: %v", mid, err)
+		if _, _, err := f.api.OpenStrictDesktop(ctx, mid, req); err == nil {
+			t.Fatalf("SDK opened %s without a policy", mid)
+		} else {
+			var apiErr *client.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+				t.Fatalf("SDK request without a policy returned %v, want HTTP 403", err)
+			}
 		}
-		body := desktopJSON(t, req)
-		w := f.request("POST", "/v1/machines/"+mid+"/desktops/strict", body, digestHeaders(body))
-		checkDesktopNonDelivery(t, w, 409, v1.CodeCapabilityUnavailable)
 	}
-	if f.legacyChecks.Load()+f.legacyStarts.Load()+f.queries.Load()+f.starts.Load()+g.discovered.Load() != 0 {
+	if f.queries.Load()+f.starts.Load() != 0 {
 		t.Fatal("negotiation without a policy reached a desktop driver")
-	}
-	info, err := f.api.OpenDesktop(ctx, "local", v1.DesktopCreate{})
-	if err != nil || info.Bound != nil || info.Control.Token == "" || f.legacyStarts.Load() != 1 {
-		t.Fatalf("legacy startup without a policy: %v", err)
-	}
-	list, err := f.api.ListDesktops(ctx, "local")
-	if err != nil || len(list) != 1 || list[0].ID != info.ID || list[0].Control != info.Control || list[0].Bound != nil {
-		t.Fatalf("legacy listing changed: %v", err)
-	}
-	if err := f.api.CloseDesktop(ctx, "local", info.ID); err != nil {
-		t.Fatal(err)
 	}
 }
 
 func TestStrictDesktopRejectsDowngradesBeforeReadiness(t *testing.T) {
-	f := newStrictFixture(t, "shared", "legacy")
+	f := newStrictFixture(t, "shared")
 	req := desktopRequirement("shared")
 	data := desktopJSON(t, req)
 	path := localDesktops + "/strict"
@@ -90,10 +89,9 @@ func TestStrictDesktopRejectsDowngradesBeforeReadiness(t *testing.T) {
 	for _, suffix := range []string{"?include=", "?include=capabilities&include=capabilities", "?include=capabilities&foo=1", "?include=other"} {
 		desktopRejectionBody(t, f.request("GET", localDesktops+suffix, nil, nil), 400, "invalid_request")
 	}
-	for _, body := range [][]byte{nil, []byte(`{}`), data} {
-		checkDesktopNonDelivery(t, f.request("POST", localDesktops, body, digestHeaders(data)), 400, "invalid_request")
+	if w := f.request("POST", localDesktops, data, digestHeaders(data)); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unversioned creation route remains available: HTTP %d %s", w.Code, w.Body)
 	}
-	checkDesktopNonDelivery(t, f.request("POST", localDesktops, data, nil), 400, "invalid_request")
 	for _, policy := range []string{"isolated", "targeted", "read_only"} {
 		body := desktopJSON(t, desktopRequirement(policy))
 		w := f.request("POST", path, body, digestHeaders(body))
@@ -106,7 +104,7 @@ func TestStrictDesktopRejectsDowngradesBeforeReadiness(t *testing.T) {
 	req.Require.InputPolicy = "isolated"
 	impossible := desktopJSON(t, req)
 	desktopRejectionBody(t, f.request("POST", path, impossible, digestHeaders(impossible)), 409, v1.CodeCapabilityUnavailable)
-	if f.legacyStarts.Load()+f.legacyChecks.Load()+f.starts.Load()+f.queries.Load() != 0 {
+	if f.starts.Load()+f.queries.Load() != 0 {
 		t.Fatal("rejected request touched a host driver")
 	}
 	// Digest covers whitespace and the final newline, byte for byte.
@@ -117,7 +115,7 @@ func TestStrictDesktopRejectsDowngradesBeforeReadiness(t *testing.T) {
 	if w := f.request("POST", path, withLF, headers); w.Code != 201 {
 		t.Fatalf("strict creation with LF: %d %s", w.Code, w.Body)
 	}
-	if f.starts.Load() != 1 || f.legacyChecks.Load() != 0 {
+	if f.starts.Load() != 1 {
 		t.Fatal("expected one strict start only")
 	}
 }
@@ -137,11 +135,8 @@ func TestStrictDesktopPurposeAndSingleCandidate(t *testing.T) {
 			t.Fatalf("unauthorized discovery: %+v %v", d, err)
 		}
 		desktopRejectionBody(t, f.request("POST", localDesktops+"/strict", data, digestHeaders(data)), 403, "denied")
-		if w := f.request("POST", localDesktops, nil, nil); w.Code != 403 && w.Code != 409 {
-			t.Fatalf("unauthorized legacy startup: %d", w.Code)
-		}
 	}
-	if f.queries.Load()+f.legacyChecks.Load() != 0 {
+	if f.queries.Load() != 0 {
 		t.Fatal("checked readiness before authorization")
 	}
 	f.authorize(t, "shared")
@@ -157,11 +152,12 @@ func TestStrictDesktopPurposeAndSingleCandidate(t *testing.T) {
 	if err := os.Remove(f.file); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{localDesktops, localDesktops + "?include=capabilities"} {
-		desktopRejectionBody(t, f.request("GET", path, nil, nil), 403, "denied")
+	desktopRejectionBody(t, f.request("GET", localDesktops, nil, nil), 400, "invalid_request")
+	desktopRejectionBody(t, f.request("GET", localDesktops+"?include=capabilities", nil, nil), 403, "denied")
+	if w := f.request("POST", localDesktops, nil, nil); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unversioned creation route remains available: HTTP %d", w.Code)
 	}
-	desktopRejectionBody(t, f.request("POST", localDesktops, nil, nil), 403, "denied")
-	if f.starts.Load()+f.legacyStarts.Load()+f.legacyChecks.Load() != 0 {
+	if f.starts.Load() != 0 {
 		t.Fatal("started an unauthorized desktop")
 	}
 }
@@ -253,7 +249,7 @@ func TestStrictDesktopManagedEvidence(t *testing.T) {
 			t.Fatalf("%s: %d %s", fault, w.Code, w.Body)
 		}
 	}
-	if f.starts.Load()+f.queries.Load()+f.legacyChecks.Load() != 0 {
+	if f.starts.Load()+f.queries.Load() != 0 {
 		t.Fatal("missing isolated evidence reached startup or host")
 	}
 	h, info := f.open(t, "isolated")
@@ -279,7 +275,7 @@ func TestStrictDesktopManagedEvidence(t *testing.T) {
 		t.Fatalf("guest control transfer: %v", err)
 	}
 	f.rejectSockets(t, "/v1/machines/"+privateMachine+"/desktops/"+info.ID)
-	if err := h.Close(ctx); err != nil || f.driver.closes.Load() != 1 || f.queries.Load()+f.legacyChecks.Load() != 0 {
+	if err := h.Close(ctx); err != nil || f.driver.closes.Load() != 1 || f.queries.Load() != 0 {
 		t.Fatalf("private close: %v", err)
 	}
 }
@@ -378,47 +374,35 @@ func waitDesktop(t *testing.T, done <-chan struct{}) {
 	}
 }
 
-func TestStrictDesktopListsAndLegacyExclusion(t *testing.T) {
-	f := newStrictFixture(t, "shared", "legacy")
+func TestStrictDesktopDiscoveryListsBoundSessions(t *testing.T) {
+	f := newStrictFixture(t, "shared")
 	h, info := f.open(t, "shared")
 	if _, _, err := f.api.OpenStrictDesktop(t.Context(), "local", desktopRequirement("shared")); err == nil {
 		t.Fatal("second desktop admitted")
 	}
-	if w := f.request("POST", localDesktops, nil, nil); w.Code != http.StatusConflict || f.legacyStarts.Load() != 0 || f.starts.Load() != 1 {
-		t.Fatal("legacy admission bypassed the desktop limit")
+	if w := f.request("POST", localDesktops, nil, nil); w.Code != http.StatusMethodNotAllowed || f.starts.Load() != 1 {
+		t.Fatal("unversioned creation route remains available")
 	}
-	for _, expanded := range []bool{false, true} {
-		path := localDesktops
-		if expanded {
-			path += "?include=capabilities"
-		}
-		w := f.request("GET", path, nil, nil)
-		var list struct {
-			Desktops []v1.DesktopSession `json:"desktops"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != 200 || len(list.Desktops) != 1 {
-			t.Fatalf("list: %v %s", err, w.Body)
-		}
-		s := list.Desktops[0]
-		if s.ID != info.ID || s.Control.Token != "" || strings.Contains(w.Body.String(), info.Control.Token) || (s.Bound != nil) != expanded || strings.Contains(w.Body.String(), `"capabilities"`) != expanded {
-			t.Fatal("incorrect list shape or token exposed")
-		}
+	if w := f.request("GET", localDesktops, nil, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("bare session listing is still available: HTTP %d", w.Code)
+	}
+	w := f.request("GET", localDesktops+"?include=capabilities", nil, nil)
+	var listing v1.DesktopDiscovery
+	if err := json.Unmarshal(w.Body.Bytes(), &listing); err != nil || w.Code != http.StatusOK || len(listing.Desktops) != 1 {
+		t.Fatalf("discovery: %v %s", err, w.Body)
+	}
+	s := listing.Desktops[0]
+	if s.ID != info.ID || s.Control.Token != "" || strings.Contains(w.Body.String(), info.Control.Token) || s.Bound == nil || listing.Capabilities == nil {
+		t.Fatal("incorrect discovery shape or token exposed")
 	}
 	if _, err := h.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.api.DesktopControl(t.Context(), "local", info.ID, "manual"); err == nil {
-		t.Fatal("legacy control accepted")
-	}
-	if _, err := f.api.DesktopActionResult(t.Context(), "local", info.ID, v1.DesktopAction{Kind: "type", Text: "legacy", ControlToken: info.Control.Token}); err == nil {
-		t.Fatal("legacy action accepted")
-	}
-	f.rejectSockets(t, localDesktops+"/"+info.ID)
 	if err := h.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if f.driver.sent.Load() != 0 || f.driver.stopped.Load() != 0 || f.legacyChecks.Load() != 0 {
-		t.Fatal("legacy access changed a negotiated session")
+	if f.driver.sent.Load() != 0 || f.driver.stopped.Load() != 0 {
+		t.Fatal("discovery changed a negotiated session")
 	}
 }
 

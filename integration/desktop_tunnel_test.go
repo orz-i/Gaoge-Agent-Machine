@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -174,39 +173,6 @@ func (h *desktopHub) send(kind, method, path string, headers http.Header, body [
 		}
 	}
 	return h.ws.WriteJSON(map[string]string{"type": "req_end", "streamID": id})
-}
-
-func (s *strictEditor) rejectScreencast(t *testing.T) {
-	t.Helper()
-	path := v1.Prefix + "/machines/" + s.ID + "/desktops/" + s.state.ID + "/screencast"
-	headers := http.Header{"Authorization": {"Bearer " + s.ep.token}}
-	if h := s.ep.hub; h != nil {
-		res := &desktopResponse{done: make(chan struct{})}
-		if err := h.send("ws_open", "GET", path, headers, nil, res); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-res.done:
-			if res.status != websocket.ClosePolicyViolation {
-				t.Fatalf("unexpected tunnel WS status %d", res.status)
-			}
-		case <-h.closed:
-			t.Fatal("expected ws_close before any ws_ready on strict desktop")
-		case <-time.After(5 * time.Second):
-			t.Fatal("tunnel did not reject strict desktop WS")
-		}
-		return
-	}
-	conn, response, err := websocket.DefaultDialer.DialContext(s.ctx, "ws"+strings.TrimPrefix(s.ep.url, "http")+path, headers)
-	if response != nil {
-		defer closeTestResource(t, response.Body)
-	}
-	if conn != nil {
-		defer closeTestResource(t, conn)
-	}
-	if conn != nil || !errors.Is(err, websocket.ErrBadHandshake) || response == nil || response.StatusCode != http.StatusConflict {
-		t.Fatalf("expected direct WS rejection before upgrade: %v", err)
-	}
 }
 
 func (h *desktopHub) cancel(res *desktopResponse) error {

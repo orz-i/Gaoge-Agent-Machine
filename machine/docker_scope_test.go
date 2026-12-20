@@ -163,10 +163,6 @@ func scopeTestActions() map[string]func(context.Context, *Docker, string) error 
 			_, err := d.StartTerminal(ctx, id, Command{Args: []string{"/bin/true"}}, TerminalSize{Rows: 24, Cols: 80})
 			return err
 		},
-		"desktop": func(ctx context.Context, d *Docker, id string) error {
-			_, err := d.StartDesktop(ctx, id, DesktopOptions{})
-			return err
-		},
 		"list files": func(ctx context.Context, d *Docker, id string) error { _, err := d.List(ctx, id, "."); return err },
 		"mkdir":      func(ctx context.Context, d *Docker, id string) error { return d.MkdirAll(ctx, id, "dir") },
 		"remove file": func(ctx context.Context, d *Docker, id string) error {

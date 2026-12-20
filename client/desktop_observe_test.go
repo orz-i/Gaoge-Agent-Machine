@@ -314,7 +314,4 @@ func TestDesktopSnapshotsClearPasswordValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(h.Snapshot(ctx, "t1", query))
-	c := desktopScript(t, desktopStep{route: strictTree, reply: tree}, desktopStep{route: strictSnapshot, reply: tree})
-	check(c.DesktopSnapshotWithQuery(ctx, "m", "s", query))
-	check(c.DesktopSnapshot(ctx, "m", "s"))
 }

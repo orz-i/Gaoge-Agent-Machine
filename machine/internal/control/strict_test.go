@@ -82,16 +82,16 @@ func failRun(t *testing.T) func(context.Context, control.Dispatch) error {
 	}
 }
 
-func TestStrictAndLegacyLeasesRejectCrossProtocolUse(t *testing.T) {
+func TestStrictLeaseRejectsGenericLeaseOperations(t *testing.T) {
 	ctx := t.Context()
-	var legacy control.Lease
-	if _, err := legacy.TransferStrict(ctx, manual(1)); !errors.Is(err, control.ErrControlDenied) {
-		t.Fatalf("strict claim on legacy session: %v", err)
+	var basic control.Lease
+	if _, err := basic.TransferStrict(ctx, manual(1)); !errors.Is(err, control.ErrControlDenied) {
+		t.Fatalf("strict claim on uninitialized lease: %v", err)
 	}
-	if err := legacy.Apply(ctx, control.Proof{}, nil, failRun(t)); !errors.Is(err, control.ErrControlDenied) {
-		t.Fatalf("strict write on legacy session: %v", err)
+	if err := basic.Apply(ctx, control.Proof{}, nil, failRun(t)); !errors.Is(err, control.ErrControlDenied) {
+		t.Fatalf("strict write on uninitialized lease: %v", err)
 	}
-	if _, err := legacy.InitStrict(ctx, control.StrictOptions{}); err == nil {
+	if _, err := basic.InitStrict(ctx, control.StrictOptions{}); err == nil {
 		t.Fatal("initialized without a gate or stop confirmation")
 	}
 	d := newDesktop(t, false, nil)
@@ -99,31 +99,31 @@ func TestStrictAndLegacyLeasesRejectCrossProtocolUse(t *testing.T) {
 		t.Fatal("reinitialization bypassed token rotation")
 	}
 	if err := d.Transfer(ctx, "desktop", "manual", nil, nil); !errors.Is(err, control.ErrControlDenied) {
-		t.Fatalf("legacy transfer on strict session: %v", err)
+		t.Fatalf("generic transfer on strict session: %v", err)
 	}
 	d.Lock()
 	ack := d.AcknowledgeLocked(1)
 	err := d.CheckLocked("agent", false, nil, control.Errors{})
 	d.Unlock()
 	if ack || !errors.Is(err, control.ErrControlDenied) {
-		t.Fatalf("accepted legacy acknowledgment or input: %t %v", ack, err)
+		t.Fatalf("accepted generic acknowledgment or input: %t %v", ack, err)
 	}
 	d.state(t, "agent", 1, true)
 
-	// Legacy same-owner transfers are idempotent. A cleanup error still
-	// transfers ownership, and manual observations never clear handback.
+	// Generic lease cleanup errors still transfer ownership. Manual
+	// observations never clear the handback fence.
 	failure := errors.New("release failed")
-	err = legacy.Transfer(ctx, "desktop", "manual", func() error { return failure }, func() {})
-	if !errors.Is(err, failure) || legacy.Owner() != "manual" {
-		t.Fatalf("legacy release: %v, owner %s", err, legacy.Owner())
+	err = basic.Transfer(ctx, "desktop", "manual", func() error { return failure }, func() {})
+	if !errors.Is(err, failure) || basic.Owner() != "manual" {
+		t.Fatalf("generic release: %v, owner %s", err, basic.Owner())
 	}
-	if err = legacy.Transfer(ctx, "desktop", "manual", nil, nil); err != nil {
+	if err = basic.Transfer(ctx, "desktop", "manual", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	legacy.Lock()
-	defer legacy.Unlock()
-	if legacy.EpochLocked() != 2 || legacy.AcknowledgeLocked(2) {
-		t.Fatal("legacy manual observation or same-owner transfer changed the fence")
+	basic.Lock()
+	defer basic.Unlock()
+	if basic.EpochLocked() != 2 || basic.AcknowledgeLocked(2) {
+		t.Fatal("generic manual observation or same-owner transfer changed the fence")
 	}
 }
 

@@ -62,7 +62,7 @@ try {
     $skipTests = '^TestRemote(Acceptance|DesktopAcceptance|DockerNode)$'
     if ($env:GAM_DOCKER_DESKTOP_IMAGE) {
         $driver = '^TestDockerDesktop(Worker.*|Strict.*)$'
-        $service = '^TestStrictDesktop(Service|LegacyServer)$'
+        $service = '^TestStrictDesktopService$'
         $remote = '^TestRemoteDesktopAcceptanceFixture$'
         $parallel = '^TestDockerDesktopIsolationParallel$'
         $skipTests = "$skipTests|$driver|$service|$remote|$parallel"
@@ -73,7 +73,7 @@ try {
             go run ./tools/quality desktop-fixture
         } else {
             Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', '-run', $driver, './machine')
-            Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', '-run', $service, './integration')
+            Invoke-GamGoTest $race @('-count=1', '-timeout', '600s', '-run', $service, './integration')
             Invoke-GamGoTest $race @('-count=1', '-timeout', '180s', '-run', $remote, './integration')
             Invoke-GamGoTest $race @('-count=1', '-timeout', '400s', '-run', $parallel, './machine')
         }

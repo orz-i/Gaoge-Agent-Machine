@@ -184,50 +184,6 @@ func TestDesktopSDKTransport(t *testing.T) {
 	})
 }
 
-func TestDesktopSDKLegacyTransport(t *testing.T) {
-	t.Parallel()
-	open := v1.DesktopCreate{Width: 800, Height: 600}
-	legacy := desktopSession(managedRequest())
-	legacy.Bound, legacy.Width, legacy.Height = nil, open.Width, open.Height
-	mode := map[string]string{"mode": "manual"}
-	manual := v1.DesktopControl{Mode: "manual", Token: "legacy-token"}
-	action := v1.DesktopAction{ControlToken: manual.Token, Kind: "type", Text: "兼容"}
-	desktopPaths(t, func(t *testing.T, reverse bool) {
-		d := newDesktopLink(t, reverse,
-			desktopStep{route: "POST " + desktopRoot, body: open, reply: desktopJSON(t, 201, legacy)},
-			desktopStep{route: desktopTransfer, body: mode, reply: desktopJSON(t, 200, manual)},
-			desktopStep{route: desktopAction, body: action, reply: desktopJSON(t, 204, nil)},
-			desktopStep{route: desktopClose, reply: desktopJSON(t, 204, nil)},
-		)
-		s, err := d.sdk.OpenDesktop(d.ctx, "local", open)
-		if err != nil || s.ID != legacy.ID || s.Bound != nil {
-			t.Fatalf("legacy create: %v", err)
-		}
-		grant, err := d.sdk.TransferDesktopControl(d.ctx, "local", s.ID, manual.Mode)
-		if err != nil || grant != manual {
-			t.Fatalf("legacy grant: %v", err)
-		}
-		if err := d.sdk.DesktopAction(d.ctx, "local", s.ID, action); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.sdk.CloseDesktop(d.ctx, "local", s.ID); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
-func TestDesktopSDKLegacyHostReceipt(t *testing.T) {
-	t.Parallel()
-	host := v1.DesktopAction{Kind: "type", Text: "旧宿主"}
-	ack := v1.DesktopActionResult{OK: true, Method: "input", ControlOwner: "agent", ControlEpoch: 1, DisplayID: "display:1", Width: 800, Height: 600}
-	desktopPaths(t, func(t *testing.T, reverse bool) {
-		d := newDesktopLink(t, reverse, desktopStep{route: desktopAction, body: host, reply: desktopJSON(t, 200, ack)})
-		if result, err := d.sdk.DesktopActionResult(d.ctx, "local", "s", host); err != nil || result != ack {
-			t.Fatalf("legacy host receipt: %+v %v", result, err)
-		}
-	})
-}
-
 func TestDesktopSDKSnapshotQuery(t *testing.T) {
 	t.Parallel()
 	const snapshot = "GET " + desktopRoot + "/s/snapshot"

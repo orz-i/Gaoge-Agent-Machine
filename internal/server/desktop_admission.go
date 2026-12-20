@@ -13,7 +13,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
 
-// Guest support is optional. A legacy desktop label supplies no isolation proof.
+// Guest support is optional. A desktop image label alone supplies no isolation proof.
 type strictGuestBackend interface {
 	DiscoverGuestDesktops(context.Context, string) (offers v1.DesktopDiscovery, imageID, workerVersion, instance string, err error)
 	StartStrictGuestDesktop(context.Context, machine.StrictDesktopOptions, string) (*machine.StrictDesktopSession, v1.DesktopSession, error)
@@ -41,39 +41,6 @@ type desktopOffers struct {
 	guest     strictGuestBackend
 }
 
-func (s *Server) legacyDesktopAllowed(mid string) bool {
-	if mid == "local" && !s.allowHostDesktop {
-		return false
-	}
-	p, err := s.desktopPolicy.Read(s.allowHostDesktop)
-	return err == nil && p.AllowsLegacy(mid)
-}
-
-func (s *Server) checkLegacySession(c *computerSession) bool {
-	if !s.legacyDesktopAllowed(c.info.MachineID) {
-		c.cancel()
-		return false
-	}
-	return c.ctx.Err() == nil
-}
-
-func (s *Server) checkLegacyTarget(ctx context.Context, c *computerSession) error {
-	if !s.checkLegacySession(c) {
-		return errDenied
-	}
-	if mid := c.info.MachineID; mid != "local" {
-		state, err := s.desktopMachine(ctx, mid)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil || state != machine.Running {
-			c.cancel()
-			return errNotFound
-		}
-	}
-	return nil
-}
-
 func (s *Server) trackDesktop(c *computerSession) {
 	if done := c.done(); done != nil {
 		go func() {
@@ -81,22 +48,6 @@ func (s *Server) trackDesktop(c *computerSession) {
 			case <-done:
 				c.cancel()
 			case <-c.ctx.Done():
-			}
-		}()
-	}
-	if c.strict == nil && c.mobile == nil && s.desktopPolicySet {
-		go func() {
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-c.ctx.Done():
-					return
-				case <-ticker.C:
-					if !s.checkLegacySession(c) {
-						return
-					}
-				}
 			}
 		}()
 	}
@@ -110,9 +61,16 @@ func parseDiscoveryInclude(r *http.Request) (bool, error) {
 	return len(values) != 0, nil
 }
 
-func (s *Server) listDesktops(w http.ResponseWriter, r *http.Request) {
+func validateDesktopDiscoveryRequest(r *http.Request) error {
 	expanded, err := parseDiscoveryInclude(r)
-	if err != nil {
+	if err != nil || !expanded {
+		return errDesktopRequest
+	}
+	return nil
+}
+
+func (s *Server) listDesktops(w http.ResponseWriter, r *http.Request) {
+	if err := validateDesktopDiscoveryRequest(r); err != nil {
 		desktopFailure(w, err)
 		return
 	}
@@ -122,41 +80,33 @@ func (s *Server) listDesktops(w http.ResponseWriter, r *http.Request) {
 	// Never evaluate a newly admitted session against evidence obtained for
 	// its predecessor while discovery was in flight.
 	candidates := s.computerSessions(mid, "desktop")
-	offers, err := s.desktopDiscovery(ctx, mid, expanded, nil)
+	offers, err := s.desktopDiscovery(ctx, mid, nil)
 	if err != nil {
 		desktopFailure(w, err)
 		return
 	}
 	d := offers.discovery
 	for _, c := range candidates {
-		if !c.live() || c.desktop != nil && !s.checkLegacySession(c) {
+		if !c.live() || c.strict == nil {
 			continue
 		}
-		info := desktopSessionInfo(c)
-		if c.strict != nil && !offers.canList(ctx, c, *info.Bound, expanded) {
+		info := c.strict.Info()
+		if !offers.canList(ctx, c, *info.Bound) {
 			continue
 		}
-		if expanded {
-			info.Control.Token = ""
-		} else {
-			info.Bound = nil
-		}
+		info.Control.Token = ""
 		if c.live() {
 			d.Desktops = append(d.Desktops, info)
 		}
 	}
-	if expanded {
-		jsonResponse(w, http.StatusOK, d)
-	} else {
-		jsonResponse(w, http.StatusOK, map[string]any{"desktops": d.Desktops})
-	}
+	jsonResponse(w, http.StatusOK, d)
 }
 
-func (o desktopOffers) canList(ctx context.Context, c *computerSession, bound v1.DesktopProfile, expanded bool) bool {
+func (o desktopOffers) canList(ctx context.Context, c *computerSession, bound v1.DesktopProfile) bool {
 	if err := c.reauthorizeDesktop(ctx, bound); err != nil {
 		return false
 	}
-	if expanded && c.grant.instance != "" && (o.instance != c.grant.instance || o.target != c.grant.target) {
+	if c.grant.instance != "" && (o.instance != c.grant.instance || o.target != c.grant.target) {
 		c.cancel()
 		return false
 	}
@@ -171,8 +121,6 @@ func (c *computerSession) reauthorizeDesktop(ctx context.Context, bound v1.Deskt
 	return err
 }
 
-// Only local identity is needed here. target("local") also evaluates readiness
-// for the full legacy control surface, which may be outside this grant.
 func (s *Server) desktopMachine(ctx context.Context, mid string) (v1.State, error) {
 	if mid == "local" && s.local != nil {
 		return s.local.Info().State, nil
@@ -190,7 +138,7 @@ func (s *Server) desktopMachine(ctx context.Context, mid string) (v1.State, erro
 	return info.State, nil
 }
 
-func (s *Server) desktopDiscovery(ctx context.Context, mid string, expanded bool, req *v1.DesktopStrictCreate) (desktopOffers, error) {
+func (s *Server) desktopDiscovery(ctx context.Context, mid string, req *v1.DesktopStrictCreate) (desktopOffers, error) {
 	var o desktopOffers
 	o.discovery = v1.DesktopDiscovery{Desktops: []v1.DesktopSession{}, Capabilities: []v1.DesktopProfile{}}
 	p, err := s.desktopPolicy.Read(s.allowHostDesktop)
@@ -204,7 +152,7 @@ func (s *Server) desktopDiscovery(ctx context.Context, mid string, expanded bool
 		}
 	}
 	state, err := s.desktopMachine(ctx, mid)
-	if err != nil || !expanded || !p.MayDiscover(mid) || state != machine.Running {
+	if err != nil || !p.MayDiscover(mid) || state != machine.Running {
 		return o, err
 	}
 	return o.discover(ctx, s)
@@ -262,7 +210,7 @@ func (s *Server) openStrictDesktop(w http.ResponseWriter, r *http.Request) {
 	var created v1.DesktopSession // The initial token is never stored on computerSession.
 	started := false
 	c, err := s.openComputer(r, r.PathValue("machine"), "desktop", func(c *computerSession) error {
-		o, err := s.desktopDiscovery(c.ctx, c.info.MachineID, true, &req)
+		o, err := s.desktopDiscovery(c.ctx, c.info.MachineID, &req)
 		if err != nil {
 			return err
 		}
@@ -331,7 +279,7 @@ func (s *Server) checkDesktopRegistration(c *computerSession, o desktopOffers, r
 		return v1.ErrCapabilityUnavailable
 	}
 	if o.guest != nil {
-		current, err := s.desktopDiscovery(c.ctx, c.info.MachineID, true, &req)
+		current, err := s.desktopDiscovery(c.ctx, c.info.MachineID, &req)
 		if err != nil {
 			return err
 		}

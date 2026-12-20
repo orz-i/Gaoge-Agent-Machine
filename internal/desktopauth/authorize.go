@@ -8,19 +8,6 @@ import (
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
-// AllowsLegacy gates the original protocol in addition to its existing backend
-// and readiness checks. A legacy grant permits the full old control surface.
-func (p Policy) AllowsLegacy(machineID string) bool {
-	if machineID == "local" {
-		if !p.allowHost {
-			return false
-		}
-	} else if !contentID.MatchString(machineID) {
-		return false
-	}
-	return p.source.compat || slices.Contains(p.legacy, machineID)
-}
-
 // MayDiscover is a preflight before querying any platform, especially host
 // readiness. It never authorizes publishing a capability or starting a session.
 func (p Policy) MayDiscover(machineID string) bool {

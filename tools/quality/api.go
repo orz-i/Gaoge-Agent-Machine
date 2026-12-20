@@ -57,7 +57,6 @@ func requiredAPITests() []string {
 		v1 + "TestDesktopDisplayIdentityAndGeometry",
 		v1 + "TestDesktopSessionIdentityAndLeaseFaults",
 		v1 + "TestDesktopContentDigestChecksTransmittedBytes",
-		v1 + "TestDesktopLegacyCreateRejectsNegotiation",
 		v1 + "TestDesktopStrictCreateRejectsAmbiguousWire",
 		v1 + "TestDesktopStrictActionPresenceAndText",
 		v1 + "TestDesktopDiscoveryDoesNotAcceptPartialOrLegacyOffers",

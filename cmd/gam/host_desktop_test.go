@@ -66,7 +66,7 @@ func TestHostDesktopDaemonInstallAndConnectPersistOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := manager.Config()
-	if err != nil || saved.Runtime == nil || !saved.Runtime.AllowHostDesktop || len(saved.ExtraArgs) != 0 {
+	if err != nil || saved.Runtime == nil || !saved.Runtime.AllowHostDesktop {
 		t.Fatalf("install config %+v %v", saved, err)
 	}
 	requested, err := parseConnectOptions(nil, io.Discard)
@@ -89,7 +89,7 @@ func TestHostDesktopDaemonInstallAndConnectPersistOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err = manager.Config()
-	if err != nil || saved.Runtime == nil || !saved.Runtime.AllowHostDesktop || len(saved.ExtraArgs) != 0 {
+	if err != nil || saved.Runtime == nil || !saved.Runtime.AllowHostDesktop {
 		t.Fatalf("connect daemon config %+v %v", saved, err)
 	}
 }

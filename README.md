@@ -29,7 +29,7 @@ See [the implementation plan](docs/PLAN.md) and [the v1 API specification](docs/
 ## Development
 
 The root and API modules require Go 1.26 or newer. Workbench requires Go 1.27.3
-or newer. All three specify toolchain Go 1.27.4. Keep local credentials, token files, TLS private keys,
+or newer. All three specify toolchain Go 1.27.5. Keep local credentials, token files, TLS private keys,
 workspace data, and operation state outside the repository. The examples use
 operator-selected paths and generate test credentials at runtime.
 

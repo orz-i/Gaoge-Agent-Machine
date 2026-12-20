@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	guestWorkerLabel = desktopCapabilityLabel + ".worker"
-	guestTkEditor    = "gam.fixture.editor"
-	guestIDLEEditor  = "org.python.idle"
+	desktopCapabilityLabel = "org.gaoge.gam.desktop"
+	guestWorkerLabel       = desktopCapabilityLabel + ".worker"
+	guestTkEditor          = "gam.fixture.editor"
+	guestIDLEEditor        = "org.python.idle"
 )
 
 func emptyGuestDiscovery() v1.DesktopDiscovery {

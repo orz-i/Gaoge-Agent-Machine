@@ -42,8 +42,16 @@ func TestDesktopSDKNoDowngrade(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				d := newDesktopLink(t, reverse, desktopStep{route: desktopDiscover, reply: desktopJSON(t, 200, offer)})
-				if h, _, err := d.sdk.OpenStrictDesktop(d.ctx, "local", req); !errors.Is(err, v1.ErrCapabilityUnavailable) || h != nil {
-					t.Fatalf("expected discovery to stop before creation, got %v", err)
+				h, _, err := d.sdk.OpenStrictDesktop(d.ctx, "local", req)
+				if h != nil {
+					t.Fatal("created a desktop after an incompatible discovery response")
+				}
+				if name == "old server" {
+					if err == nil {
+						t.Fatal("accepted a discovery response without capabilities")
+					}
+				} else if !errors.Is(err, v1.ErrCapabilityUnavailable) {
+					t.Fatalf("expected split candidates to be unavailable, got %v", err)
 				}
 			})
 		}

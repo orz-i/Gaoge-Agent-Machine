@@ -208,7 +208,7 @@ jobs:
           test "$worker" = xvfb-1
       - name: Check host, remote node, strict service and dual-Xvfb acceptance
         run: |
-          $env:GAM_BROWSER_EXECUTABLE = (Get-Command google-chrome -CommandType Application -ErrorAction Stop).Source
+          $env:GAM_BROWSER_EXECUTABLE = (Get-Command google-chrome -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           go run ./tools/quality capabilities
       - name: Recheck the recorded seat events, guest drafts and frames
         shell: bash

@@ -37,13 +37,10 @@ type computerSession struct {
 	closeOnce   sync.Once
 	closeErr    error
 	browser     browserSurface
-	desktop     desktopSurface
-	guest       *machine.LegacyGuestControl
 	strict      *machine.StrictDesktopSession
 	grant       desktopGrant
 	mobile      *machine.StrictMobileSession
 	mobileGrant mobileGrant
-	control     v1.DesktopControl
 }
 
 // Live surfaces publish owner changes to every viewer, including the sender.
@@ -87,16 +84,6 @@ func (c *computerSession) close() error {
 			defer c.mu.Unlock()
 			c.closeErr = c.browser.Close()
 		}
-		if c.desktop != nil {
-			if c.guest != nil {
-				// Revoke queued work before the driver drains the active PTY
-				// command. The worker owns its graceful shutdown transport.
-				c.cancel()
-			}
-			if err := c.desktop.Close(); err != nil {
-				c.closeErr = &machine.DesktopCleanupError{Err: err}
-			}
-		}
 		if c.strict != nil {
 			c.closeErr = c.strict.Close()
 		}
@@ -111,8 +98,6 @@ func (c *computerSession) done() <-chan struct{} {
 	switch {
 	case c.strict != nil:
 		return c.strict.Done()
-	case c.guest != nil:
-		return c.guest.Done()
 	case c.mobile != nil:
 		return c.mobile.Done()
 	default:
@@ -131,15 +116,13 @@ func (s *Server) computerRoutes() {
 	h("POST /v1/machines/{machine}/browsers/{session}/actions", s.browserAction)
 	h("POST /v1/machines/{machine}/browsers/{session}/control", s.browserControl)
 	h("GET /v1/machines/{machine}/browsers/{session}/screencast", s.computerScreencast("browser"))
-	h("POST /v1/machines/{machine}/desktops", s.openDesktop)
 	h("POST /v1/machines/{machine}/desktops/strict", s.openStrictDesktop)
 	h("GET /v1/machines/{machine}/desktops", s.listDesktops)
 	h("DELETE /v1/machines/{machine}/desktops/{session}", s.closeDesktop)
-	h("GET /v1/machines/{machine}/desktops/{session}/screenshot", s.desktopOperation(legacyScreenshot, (*desktopRequest).screenshot))
-	h("GET /v1/machines/{machine}/desktops/{session}/snapshot", s.desktopOperation(legacySnapshot, (*desktopRequest).snapshot))
-	h("GET /v1/machines/{machine}/desktops/{session}/screencast", s.computerScreencast("desktop"))
-	h("POST /v1/machines/{machine}/desktops/{session}/control", s.desktopOperation(legacyTransfer, (*desktopRequest).transfer))
-	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopOperation(legacyAction, (*desktopRequest).action))
+	h("GET /v1/machines/{machine}/desktops/{session}/screenshot", s.desktopOperation((*desktopRequest).screenshot))
+	h("GET /v1/machines/{machine}/desktops/{session}/snapshot", s.desktopOperation((*desktopRequest).snapshot))
+	h("POST /v1/machines/{machine}/desktops/{session}/control", s.desktopOperation((*desktopRequest).transfer))
+	h("POST /v1/machines/{machine}/desktops/{session}/actions", s.desktopOperation((*desktopRequest).action))
 	h("GET /v1/machines/{machine}/mobiles", s.listMobiles)
 	h("POST /v1/machines/{machine}/mobiles/strict", s.openStrictMobile)
 	h("DELETE /v1/machines/{machine}/mobiles/{session}", s.closeMobile)
@@ -184,7 +167,7 @@ func (s *Server) listBrowsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *computerSession) live() bool {
-	return c.ctx.Err() == nil && (c.strict == nil || c.strict.Cause() == nil) && (c.guest == nil || c.guest.Live()) && (c.mobile == nil || c.mobile.Cause() == nil)
+	return c.ctx.Err() == nil && (c.strict == nil || c.strict.Cause() == nil) && (c.mobile == nil || c.mobile.Cause() == nil)
 }
 
 func (s *Server) lookupComputer(ctx context.Context, machineID, sessionID, kind string) (*computerSession, error) {
@@ -201,11 +184,6 @@ func (s *Server) lookupComputer(ctx context.Context, machineID, sessionID, kind 
 	if err != nil {
 		return nil, err
 	}
-	if c.desktop != nil {
-		if err := s.checkLegacyTarget(ctx, c); err != nil {
-			return nil, err
-		}
-	}
 	return c, nil
 }
 
@@ -214,7 +192,7 @@ func (s *Server) indexedComputer(machineID, sessionID, kind string) (*computerSe
 	if c == nil || c.info.ID != sessionID || c.info.MachineID != machineID || c.info.Kind != kind || !c.live() {
 		return nil, errNotFound
 	}
-	if (kind == "desktop" && c.desktop == nil && c.strict == nil) || (kind == "browser" && c.browser == nil) || (kind == "mobile" && c.mobile == nil) {
+	if (kind == "desktop" && c.strict == nil) || (kind == "browser" && c.browser == nil) || (kind == "mobile" && c.mobile == nil) {
 		return nil, errNotFound
 	}
 	return c, nil
@@ -292,9 +270,6 @@ func (s *Server) openComputer(r *http.Request, mid, kind string, start func(*com
 		cancel()
 	}
 	err = errors.Join(err, ctx.Err(), r.Context().Err())
-	if err == nil && c.desktop != nil {
-		err = s.bindLegacyGuest(c)
-	}
 	if err == nil && !c.live() {
 		err = evidenceLostError(kind)
 	}
@@ -465,45 +440,6 @@ func initializeBrowser(ctx context.Context, browser browserSurface, req v1.Brows
 	return nil
 }
 
-func (s *Server) openDesktop(w http.ResponseWriter, r *http.Request) {
-	var opts v1.DesktopCreate
-	if err := readDesktopBody(w, r, &opts); err != nil {
-		desktopFailure(w, err)
-		return
-	}
-	mid := r.PathValue("machine")
-	c, err := s.openComputer(r, mid, "desktop", func(c *computerSession) error {
-		if mid == "local" && !s.allowHostDesktop {
-			return errDisabled
-		}
-		if !s.legacyDesktopAllowed(mid) {
-			return errDenied
-		}
-		m, err := s.target(c.ctx, mid)
-		if err != nil {
-			return err
-		}
-		if m.Backend == "android" {
-			return errDisabled
-		}
-		if m.ID != mid || (mid == "local") != (m.Backend == "local") || !s.legacyDesktopAllowed(mid) {
-			return errDenied
-		}
-		if m.State == machine.Stopped {
-			return errDisabled
-		}
-		if err := s.startDesktop(c, m, opts); err != nil {
-			return err
-		}
-		return s.checkLegacyTarget(c.ctx, c)
-	})
-	if err != nil {
-		legacyDesktopFailure(w, err)
-		return
-	}
-	jsonResponse(w, 201, desktopSessionInfo(c))
-}
-
 func (s *Server) withComputer(w http.ResponseWriter, r *http.Request, kind string, action func(context.Context, *computerSession) error) {
 	m, ok := s.getTarget(w, r)
 	if !ok {
@@ -664,114 +600,4 @@ func (s *Server) browserScreenshot(w http.ResponseWriter, r *http.Request) {
 		}
 		return sendScreenshot(w, data)
 	})
-}
-
-func legacyScreenshot(d *desktopRequest) error {
-	if err := d.checkLegacyTarget(d.ctx); err != nil {
-		return err
-	}
-	values, err := url.ParseQuery(d.r.URL.RawQuery)
-	if err != nil {
-		return errDesktopRequest
-	}
-	opts, err := parseDesktopScreenshotOptions(values)
-	if err != nil {
-		return errDesktopRequest
-	}
-	if host, ok := d.c.desktop.(hostDesktopSurface); ok {
-		result, err := host.ScreenshotWithOptions(d.ctx, opts)
-		if err != nil {
-			return err
-		}
-		if !d.legacyAllowed() {
-			return errDenied
-		}
-		setDesktopScreenshotResultHeaders(d.w, result)
-		return sendScreenshot(d.w, result.PNG)
-	}
-	if opts.MaxWidth != 0 || opts.MaxHeight != 0 || opts.Region != nil {
-		return errDisabled
-	}
-	data, err := d.c.desktop.Screenshot(d.ctx)
-	if err != nil {
-		return err
-	}
-	if !d.legacyAllowed() {
-		return errDenied
-	}
-	return sendScreenshot(d.w, data)
-}
-
-func legacyTransfer(d *desktopRequest) error {
-	var req struct {
-		Mode  string `json:"mode,omitempty"`
-		Owner string `json:"owner,omitempty"`
-	}
-	if err := readDesktopBody(d.w, d.r, &req); err != nil {
-		return err
-	}
-	if req.Owner != "" {
-		if req.Mode != "" && req.Owner != req.Mode {
-			return errDesktopRequest
-		}
-		req.Mode = req.Owner
-	}
-	if req.Mode != "manual" && req.Mode != "agent" {
-		return errDesktopRequest
-	}
-	c := d.c
-	if host, ok := c.desktop.(hostDesktopSurface); ok {
-		if err := d.checkLegacyTarget(d.ctx); err != nil {
-			return err
-		}
-		if err := host.SetControlOwner(req.Mode); err != nil {
-			return err
-		}
-		info := desktopSessionInfo(c)
-		jsonResponse(d.w, 200, v1.DesktopControlResult{ID: info.ID, Mode: req.Mode, Token: info.Control.Token, ControlOwner: info.ControlOwner, ControlEpoch: info.ControlEpoch, ObservationNeeded: info.ObservationNeeded})
-		return nil
-	}
-	// Verify the local identity and policy before revocation. A remote
-	// Inspect is only safe after the old writer has lost its eligibility.
-	if !d.legacyAllowed() {
-		return errDenied
-	}
-	lease, err := c.guest.TransferChecked(d.ctx, req.Mode, d.checkLegacyTarget)
-	if err != nil {
-		return err
-	}
-	if lease.Mode == "manual" {
-		d.watchDisconnect(c.guest.ManualDisconnect(lease.Token))
-	}
-	if !d.legacyAllowed() || !c.live() {
-		return errDenied
-	}
-	return d.receipt(lease)
-}
-
-func legacyAction(d *desktopRequest) error {
-	var req v1.DesktopAction
-	if err := readDesktopBody(d.w, d.r, &req); err != nil {
-		return err
-	}
-	c := d.c
-	if c.guest != nil {
-		d.watchDisconnect(c.guest.ManualDisconnect(req.ControlToken))
-	}
-	if err := d.checkLegacyTarget(d.ctx); err != nil {
-		return err
-	}
-	if host, ok := c.desktop.(hostDesktopSurface); ok {
-		result, err := host.ExecuteAction(d.ctx, req)
-		if err != nil {
-			return err
-		}
-		jsonResponse(d.w, http.StatusOK, result)
-		return nil
-	}
-	if err := c.guest.Action(d.ctx, req); err != nil {
-		return err
-	}
-	d.w.WriteHeader(204)
-	return nil
 }

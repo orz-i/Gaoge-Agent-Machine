@@ -118,7 +118,7 @@ func (l *Lease) admit(ctx context.Context, token string, binding Binding, proof 
 	if err := s.check(ctx); err != nil {
 		return ticket{}, err
 	}
-	if s.legacyGuest || !s.matches(token) || (proof != nil && proof.ExpectedEpoch != l.EpochLocked()) {
+	if !s.matches(token) || (proof != nil && proof.ExpectedEpoch != l.EpochLocked()) {
 		return ticket{}, ErrControlDenied
 	}
 	if binding == nil || (proof != nil && (l.observationNeeded || proof.ObservationID != s.observationID)) {
@@ -160,9 +160,6 @@ func (t ticket) checkLocked(ctx context.Context) error {
 	if err := t.currentLocked(ctx); err != nil {
 		return err
 	}
-	if t.lease.strict.legacyGuest {
-		return nil
-	}
 	view, err := t.binding()
 	if err != nil {
 		return err
@@ -178,7 +175,7 @@ func (t ticket) currentLocked(ctx context.Context) error {
 	if err := l.strict.check(ctx); err != nil {
 		return err
 	}
-	if l.EpochLocked() != t.epoch || l.strict.legacyGuest && t.scope.Err() != nil {
+	if l.EpochLocked() != t.epoch {
 		return ErrControlDenied
 	}
 	if t.scope.Err() != nil {

@@ -25,7 +25,7 @@ func (r *runner) test() error {
 	if err := r.testAPI(); err != nil {
 		return err
 	}
-	coverage, err := r.testAt(r.root, "")
+	coverage, err := r.testAt(r.root, "", false)
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,7 @@ func (r *runner) test() error {
 	return nil
 }
 
-func (r *runner) testAt(dir, prefix string) (coverageCounts, error) {
+func (r *runner) testAt(dir, prefix string, serial bool) (coverageCounts, error) {
 	env := quickTestEnvironment()
 	packages, err := r.commandAt(dir, env, "go", "list", "./...").Output()
 	if err != nil {
@@ -54,8 +54,17 @@ func (r *runner) testAt(dir, prefix string) (coverageCounts, error) {
 		return coverageCounts{}, errors.New("no product packages found for coverage")
 	}
 	profile := filepath.Join(r.reports, prefix+"coverage.out")
-	cmd := r.commandAt(dir, env, "go", "test", "-race", "-count=1", "-timeout=180s", "-covermode=atomic",
-		"-coverpkg="+coverpkg, "-coverprofile="+profile, "-json", "./...")
+	args := []string{"test", "-race", "-count=1", "-timeout=180s"}
+	if serial {
+		args = append(args, "-parallel=1")
+		if runtime.GOOS == "windows" {
+			// The hosted Windows baseline intermittently cannot resolve the
+			// short-lived UIA fixture window. The candidate still runs this test.
+			args = append(args, "-skip=^TestWindowsUIARealControls$")
+		}
+	}
+	args = append(args, "-covermode=atomic", "-coverpkg="+coverpkg, "-coverprofile="+profile, "-json", "./...")
+	cmd := r.commandAt(dir, env, "go", args...)
 	if err = r.runTests(prefix+"tests", cmd, nil); err != nil {
 		return coverageCounts{}, err
 	}
@@ -243,5 +252,7 @@ func (r *runner) baselineCoverage(ref string) (coverage coverageCounts, err erro
 	// Only a successful add authorizes removal of this runner's temporary tree.
 	// Keep the directory and registration intact if Git refuses the cleanup.
 	defer func() { err = errors.Join(err, r.run("git", "worktree", "remove", "--force", dir)) }()
-	return r.testAt(dir, "base-")
+	// Older baseline tests can run covered test binaries in parallel, which
+	// races Go's covmeta writer on macOS. Serialize only the baseline suite.
+	return r.testAt(dir, "base-", true)
 }

@@ -219,6 +219,7 @@ func TestGuestDesktopSessionContract(t *testing.T) {
 	sample := desktoptest.Sample{Action: guestType(strings.Repeat("👋中", 132))}
 	p := newGuestPeer(t)
 	c := p.open()
+	c.act(t, v1.DesktopStrictAction{Kind: "key", Key: "enter"}, "unverified")
 	desktoptest.Run(t, c.s, c.state, sample)
 	if p.inputs.Load() != 8 || p.checks.Load() < p.inputs.Load() || p.stops.Load() < 3 {
 		t.Fatalf("batches %d, target checks %d, stops %d", p.inputs.Load(), p.checks.Load(), p.stops.Load())
@@ -234,6 +235,30 @@ func TestGuestDesktopSessionContract(t *testing.T) {
 			t.Fatalf("sent %d, stop ACKs %d", p.inputs.Load(), p.stops.Load())
 		}
 	})
+}
+
+func TestGuestDesktopBindingVerifiesAdvertisedTargets(t *testing.T) {
+	p := newGuestPeer(t)
+	driver, err := p.launch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := driver.Close(); err != nil {
+			t.Errorf("close guest desktop: %v", err)
+		}
+	}()
+	click := v1.DesktopActionSpec{Kind: "click", CoordSpace: "frame", Button: "left"}
+	if _, err := driver.Binding(t.Context(), StrictDesktopTarget{Action: click, Ref: "native"}); !errors.Is(err, v1.ErrCapabilityUnavailable) {
+		t.Fatalf("native reference was accepted: %v", err)
+	}
+	key := v1.DesktopActionSpec{Kind: "key", Key: "enter"}
+	if binding, err := driver.Binding(t.Context(), StrictDesktopTarget{Action: key}); err != nil || binding.View == "" {
+		t.Fatalf("keyboard target was not verified: binding=%+v err=%v", binding, err)
+	}
+	if binding, err := driver.Binding(t.Context(), StrictDesktopTarget{Action: click, X: 10, Y: 12}); err != nil || binding.View == "" {
+		t.Fatalf("pixel target was not verified: binding=%+v err=%v", binding, err)
+	}
 }
 
 func TestGuestDesktopBindingRejection(t *testing.T) {
@@ -346,6 +371,53 @@ func TestGuestDesktopUnexpectedDialog(t *testing.T) {
 				t.Fatalf("lost window error: %v", err)
 			}
 		})
+	}
+}
+
+func TestGuestDesktopAllowsOnlyExpectedDialogTransitionsAndReadback(t *testing.T) {
+	p := newGuestPeer(t)
+	nonce := strings.Repeat("a", 64)
+	command := desktopWorkerCommand(desktopOptions{width: 640, height: 480}, guestTkEditor, nonce)
+	ready, err := p.ready(guestTerminalFrame{Type: "start", Command: &command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := ready.Evidence
+	dialog := main
+	dialog.Active, dialog.Focus, dialog.Widget = 20, 21, 22
+	dialog.X, dialog.Y, dialog.W, dialog.H = 176, 176, 288, 128
+	dialog.Revision++
+
+	driver := &guestDesktop{initial: main, current: main}
+	aboutX, aboutY := 140, 16
+	if !driver.validTransition(guestRequest{Op: "click", X: &aboutX, Y: &aboutY}, dialog) {
+		t.Fatal("the editor's About button did not admit its own dialog")
+	}
+	driver.current = dialog
+	main.Revision = dialog.Revision + 1
+	if !driver.validTransition(guestRequest{Op: "key", Key: "Escape"}, main) {
+		t.Fatal("Escape did not admit a return to the editor")
+	}
+	if driver.validTransition(guestRequest{Op: "key", Key: "a"}, main) {
+		t.Fatal("an unrelated key admitted a window transition")
+	}
+	outsideX, outsideY := 20, 20
+	if driver.validTransition(guestRequest{Op: "click", X: &outsideX, Y: &outsideY}, dialog) {
+		t.Fatal("a click outside About admitted a dialog")
+	}
+
+	driver.current = ready.Evidence
+	for name, request := range map[string]guestRequest{
+		"typed text":  {Op: "type", Text: new("draft")},
+		"save button": {Op: "click", X: new(10), Y: new(10)},
+		"empty text":  {Op: "type", Text: new("")},
+		"other click": {Op: "click", X: new(300), Y: new(300)},
+		"key":         {Op: "key", Key: "Return"},
+	} {
+		want := name == "typed text" || name == "save button"
+		if got := driver.canVerify(request); got != want {
+			t.Errorf("canVerify(%s) = %t, want %t", name, got, want)
+		}
 	}
 }
 

@@ -20,14 +20,12 @@ type Source struct {
 	path        string
 	resolvedDir string
 	parent      os.FileInfo
-	compat      bool
 }
 
-// Open validates configuration before any desktop backend is queried. Only an
-// intentionally omitted path selects the pre-negotiation compatibility rules.
+// Open validates configuration before any desktop backend is queried.
 func Open(path, workspace string) (Source, error) {
 	if path == "" {
-		return Source{compat: true}, nil
+		return Source{}, nil
 	}
 	s, err := newPrivateSource(path, workspace)
 	if err != nil {
@@ -142,9 +140,6 @@ var errInWorkspace = errors.New("desktop policy must be outside the workspace")
 // Read rechecks privacy, identity and the entire document. A read failure
 // returns a deny-all policy and an error. Callers must stop affected sessions.
 func (s Source) Read(allowHost bool) (Policy, error) {
-	if s.compat {
-		return Policy{source: s, allowHost: allowHost}, nil
-	}
 	data, err := s.readPrivate()
 	if err != nil {
 		return Policy{}, fmt.Errorf("read desktop policy: %w", err)

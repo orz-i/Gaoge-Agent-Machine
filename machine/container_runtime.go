@@ -20,7 +20,7 @@ import (
 const GuestNoNewPrivsEnv = "GAM_GUEST_NO_NEW_PRIVS"
 
 // ContainerBackend captures the stable lifecycle, workspace, file, operation,
-// PTY, and desktop surface shared by GAM container backends (Docker and WSLC).
+// and PTY surface shared by GAM container backends (Docker and WSLC).
 type ContainerBackend interface {
 	Close() error
 	CreateWorkspace(ctx context.Context) (string, error)
@@ -46,7 +46,6 @@ type ContainerBackend interface {
 	CancelOperation(ctx context.Context, machineID, id string) (OperationReceipt, error)
 	ReadOperationOutput(ctx context.Context, machineID, id, stream string, offset int64, limit int) (OutputChunk, error)
 	StartTerminal(ctx context.Context, id string, req Command, size TerminalSize) (*ContainerTerminal, error)
-	StartDesktop(ctx context.Context, id string, opts DesktopOptions) (*Desktop, error)
 }
 
 var _ ContainerBackend = (*Docker)(nil)

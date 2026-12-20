@@ -230,7 +230,7 @@ func (d *desktopLink) dispatch(w http.ResponseWriter, r *http.Request) {
 
 // Send the LF-delimited example in docs/DESKTOP_ISOLATION.md without going
 // through either JSON encoder. The real server has no desktop grants. Only
-// an intact request can reach capability matching and get a 409.
+// an intact request can reach desktop admission and get a 403.
 func TestDesktopTunnelServerAdmission(t *testing.T) {
 	t.Parallel()
 	const body = `{"width":800,"height":600,"require":{"target":"managed","inputPolicy":"isolated",
@@ -245,8 +245,10 @@ func TestDesktopTunnelServerAdmission(t *testing.T) {
 	bridge := desktopLink{t: t, steps: []desktopStep{{route: desktopDiscover}}}
 	bridge.conn.Store(h)
 	sdk := newDesktopSDK(t, bridge.ingress)
-	if handle, _, err := sdk.OpenStrictDesktop(ctx, "local", managedRequest()); !errors.Is(err, v1.ErrCapabilityUnavailable) || handle != nil || bridge.issued.Load() != 1 {
-		t.Fatalf("expected discovery only, got %d requests, err=%v", bridge.issued.Load(), err)
+	created, _, err := sdk.OpenStrictDesktop(ctx, "local", managedRequest())
+	var denied *client.APIError
+	if created != nil || bridge.issued.Load() != 1 || !errors.As(err, &denied) || denied.Status != http.StatusForbidden {
+		t.Fatalf("expected denied discovery only, got %d requests, err=%v", bridge.issued.Load(), err)
 	}
 	signed := http.Header{"content-digest": {digest}}
 	for _, tc := range []struct {
@@ -254,7 +256,7 @@ func TestDesktopTunnelServerAdmission(t *testing.T) {
 		headers    http.Header
 		status     int
 	}{
-		{"original", body, signed, 409},
+		{"original", body, signed, 403},
 		{"empty", "", signed, 400},
 		{"missing-require", `{}`, http.Header{"Content-Digest": {v1.DesktopContentDigest([]byte(`{}`))}}, 400},
 		{"missing-digest", body, nil, 400},
@@ -272,8 +274,8 @@ func TestDesktopTunnelServerAdmission(t *testing.T) {
 				t.Fatalf("server returned %d, transport error %q, err=%v", res.status, res.errText, err)
 			}
 			want := "invalid_request"
-			if tc.status == 409 {
-				want = v1.CodeCapabilityUnavailable
+			if tc.status == http.StatusForbidden {
+				want = "denied"
 			}
 			var detail v1.Error
 			if err := v1.DecodeDesktopJSON(res.body, &detail); err != nil || detail.Code != want || detail.Delivery != v1.DesktopDeliveryNotDelivered || detail.Retry == nil || *detail.Retry {
@@ -289,8 +291,8 @@ func TestDesktopTunnelServerAdmission(t *testing.T) {
 		t.Fatalf("unavailable desktop first event = %+v", first)
 	}
 	res, err := hubGET(ctx, h, "listing", desktopRoot+"?include=capabilities")
-	var list v1.DesktopDiscovery
-	if err != nil || res.errText != "" || res.status != 200 || v1.DecodeDesktopJSON(res.body, &list) != nil || len(list.Desktops)+len(list.Capabilities) != 0 {
-		t.Fatalf("expected empty discovery after refusals, got %d %s, err=%v", res.status, res.body, err)
+	var deniedDiscovery v1.Error
+	if err != nil || res.errText != "" || res.status != http.StatusForbidden || v1.DecodeDesktopJSON(res.body, &deniedDiscovery) != nil || deniedDiscovery.Code != "denied" {
+		t.Fatalf("expected denied discovery after refusals, got %d %s, err=%v", res.status, res.body, err)
 	}
 }

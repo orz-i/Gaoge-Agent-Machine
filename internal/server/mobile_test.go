@@ -857,7 +857,6 @@ func TestAndroidMachinesAndNonMobileGuards(t *testing.T) {
 		{http.MethodGet, "/operations/op1/events", "", 409, "disabled"},
 		{http.MethodGet, "/terminal", "", 409, "disabled"},
 		{http.MethodPost, "/browsers", `{}`, 409, "disabled"},
-		{http.MethodPost, "/desktops", `{}`, 403, "denied"},
 		{http.MethodGet, "/ports", "", 409, "disabled"},
 		{http.MethodPost, "/start", "", 403, "denied"},
 		{http.MethodPost, "/stop", "", 403, "denied"},
@@ -865,6 +864,9 @@ func TestAndroidMachinesAndNonMobileGuards(t *testing.T) {
 	} {
 		resp := f.req(tc.method, base+tc.path, []byte(tc.body), nil)
 		desktopRejectionBody(t, resp, tc.status, tc.code)
+	}
+	if response := f.req(http.MethodPost, base+"/desktops", []byte(`{}`), nil); response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unversioned desktop creation route remains available: HTTP %d %s", response.Code, response.Body)
 	}
 
 	// Non-android machine returns empty discovery without hitting Android backend.

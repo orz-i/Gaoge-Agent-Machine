@@ -99,11 +99,11 @@ func (s *strictEditor) startLongEdit(t *testing.T, ctx context.Context, long str
 	}()
 	// The direct listener must see the same lease even during a tunnel action.
 	for {
-		list, err := s.local.ListDesktops(ctx, s.ID)
-		if err != nil || len(list) != 1 || list[0].ID != s.state.ID {
+		list, err := s.local.DiscoverDesktops(ctx, s.ID)
+		if err != nil || len(list.Desktops) != 1 || list.Desktops[0].ID != s.state.ID {
 			t.Fatalf("in-flight desktop lost: %v", err)
 		}
-		if list[0].ObservationNeeded {
+		if list.Desktops[0].ObservationNeeded {
 			break
 		}
 		select {

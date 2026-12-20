@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -129,6 +130,63 @@ func TestGuestDesktopDiscoveryProof(t *testing.T) {
 	if s, _, err := d.StartStrictGuestDesktop(t.Context(), guestOptions(scopeTestID, offers, guestTkEditor), instance); s != nil || !errors.Is(err, ErrDesktopEvidenceLost) {
 		t.Fatalf("missed a restart with a reused PID: %v", err)
 	}
+}
+
+func TestGuestDesktopAdmissionRejectsInvalidOrChangedEvidence(t *testing.T) {
+	for name, change := range map[string]func(*StrictDesktopOptions){
+		"missing reauthorization": func(opts *StrictDesktopOptions) { opts.Reauthorize = nil },
+		"missing instance":        func(*StrictDesktopOptions) {},
+		"missing session ID":      func(opts *StrictDesktopOptions) { opts.Info.ID = "" },
+		"wrong session kind":      func(opts *StrictDesktopOptions) { opts.Info.Kind = "browser" },
+		"expired session": func(opts *StrictDesktopOptions) {
+			opts.Info.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+		},
+		"reauthorization denied": func(opts *StrictDesktopOptions) {
+			opts.Reauthorize = func(context.Context) error { return errors.New("policy revoked") }
+		},
+		"invalid machine ID": func(opts *StrictDesktopOptions) { opts.Info.MachineID = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := newGuestEngine(t)
+			offers, _, _, instance, err := d.DiscoverGuestDesktops(t.Context(), scopeTestID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := guestOptions(scopeTestID, offers, guestTkEditor)
+			change(&opts)
+			if name == "missing instance" {
+				instance = ""
+			}
+			if driver, _, err := d.StartStrictGuestDesktop(t.Context(), opts, instance); driver != nil || err == nil {
+				t.Fatalf("invalid admission started a guest: %v", err)
+			}
+		})
+	}
+
+	t.Run("replaced instance", func(t *testing.T) {
+		d, _ := newGuestEngine(t)
+		offers, _, _, _, err := d.DiscoverGuestDesktops(t.Context(), scopeTestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := guestOptions(scopeTestID, offers, guestTkEditor)
+		if driver, _, err := d.StartStrictGuestDesktop(t.Context(), opts, "replaced-instance"); driver != nil || !errors.Is(err, ErrDesktopEvidenceLost) {
+			t.Fatalf("replaced instance was accepted: %v", err)
+		}
+	})
+
+	t.Run("worker changed after discovery", func(t *testing.T) {
+		d, engine := newGuestEngine(t)
+		offers, _, _, instance, err := d.DiscoverGuestDesktops(t.Context(), scopeTestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := guestOptions(scopeTestID, offers, guestTkEditor)
+		engine.worker = "xvfb-next"
+		if driver, _, err := d.StartStrictGuestDesktop(t.Context(), opts, instance); driver != nil || !errors.Is(err, v1.ErrCapabilityUnavailable) {
+			t.Fatalf("changed worker was admitted: %v", err)
+		}
+	})
 }
 
 func TestGuestDesktopDiscoveryRejectsUnsafeContainer(t *testing.T) {

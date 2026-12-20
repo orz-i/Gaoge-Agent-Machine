@@ -136,7 +136,8 @@ func TestSameOperationRecordIncludesBatchAndTimeout(t *testing.T) {
 }
 
 func TestOperationBatchExecution(t *testing.T) {
-	t.Parallel()
+	// These tests launch this test binary as a child process. Keep the worker
+	// tests serialized so coverage mode does not race while writing covmeta.
 	for _, tc := range []struct {
 		name  string
 		code  int
@@ -231,7 +232,6 @@ func TestOperationBatchExecution(t *testing.T) {
 }
 
 func TestOperationContinueOnError(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		firstCode  int
@@ -334,7 +334,6 @@ func TestOperationContinueOnError(t *testing.T) {
 }
 
 func TestOperationSingleCommandResults(t *testing.T) {
-	t.Parallel()
 	for _, continueOnError := range []bool{false, true} {
 		t.Run(fmt.Sprintf("continue=%t", continueOnError), func(t *testing.T) {
 			m, _ := codingMachine(t, nil)
@@ -385,7 +384,6 @@ func batchOutput(t testing.TB, path string) Command {
 }
 
 func TestOperationSingleCommandDurableOutput(t *testing.T) {
-	t.Parallel()
 	output := strings.Repeat("x\xff", MaxOperationOutput/2+1)
 	m, workspace := codingMachine(t, map[string]string{"output": output})
 	req := OperationRequest{Commands: []Command{batchOutput(t, filepath.Join(workspace, "output"))}}
@@ -409,7 +407,6 @@ func TestOperationSingleCommandDurableOutput(t *testing.T) {
 }
 
 func TestOperationCommandResultOutputBounds(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name, output, want string
 		truncated          bool
@@ -453,7 +450,6 @@ func TestOperationCommandResultOutputBounds(t *testing.T) {
 }
 
 func TestOperationTimeoutAndCancellation(t *testing.T) {
-	t.Parallel()
 	for _, cancelViaFile := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%t", cancelViaFile), func(t *testing.T) {
 			workspace, dir := t.TempDir(), t.TempDir()
@@ -517,7 +513,6 @@ func TestOperationTimeoutAndCancellation(t *testing.T) {
 }
 
 func TestOperationTimeoutBoundsWholeBatch(t *testing.T) {
-	t.Parallel()
 	m, workspace := codingMachine(t, nil)
 	w := operationWorker{dir: t.TempDir(), record: operationRecord{Request: OperationRequest{
 		Commands:        []Command{batchStep(t, "first", 7, 1100*time.Millisecond, ""), batchStep(t, "second", 0, 1800*time.Millisecond, "second-started"), batchStep(t, "late", 0, 0, "late")},
@@ -542,7 +537,6 @@ func TestOperationTimeoutBoundsWholeBatch(t *testing.T) {
 }
 
 func TestOperationContinueOnErrorCancel(t *testing.T) {
-	t.Parallel()
 	worker, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

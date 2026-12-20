@@ -64,9 +64,6 @@ func checkRemoteNodeDesktop(t *testing.T, ctx context.Context, c *client.Client,
 		if d.Capabilities == nil || len(d.Capabilities)+len(d.Displays)+len(d.Desktops) != 0 {
 			t.Fatal("unexpected desktop capability, display or session on the Linux node")
 		}
-		if list, err := c.ListDesktops(ctx, "local"); err != nil || len(list) != 0 {
-			t.Fatalf("unexpected ordinary desktop listing: %v", err)
-		}
 	}
 	checkEmpty()
 	for _, req := range []v1.DesktopStrictCreate{

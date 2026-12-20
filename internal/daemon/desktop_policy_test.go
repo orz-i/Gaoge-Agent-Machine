@@ -16,7 +16,6 @@ func TestDesktopPolicyServiceDefinitions(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "policy $user 100% & me.json")
 	c := testConfig(root)
-	c.ExtraArgs = nil
 	c.Runtime = &RuntimeOptions{DesktopPolicyFile: path, LocalListen: "127.0.0.1:0"}
 	unit, err := RenderSystemdUnit(c)
 	if err != nil || !strings.Contains(string(unit), `"--desktop-policy-file" `+systemdQuote(path)) || !strings.Contains(string(unit), `$$user 100%%`) {
@@ -40,7 +39,6 @@ func TestDesktopPolicyServiceDefinitions(t *testing.T) {
 func TestDesktopPolicyRejectsWorkspaceWritableDaemonDefinitions(t *testing.T) {
 	root := t.TempDir()
 	c := testConfig(root)
-	c.ExtraArgs = nil
 	c.Runtime = &RuntimeOptions{DesktopPolicyFile: filepath.Join(root, "private", "policy.json")}
 	if err := os.Mkdir(c.Workspace, 0o700); err != nil {
 		t.Fatal(err)
@@ -62,7 +60,7 @@ func TestDesktopPolicyRejectsWorkspaceWritableDaemonDefinitions(t *testing.T) {
 	}
 }
 
-func TestLoadConfigRejectsAmbiguousPolicyButReadsOldSettings(t *testing.T) {
+func TestLoadConfigRejectsAmbiguousPolicyAndLegacySettings(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "daemon.json")
 	file, err := json.Marshal(filepath.Join(root, "policy.json"))
@@ -77,14 +75,8 @@ func TestLoadConfigRejectsAmbiguousPolicyButReadsOldSettings(t *testing.T) {
 		}
 		return LoadConfig(path)
 	}
-	for _, old := range []string{
-		`"ExtraArgs":["--allow-host-desktop"]`,
-		`"runtime":{"AllowHostDesktop":true,"AllowedImages":null,"BrowserOrigins":null}`,
-	} {
-		c, err := load(old)
-		if err != nil || !slices.Contains(c.ConnectArgs(), "--allow-host-desktop") || slices.Contains(c.ConnectArgs(), "--desktop-policy-file") {
-			t.Fatalf("old config: %+v %v", c, err)
-		}
+	if _, err := load(`"ExtraArgs":["--allow-host-desktop"]`); err == nil {
+		t.Fatal("legacy ExtraArgs configuration was accepted")
 	}
 	valid := `"runtime":{"DesktopPolicyFile":` + string(file) + `}`
 	if c, err := load(valid); err != nil || c.Runtime == nil || c.Runtime.DesktopPolicyFile != filepath.Join(root, "policy.json") {

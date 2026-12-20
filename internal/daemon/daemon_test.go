@@ -45,7 +45,7 @@ func testConfig(root string) Config {
 		CredentialsFile: filepath.Join(root, "secret", "tunnel-credentials.json"),
 		Workspace:       filepath.Join(root, "trusted workspace"),
 		StateDir:        filepath.Join(root, "private state"),
-		ExtraArgs:       []string{"--browser-executable", `C:\Apps\browser's.exe`, "--browser-origin", "https://example.com"},
+		Runtime:         &RuntimeOptions{BrowserExecutable: `C:\Apps\browser's.exe`, BrowserOrigins: []string{"https://example.com"}},
 	}
 }
 
@@ -56,7 +56,7 @@ func TestRenderSystemdUnitQuotesPathsAndKeepsDetachedWorkers(t *testing.T) {
 		Workspace:       `/home/A %service/trusted workspace`,
 		StateDir:        `/home/A %service/private state`,
 		CredentialsFile: `/home/A %service/secret/tunnel-credentials.json`,
-		ExtraArgs:       []string{"--browser-executable", `/opt/$apps/browser\test`},
+		Runtime:         &RuntimeOptions{BrowserExecutable: `/opt/$apps/browser\test`},
 	}
 	data, err := RenderSystemdUnit(c)
 	if err != nil {
@@ -316,7 +316,7 @@ func TestManagerWindowsControlsOnlyDirectManagedGAMTask(t *testing.T) {
 	if err := runtimeState.SetLocalAPI(strings.TrimPrefix(shutdown.URL, "http://")); err != nil {
 		t.Fatal(err)
 	}
-	c := Config{Executable: filepath.Join(root, "gam.exe"), Workspace: filepath.Join(root, "workspace"), StateDir: stateDir, LocalOnly: true}
+	c := Config{Executable: filepath.Join(root, "gam.exe"), Workspace: filepath.Join(root, "workspace"), StateDir: stateDir, LocalOnly: true, Runtime: &RuntimeOptions{LocalListen: "127.0.0.1:0"}}
 	stateQueries := 0
 	runner := &fakeRunner{result: func(call commandCall) ([]byte, error) {
 		if len(call.args) > 0 && call.args[len(call.args)-1] == windowsTaskActionCommand {

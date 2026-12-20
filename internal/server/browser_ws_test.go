@@ -28,6 +28,8 @@ type liveFakeBrowser struct {
 	needed      bool
 	viewport    v1.BrowserViewport
 	url         string
+	pageText    string
+	closeErr    error
 	subs        map[*liveBrowserSubscription]struct{}
 	pasted      []string
 	history     []string
@@ -35,7 +37,7 @@ type liveFakeBrowser struct {
 	lastMouse   browserSocketCommand
 }
 
-func (*liveFakeBrowser) Close() error { return nil }
+func (b *liveFakeBrowser) Close() error { return b.closeErr }
 
 func (b *liveFakeBrowser) ControlOwner() string {
 	_, _, owner, _, _, _ := b.CachedState()
@@ -44,7 +46,7 @@ func (b *liveFakeBrowser) ControlOwner() string {
 
 func (b *liveFakeBrowser) Page(context.Context) (machine.BrowserPage, error) {
 	u, title, _, _, _, _ := b.CachedState()
-	return machine.BrowserPage{URL: u, Title: title}, nil
+	return machine.BrowserPage{URL: u, Title: title, Text: b.pageText}, nil
 }
 
 func (b *liveFakeBrowser) ManualNavigate(_ context.Context, rawURL string) error {
@@ -572,6 +574,35 @@ func TestBrowserListAndControlHTTP(t *testing.T) {
 	}
 	if result.ID != "browser-http" || result.ControlOwner != "manual" || fake.ControlOwner() != "manual" {
 		t.Fatalf("control response/state = %+v owner=%q", result, fake.ControlOwner())
+	}
+}
+
+func TestBrowserPageScreenshotAndCloseHTTP(t *testing.T) {
+	s := newLocalTestServer(t)
+	fake := &liveFakeBrowser{url: "https://allowed.example/page", pageText: "visible text"}
+	c := testBrowserSession(s, "browser-http", fake)
+	page := authenticatedPreviewRequest(s, http.MethodGet, "/v1/machines/local/browsers/browser-http/page", nil)
+	var got machine.BrowserPage
+	if err := json.Unmarshal(page.Body.Bytes(), &got); err != nil || page.Code != http.StatusOK || got.URL != fake.url || got.Title != "Fixture" || got.Text != fake.pageText {
+		t.Fatalf("browser page = %+v, status=%d, err=%v", got, page.Code, err)
+	}
+	screenshot := authenticatedPreviewRequest(s, http.MethodGet, "/v1/machines/local/browsers/browser-http/screenshot", nil)
+	if screenshot.Code != http.StatusOK || screenshot.Header().Get("Content-Type") != "image/png" || screenshot.Body.String() != "png" {
+		t.Fatalf("browser screenshot = %d %q %q", screenshot.Code, screenshot.Header().Get("Content-Type"), screenshot.Body.String())
+	}
+	closed := authenticatedPreviewRequest(s, http.MethodDelete, "/v1/machines/local/browsers/browser-http", nil)
+	if closed.Code != http.StatusNoContent || s.computerByID(c.info.ID) != nil {
+		t.Fatalf("browser close = %d, session lookup=%p", closed.Code, s.computerByID(c.info.ID))
+	}
+}
+
+func TestBrowserPageRejectsOversizedText(t *testing.T) {
+	s := newLocalTestServer(t)
+	fake := &liveFakeBrowser{pageText: strings.Repeat("x", 1<<20+1)}
+	testBrowserSession(s, "browser-http", fake)
+	page := authenticatedPreviewRequest(s, http.MethodGet, "/v1/machines/local/browsers/browser-http/page", nil)
+	if page.Code != http.StatusUnprocessableEntity || strings.Contains(page.Body.String(), fake.pageText) {
+		t.Fatalf("oversized browser page = %d %q", page.Code, page.Body.String())
 	}
 }
 

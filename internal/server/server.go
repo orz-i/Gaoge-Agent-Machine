@@ -55,7 +55,7 @@ type Config struct {
 	AllowedImages              []string
 	AllowBridge                bool
 	AllowHostDesktop           bool
-	DesktopPolicyFile          string // Empty preserves legacy access only. A file makes all desktop grants explicit.
+	DesktopPolicyFile          string // Required to grant strict desktop capabilities.
 	AllowAndroid               bool
 	AndroidBackend             AndroidBackend
 	ADBExecutable              string
@@ -109,7 +109,6 @@ type Server struct {
 	browserOrigins         map[string]bool
 	newBrowser             func(context.Context, string) (browserSurface, error)
 	hostDesktopReady       func() bool
-	newHostDesktop         func(context.Context, machine.HostDesktopOptions) (hostDesktopSurface, error)
 	discoverHostDesktops   func(context.Context, func(string) bool) (v1.DesktopDiscovery, error)
 	startStrictHostDesktop func(context.Context, machine.StrictDesktopOptions) (*machine.StrictDesktopSession, v1.DesktopSession, error)
 	connectStatus          func() v1.ConnectStatus
@@ -127,9 +126,6 @@ func New(cfg Config) (*Server, error) {
 	s.hostDesktopReady = machine.HostDesktopAvailable
 	s.discoverHostDesktops = machine.DiscoverHostDesktops
 	s.startStrictHostDesktop = machine.StartStrictHostDesktop
-	s.newHostDesktop = func(ctx context.Context, opts machine.HostDesktopOptions) (hostDesktopSurface, error) {
-		return machine.StartHostDesktop(ctx, opts)
-	}
 	if s.maxUploadBytes == 0 {
 		s.maxUploadBytes = machine.MaxUploadBytes
 	}
@@ -545,7 +541,7 @@ func (s *Server) localInfo() v1.Machine {
 	return v1.Machine{
 		ID: "local", Name: defaultLocalRootName(i.Workspace), Backend: "local", Workspace: "local", LocalPath: i.Workspace, State: i.State,
 		Terminal: true, Browser: s.browserExecutable != "",
-		Desktop: s.legacyDesktopAllowed("local") && s.hostDesktopReady(),
+		Desktop: s.allowHostDesktop && s.hostDesktopReady(),
 		OS:      runtime.GOOS, Arch: runtime.GOARCH, DefaultShell: DefaultShellForBackend("local"),
 	}
 }
@@ -557,7 +553,7 @@ func (s *Server) containerInfo(i machine.ContainerInfo) v1.Machine {
 	}
 	return v1.Machine{
 		ID: i.ID, Backend: backend, Workspace: i.Workspace, State: i.State, Image: i.Image,
-		Terminal: i.Guest, Desktop: i.Desktop && s.legacyDesktopAllowed(i.ID),
+		Terminal: i.Guest, Desktop: i.Desktop,
 		OS: "linux", DefaultShell: DefaultShellForBackend(backend),
 	}
 }

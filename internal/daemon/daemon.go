@@ -34,7 +34,6 @@ type Config struct {
 	StateDir        string
 	LocalOnly       bool            `json:"localOnly,omitempty"`
 	Runtime         *RuntimeOptions `json:"runtime,omitempty"`
-	ExtraArgs       []string        `json:"ExtraArgs,omitempty"` // Legacy daemon.json files only.
 }
 
 // LogPath returns the shared output log path used by the service launchers.
@@ -50,16 +49,12 @@ func (c Config) validate() error {
 			return errors.New("daemon executable, workspace and state directory are required valid paths")
 		}
 	}
-	values := c.ExtraArgs
-	if r := c.Runtime; r != nil {
-		if len(c.ExtraArgs) != 0 {
-			return errors.New("daemon configuration cannot mix runtime settings and legacy arguments")
-		}
-		var err error
-		values, err = validateRuntimeOptions(r)
-		if err != nil {
-			return err
-		}
+	if c.Runtime == nil {
+		return errors.New("daemon configuration requires typed runtime settings")
+	}
+	values, err := validateRuntimeOptions(c.Runtime)
+	if err != nil {
+		return err
 	}
 	for _, value := range values {
 		if invalidArgument(value) {
@@ -95,9 +90,6 @@ func (c Config) connectArgs() []string {
 		args = append(args, "--local-only")
 	} else {
 		args = append(args, "--credentials-file", c.CredentialsFile)
-	}
-	if c.Runtime == nil {
-		return append(args, c.ExtraArgs...)
 	}
 	return c.Runtime.appendArgs(args)
 }

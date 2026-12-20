@@ -198,7 +198,7 @@ profile 和 selection generation 拒绝旧结果和过期确认，离开读取�
 - MyGo 固定 `github.com/egoist/mygo v1.0.0-beta.9`；插件 `Options.Conn` 提供
   `io.ReadWriteCloser` 和 `Resize(cols, rows int)`。
 - `workbench/go.mod` 需要 Go 1.27.3+（本机验证 Go 1.27.4）；根 GAM module 的
-  `go 1.26.0` / `toolchain go1.27.4` 不变。
+  `go 1.26.0` / `toolchain go1.27.5` 不变。
 - Ghostty terminal renderer 为 MyGo beta.9 依赖。MyGo CLI 从插件 manifest 按
   Windows GOARCH 下载发布库并核对 SHA-256，然后将 `ghostty-vt.dll` 放入
   `PathResources`；不复制机器上随机找到的 DLL，也不安装系统依赖。SHA 和来源见

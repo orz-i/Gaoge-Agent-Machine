@@ -18,7 +18,6 @@ func TestMobilePolicyRuntimeArgsAndValidation(t *testing.T) {
 	guestDir := filepath.Join(root, "android guest")
 	emulator := filepath.Join(root, "emulator")
 	c := testConfig(root)
-	c.ExtraArgs = nil
 	c.Runtime = &RuntimeOptions{
 		LocalListen:                "127.0.0.1:0",
 		AllowAndroid:               true,
@@ -119,7 +118,6 @@ func TestLoadConfigRejectsAmbiguousMobilePolicy(t *testing.T) {
 func TestMobilePolicyRejectsWorkspaceWritableDaemonDefinitions(t *testing.T) {
 	root := t.TempDir()
 	c := testConfig(root)
-	c.ExtraArgs = nil
 	c.Runtime = &RuntimeOptions{MobilePolicyFile: filepath.Join(root, "private", "mobile.json")}
 	if err := os.Mkdir(c.Workspace, 0o700); err != nil {
 		t.Fatal(err)

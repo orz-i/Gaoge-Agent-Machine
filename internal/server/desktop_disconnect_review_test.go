@@ -34,12 +34,10 @@ func TestStrictDesktopLateDisconnectKeepsReclaimedLease(t *testing.T) {
 		t.Fatalf("late disconnect after reclaim, epoch=%d stops=%d", next.ControlEpoch, f.driver.stopped.Load())
 	}
 	desktopRejectionBody(t, f.request("GET", base+"/screenshot", nil, headers), 403, "denied")
-	for _, path := range []string{localDesktops, localDesktops + "?include=capabilities"} {
-		list := f.request("GET", path, nil, nil)
-		body := list.Body.String()
-		if list.Code != 200 || !strings.Contains(body, `"controlEpoch":3`) || strings.Contains(body, first.Token) || strings.Contains(body, next.Token) {
-			t.Fatal("list did not return a redacted current lease")
-		}
+	list := f.request("GET", localDesktops+"?include=capabilities", nil, nil)
+	body := list.Body.String()
+	if list.Code != 200 || !strings.Contains(body, `"controlEpoch":3`) || strings.Contains(body, first.Token) || strings.Contains(body, next.Token) {
+		t.Fatal("discovery did not return a redacted current lease")
 	}
 	frame, err := h.Screenshot(t.Context(), next.Token)
 	if err != nil {

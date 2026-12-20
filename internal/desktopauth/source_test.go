@@ -111,20 +111,16 @@ func TestSourceRevocationAndFileLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err := s.Read(true); err != nil || !p.MayDiscover("local") || p.AllowsLegacy("local") {
+	if p, err := s.Read(true); err != nil || !p.MayDiscover("local") {
 		t.Fatalf("initial read: %v", err)
 	}
-	writePolicy(t, path, `{"version":1,"legacyMachines":["local"]}`)
-	if p, err := s.Read(true); err != nil || p.MayDiscover("local") || !p.AllowsLegacy("local") {
-		t.Fatalf("policy rotation: %v", err)
-	}
 	writePolicy(t, path, `{"version":1}`)
-	if p, err := s.Read(true); err != nil || p.MayDiscover("local") || p.AllowsLegacy("local") {
+	if p, err := s.Read(true); err != nil || p.MayDiscover("local") {
 		t.Fatalf("revocation: %v", err)
 	}
-	for _, invalid := range []string{``, `{"version":1,"legacyMachines":["local"],"bad":1}`, readOnlyPolicy + strings.Repeat(" ", maxPolicyBytes)} {
+	for _, invalid := range []string{``, `{"version":1,"bad":1}`, readOnlyPolicy + strings.Repeat(" ", maxPolicyBytes)} {
 		writePolicy(t, path, invalid)
-		if p, err := s.Read(true); err == nil || p.MayDiscover("local") || p.AllowsLegacy("local") {
+		if p, err := s.Read(true); err == nil || p.MayDiscover("local") {
 			t.Fatal("malformed replacement usable")
 		}
 		if _, err := Open(path, workspace); err == nil {
@@ -134,11 +130,11 @@ func TestSourceRevocationAndFileLoss(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := s.Read(true); !errors.Is(err, os.ErrNotExist) || p.MayDiscover("local") || p.AllowsLegacy("local") {
+	if p, err := s.Read(true); !errors.Is(err, os.ErrNotExist) || p.MayDiscover("local") {
 		t.Fatalf("missing policy did not fail closed: %v", err)
 	}
-	if p, err := (Source{}).Read(true); err == nil || p.AllowsLegacy("local") {
-		t.Fatal("uninitialized policy allowed legacy access")
+	if p, err := (Source{}).Read(true); err == nil || p.MayDiscover("local") {
+		t.Fatal("uninitialized policy allowed discovery")
 	}
 }
 
@@ -188,6 +184,31 @@ func TestPolicyRequiresPrivateRegularFileOutsideWorkspace(t *testing.T) {
 	}
 }
 
+func TestOpenPrivateFilePinsRequiredPolicySource(t *testing.T) {
+	workspace := t.TempDir()
+	if _, err := OpenPrivateFile("", workspace); err == nil {
+		t.Fatal("empty private policy path accepted")
+	}
+	path := filepath.Join(t.TempDir(), "private", "policy.json")
+	writePolicy(t, path, readOnlyPolicy)
+	source, err := OpenPrivateFile(path, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLocation(path, workspace); err != nil {
+		t.Fatalf("outside policy location rejected: %v", err)
+	}
+	data, err := source.ReadRaw()
+	if err != nil || string(data) != readOnlyPolicy {
+		t.Fatalf("private policy read: %q %v", data, err)
+	}
+	inside := filepath.Join(workspace, "private", "policy.json")
+	writePolicy(t, inside, readOnlyPolicy)
+	if err := CheckLocation(inside, workspace); !errors.Is(err, errInWorkspace) {
+		t.Fatalf("workspace policy location: %v", err)
+	}
+}
+
 func TestPolicyUnixAliasesAndPermissionChanges(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permissions and symbolic links")
@@ -217,7 +238,7 @@ func TestPolicyUnixAliasesAndPermissionChanges(t *testing.T) {
 		if err := os.Chmod(item, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if p, err := s.Read(true); !errors.Is(err, platform.ErrNotPrivate) || p.MayDiscover("local") || p.AllowsLegacy("local") {
+		if p, err := s.Read(true); !errors.Is(err, platform.ErrNotPrivate) || p.MayDiscover("local") {
 			t.Fatalf("failed to reject public policy %q: %v", item, err)
 		}
 		if err := os.Chmod(item, 0o700); err != nil {
@@ -261,16 +282,15 @@ func TestConcurrentPolicyReadsDuringRotation(t *testing.T) {
 		wg.Go(func() {
 			for range 12 {
 				p, err := s.Read(true)
-				legacy, negotiated := p.AllowsLegacy("local"), p.MayDiscover("local")
-				if err != nil && (legacy || negotiated) || err == nil && legacy == negotiated {
-					t.Errorf("inconsistent decision legacy=%v negotiated=%v err=%v", legacy, negotiated, err)
+				if err != nil && p.MayDiscover("local") {
+					t.Errorf("failed read returned an admitted policy: %v", err)
 				}
 			}
 		})
 	}
 	defer wg.Wait()
 	for range 4 {
-		writePolicy(t, path, `{"version":1,"legacyMachines":["local"]}`)
+		writePolicy(t, path, `{"version":1}`)
 		writePolicy(t, path, readOnlyPolicy)
 	}
 }

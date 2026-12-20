@@ -25,7 +25,9 @@ func TestStrictDesktopReadOnlyAndTargeted(t *testing.T) {
 			if err != nil || len(d.Capabilities) != 1 || d.Capabilities[0].InputPolicy != policy || len(d.Displays) != 1 || f.starts.Load() != 0 {
 				t.Fatalf("purpose-filtered discovery: %+v %v", d, err)
 			}
-			desktopRejectionBody(t, f.request("POST", localDesktops, nil, nil), 403, "denied")
+			if w := f.request("POST", localDesktops, nil, nil); w.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("unversioned creation route remains available: HTTP %d", w.Code)
+			}
 			h, info := f.open(t, policy)
 			base, token := localDesktops+"/"+info.ID, info.Control.Token
 			f.rejectSockets(t, base)
@@ -33,11 +35,9 @@ func TestStrictDesktopReadOnlyAndTargeted(t *testing.T) {
 				if token != "" || info.Control.Mode != policy || info.ControlOwner != "" || info.ControlEpoch != 0 || info.ObservationNeeded {
 					t.Fatal("read-only lease issued")
 				}
-				for _, suffix := range []string{"", "?include=capabilities"} {
-					w := f.request("GET", localDesktops+suffix, nil, nil)
-					if w.Code != 200 || !strings.Contains(w.Body.String(), `"control":{"mode":"read_only","token":""}`) || strings.Contains(w.Body.String(), "controlOwner") || strings.Contains(w.Body.String(), "controlEpoch") || strings.Contains(w.Body.String(), "observationNeeded") {
-						t.Fatalf("read-only listing: %s", w.Body)
-					}
+				w := f.request("GET", localDesktops+"?include=capabilities", nil, nil)
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"control":{"mode":"read_only","token":""}`) || strings.Contains(w.Body.String(), "controlOwner") || strings.Contains(w.Body.String(), "controlEpoch") || strings.Contains(w.Body.String(), "observationNeeded") {
+					t.Fatalf("read-only discovery: %s", w.Body)
 				}
 				bad := http.Header{v1.DesktopControlTokenHeader: {"private-token"}}
 				desktopRejectionBody(t, f.request("GET", base+"/snapshot", nil, bad), 400, "invalid_request")
@@ -91,7 +91,7 @@ func TestStrictDesktopReadOnlyAndTargeted(t *testing.T) {
 			if _, err := h.Snapshot(ctx, token, q); err == nil || strings.Contains(err.Error(), "private") || f.driver.trees.Load() != 2 || f.driver.shots.Load() != 0 {
 				t.Fatalf("failed tree lookup fell back or leaked a driver error: %v", err)
 			}
-			if err := h.Close(ctx); err != nil || f.legacyChecks.Load() != 0 {
+			if err := h.Close(ctx); err != nil {
 				t.Fatalf("close: %v", err)
 			}
 		})

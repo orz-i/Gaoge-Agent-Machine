@@ -42,29 +42,3 @@ func (w *WSLC) StartTerminal(ctx context.Context, id string, req Command, size T
 	}
 	return startContainerTerminalWithTransport(ctx, transport, req, size)
 }
-
-func (w *WSLC) StartDesktop(ctx context.Context, id string, opts DesktopOptions) (*Desktop, error) {
-	if err := w.requireExecutionConsent(); err != nil {
-		return nil, err
-	}
-	return startContainerDesktopWith(ctx, id, opts, func(ctx context.Context, id string) error {
-		c, err := w.inspectOwned(ctx, id)
-		if err != nil {
-			return err
-		}
-		if c.State == nil || (!c.State.Running && c.State.Status != "running") {
-			return errors.New("machine must be running")
-		}
-		if c.Image == "" {
-			return errors.New("missing WSLC image configuration")
-		}
-		img, err := w.inspectImage(ctx, c.Image)
-		if err != nil {
-			return fmt.Errorf("inspect desktop guest image: %w", err)
-		}
-		if img.Config == nil || img.Config.Labels[desktopCapabilityLabel] != "1" || img.Config.Labels[guestCapabilityLabel] != "1" {
-			return errors.New("desktop requires a GAM desktop guest image")
-		}
-		return nil
-	}, w.StartTerminal)
-}

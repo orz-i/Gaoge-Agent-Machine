@@ -57,18 +57,6 @@ func TestDesktopContentDigestChecksTransmittedBytes(t *testing.T) {
 	}
 }
 
-func TestDesktopLegacyCreateRejectsNegotiation(t *testing.T) {
-	t.Parallel()
-	for _, body := range []string{managedJSON, `{"require":null}`, `{"Require":{}}`, `{"\u0072equire":{}}`} {
-		// Same decoder and old request type used by POST desktops.
-		dec := json.NewDecoder(strings.NewReader(body))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&v1.DesktopCreate{}); err == nil {
-			t.Errorf("legacy request accepted %s", body)
-		}
-	}
-}
-
 func TestDesktopStrictCreateRejectsAmbiguousWire(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{

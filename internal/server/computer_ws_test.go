@@ -1,39 +1,30 @@
 package server
 
 import (
+	"context"
 	"errors"
-	"net/http"
-	"strings"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
-
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/tunnel"
 )
 
 func TestComputerSocketInvalidMessagesCloseAfterError(t *testing.T) {
 	s := newLocalTestServer(t)
 	t.Cleanup(testBrowserSession(s, "browser-test", &liveFakeBrowser{}).cancel)
-	host := newMockDesktop()
-	testDesktopSession(t, s, host)
 	for _, tc := range []struct {
-		name, kind string
+		name       string
 		frame      int
 		data       string
 		code, text string
 	}{
-		{"binary browser", "browser", websocket.BinaryMessage, "{}", "invalid_frame", "browser control requires JSON text messages"},
-		{"malformed browser", "browser", websocket.TextMessage, "{", "invalid_json", "browser control message is invalid"},
-		{"binary desktop", "desktop", websocket.BinaryMessage, "{}", "invalid_json", "desktop control requires bounded JSON text messages"},
-		{"oversize desktop", "desktop", websocket.TextMessage, strings.Repeat(" ", 64<<10) + "{}", "invalid_json", "desktop control requires bounded JSON text messages"},
-		{"negotiated control", "desktop", websocket.TextMessage, `{"type":"control","owner":"manual","expectedEpoch":1}`, "invalid_json", "desktop control requires bounded JSON text messages"},
-		{"negotiated input", "desktop", websocket.TextMessage, `{"type":"paste","text":"foo","observationId":"old","control_token":"old"}`, "invalid_json", "desktop control requires bounded JSON text messages"},
-		{"ambiguous control", "desktop", websocket.TextMessage, `{"type":"control","owner":"agent","owner":"manual"}`, "invalid_json", "desktop control requires bounded JSON text messages"},
+		{"binary", websocket.BinaryMessage, "{}", "invalid_frame", "browser control requires JSON text messages"},
+		{"malformed", websocket.TextMessage, "{", "invalid_json", "browser control message is invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := newMemoryPreviewConn(t)
-			path := "/v1/machines/local/" + tc.kind + "s/" + tc.kind + "-test/screencast"
+			path := "/v1/machines/local/browsers/browser-test/screencast"
 			done := make(chan error, 1)
 			go func() { done <- s.HandleTunnelWS(conn.ctx, path, nil, conn) }()
 			readBrowserMessageType(t, conn, "frame")
@@ -51,32 +42,270 @@ func TestComputerSocketInvalidMessagesCloseAfterError(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("socket did not terminate after fatal message")
 			}
-			if state := host.CachedState(); state.ControlOwner != "agent" || state.ControlEpoch != 1 {
-				t.Fatal("invalid message changed control")
+		})
+	}
+}
+
+type computerTestControl struct {
+	owner    string
+	setErr   error
+	gestures chan string
+	states   chan struct{}
+}
+
+func (s *computerTestControl) ControlOwner() string { return s.owner }
+
+func (s *computerTestControl) SetControlOwner(owner string) error {
+	if s.setErr != nil {
+		return s.setErr
+	}
+	s.owner = owner
+	return nil
+}
+
+func (s *computerTestControl) SubscribeEvents(context.Context) (<-chan string, <-chan struct{}) {
+	return s.gestures, s.states
+}
+
+type failedComputerSocketConn struct{ err error }
+
+func (*failedComputerSocketConn) ReadMessage() (int, []byte, error) {
+	return 0, nil, errors.New("closed")
+}
+func (c *failedComputerSocketConn) WriteMessage(int, []byte) error { return c.err }
+func (*failedComputerSocketConn) Close() error                     { return nil }
+
+func TestComputerWSAccessAndSendFailures(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	denied := &computerWS{ctx: ctx, cancel: cancel, conn: newMemoryPreviewConn(t), allowed: func() bool { return false }}
+	if err := denied.checkAccess(); !errors.Is(err, errDenied) || ctx.Err() == nil {
+		t.Fatalf("revoked socket access = %v, context = %v", err, ctx.Err())
+	}
+	expired, stopExpired := context.WithCancel(context.Background())
+	stopExpired()
+	if err := (&computerWS{ctx: expired, cancel: stopExpired, allowed: func() bool { return true }}).checkAccess(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("closed socket access = %v", err)
+	}
+
+	marshal := &computerWS{ctx: context.Background(), cancel: func() {}, conn: &failedComputerSocketConn{err: errors.New("unused")}}
+	if err := marshal.send(make(chan int)); err == nil {
+		t.Fatal("unmarshalable socket state was accepted")
+	}
+
+	writeCtx, stopWrite := context.WithCancel(context.Background())
+	defer stopWrite()
+	writeErr := errors.New("socket write failed")
+	failed := &computerWS{ctx: writeCtx, cancel: stopWrite, conn: &failedComputerSocketConn{err: writeErr}}
+	if err := failed.send(map[string]string{"type": "state"}); !errors.Is(err, writeErr) || writeCtx.Err() == nil {
+		t.Fatalf("socket write failure = %v, context = %v", err, writeCtx.Err())
+	}
+
+	deniedCtx, stopDenied := context.WithCancel(context.Background())
+	defer stopDenied()
+	deniedSend := &computerWS{ctx: deniedCtx, cancel: stopDenied, conn: &failedComputerSocketConn{err: errors.New("unexpected write")}, allowed: func() bool { return false }}
+	if err := deniedSend.send(map[string]string{"type": "state"}); !errors.Is(err, errDenied) {
+		t.Fatalf("revoked socket send = %v", err)
+	}
+}
+
+func TestForwardComputerEventsSendsGestureAndState(t *testing.T) {
+	conn := newMemoryPreviewConn(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws := &computerWS{ctx: ctx, cancel: cancel, conn: conn, state: func() any { return map[string]string{"type": "state"} }}
+	gestures := make(chan string, 1)
+	states := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		forwardComputerEvents(ws, gestures, states)
+		close(done)
+	}()
+	gestures <- "click"
+	message := readBrowserMessageType(t, conn, "gesture")
+	if message["gesture"] != "click" {
+		t.Fatalf("gesture event: %v", message)
+	}
+	states <- struct{}{}
+	if message = readBrowserMessageType(t, conn, "state"); message["type"] != "state" {
+		t.Fatalf("state event: %v", message)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("computer event forwarder did not stop after cancellation")
+	}
+}
+
+func TestForwardComputerEventsCancelsAfterWriteFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gestures := make(chan string, 1)
+	gestures <- "click"
+	ws := &computerWS{ctx: ctx, cancel: cancel, conn: &failedComputerSocketConn{err: errors.New("gesture write failed")}}
+	forwardComputerEvents(ws, gestures, make(chan struct{}))
+	if ctx.Err() == nil {
+		t.Fatal("failed gesture write did not cancel the socket")
+	}
+}
+
+func TestForwardComputerEventsStopsWhenEventChannelCloses(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		make func() (<-chan string, <-chan struct{})
+	}{
+		{
+			name: "gesture channel",
+			make: func() (<-chan string, <-chan struct{}) {
+				gestures := make(chan string)
+				states := make(chan struct{})
+				close(gestures)
+				return gestures, states
+			},
+		},
+		{
+			name: "state channel",
+			make: func() (<-chan string, <-chan struct{}) {
+				gestures := make(chan string)
+				states := make(chan struct{})
+				close(states)
+				return gestures, states
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			gestures, states := test.make()
+			ws := &computerWS{ctx: ctx, cancel: cancel, conn: newMemoryPreviewConn(t)}
+			done := make(chan struct{})
+			go func() {
+				forwardComputerEvents(ws, gestures, states)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("computer event forwarder did not stop after channel close")
 			}
 		})
 	}
 }
 
-func TestContainerDesktopRejectsLiveRoutesBeforeUpgrade(t *testing.T) {
-	s := newLocalTestServer(t)
-	testDesktopSession(t, s, &legacyMockDesktop{})
-	const base = "/v1/machines/local/desktops/desktop-test"
-	for _, route := range []string{"/screencast", "/snapshot", "/screenshot?maxWidth=640"} {
-		resp := authenticatedPreviewRequest(s, http.MethodGet, base+route, nil)
-		if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), `"code":"disabled"`) {
-			t.Fatalf("%s: %d %s", route, resp.Code, resp.Body)
-		}
-	}
+func TestReadComputerCommandsStopsOnCanceledDispatch(t *testing.T) {
 	conn := newMemoryPreviewConn(t)
-	err := s.HandleTunnelWS(conn.ctx, base+"/screencast", nil, conn)
-	var failure *tunnel.WSCloseError
-	if !errors.As(err, &failure) || failure.Status != websocket.ClosePolicyViolation || failure.Message != "desktop screencast is unavailable" {
-		t.Fatalf("tunnel close: %v", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws := &computerWS{ctx: ctx, cancel: cancel, conn: conn, allowed: func() bool { return true }}
+	done := make(chan struct{})
+	go func() {
+		readComputerCommands[string](ws, func(string) error { return context.Canceled })
+		close(done)
+	}()
+	conn.send(t, websocket.TextMessage, []byte(`"stop"`))
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled command dispatch did not stop the reader")
+	}
+}
+
+func TestRunComputerWSReturnsWhenInitialStateWriteFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writeErr := errors.New("initial state write failed")
+	ws := &computerWS{ctx: ctx, cancel: cancel, conn: &failedComputerSocketConn{err: writeErr}, state: func() any { return "state" }}
+	control := &computerTestControl{owner: "agent", gestures: make(chan string), states: make(chan struct{})}
+	runComputerWS[string, string](ws, control, func() error { return nil }, func(string) error { return nil })
+	if ctx.Err() == nil {
+		t.Fatal("initial state write failure did not cancel the socket")
+	}
+}
+
+func TestComputerWSReportsAndTransfersControl(t *testing.T) {
+	conn := newMemoryPreviewConn(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws := &computerWS{ctx: ctx, cancel: cancel, conn: conn, state: func() any { return map[string]string{"type": "state"} }}
+	ws.report(errors.New("rejected"), "input_rejected", "control request was rejected")
+	message := readBrowserMessageType(t, conn, "error")
+	body, ok := message["error"].(map[string]any)
+	if !ok || body["fatal"] != false || body["code"] != "input_rejected" {
+		t.Fatalf("nonfatal socket error: %v", message)
+	}
+
+	ws.report(nil, "invalid_json", "control message is invalid")
+	message = readBrowserMessageType(t, conn, "error")
+	body, ok = message["error"].(map[string]any)
+	if !ok || body["fatal"] != true || body["code"] != "invalid_json" {
+		t.Fatalf("fatal socket error: %v", message)
+	}
+
+	control := &computerTestControl{owner: "agent"}
+	if err := transferComputerControl(ws, control, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if message = readBrowserMessageType(t, conn, "state"); message["type"] != "state" {
+		t.Fatalf("same-owner transfer state: %v", message)
+	}
+	if err := transferComputerControl(ws, control, "manual"); err != nil || control.owner != "manual" {
+		t.Fatalf("control transfer owner=%q error=%v", control.owner, err)
+	}
+	control.setErr = errors.New("owner update failed")
+	if err := transferComputerControl(ws, control, "agent"); !errors.Is(err, control.setErr) {
+		t.Fatalf("failed control transfer: %v", err)
+	}
+}
+
+func TestComputerWSReportCancelsAfterWriteFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws := &computerWS{ctx: ctx, cancel: cancel, conn: &failedComputerSocketConn{err: errors.New("error write failed")}}
+	ws.report(nil, "invalid_json", "control message is invalid")
+	if ctx.Err() == nil {
+		t.Fatal("failed error frame write did not cancel the socket")
+	}
+}
+
+func TestRunComputerWSReportsStreamFailure(t *testing.T) {
+	conn := newMemoryPreviewConn(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopClose := context.AfterFunc(ctx, func() {
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	defer stopClose()
+	ws := &computerWS{ctx: ctx, cancel: cancel, conn: conn, state: func() any { return map[string]string{"type": "state"} }}
+	control := &computerTestControl{owner: "agent", gestures: make(chan string), states: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		runComputerWS[string, string](ws, control, func() error { return errors.New("stream failed") }, func(string) error { return nil })
+		close(done)
+	}()
+	readBrowserMessageType(t, conn, "state")
+	message := readBrowserMessageType(t, conn, "error")
+	body, ok := message["error"].(map[string]any)
+	if !ok || body["code"] != "screencast_failed" || body["fatal"] != true {
+		t.Fatalf("stream failure error: %v", message)
 	}
 	select {
-	case <-conn.ready:
-		t.Fatal("client received Ready for a container desktop")
-	default:
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("failed stream did not stop the computer socket")
+	}
+}
+
+func TestComputerScreencastRejectsUnknownSession(t *testing.T) {
+	s := newLocalTestServer(t)
+	req := httptest.NewRequest("GET", "/v1/machines/local/browsers/missing/screencast", nil)
+	req.SetPathValue("machine", "local")
+	req.SetPathValue("session", "missing")
+	writer := httptest.NewRecorder()
+	s.computerScreencast("browser").ServeHTTP(writer, req)
+	if writer.Code != 404 {
+		t.Fatalf("unknown computer socket status = %d, body %s", writer.Code, writer.Body)
 	}
 }

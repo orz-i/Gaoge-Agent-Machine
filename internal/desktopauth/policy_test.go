@@ -33,35 +33,6 @@ func hostProfile(policy string) v1.DesktopProfile {
 	return p
 }
 
-func TestLegacyAndNegotiatedGrantsAreIndependent(t *testing.T) {
-	compat, err := Open("", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := strings.Repeat("a", 64)
-	other := strings.Repeat("b", 64)
-	local := Target{MachineID: "local"}
-	read := hostProfile("read_only")
-	for _, host := range []bool{false, true} {
-		p, err := compat.Read(host)
-		if err != nil || p.AllowsLegacy("local") != host || !p.AllowsLegacy(id) || p.AllowsLegacy("bad") || p.MayDiscover("local") || p.MayDiscover(id) || p.Allows(local, read) {
-			t.Fatalf("default access changed (host=%v): %v", host, err)
-		}
-		p = mustDecode(t, `{"version":1,"legacyMachines":["local","`+id+`"]}`, host)
-		if p.AllowsLegacy("local") != host || !p.AllowsLegacy(id) || p.AllowsLegacy(other) || p.MayDiscover("local") || p.Allows(local, read) {
-			t.Fatalf("legacy grant leaked (host=%v)", host)
-		}
-		p = mustDecode(t, `{"version":1,"interactive":["read_only"]}`, host)
-		if p.AllowsLegacy("local") || p.AllowsLegacy(id) || p.MayDiscover("local") != host || p.Allows(local, read) != host || p.Allows(Target{MachineID: id}, read) {
-			t.Fatalf("read-only grant leaked (host=%v)", host)
-		}
-		profiles := p.Filter(local, []v1.DesktopProfile{hostProfile("targeted"), read, hostProfile("shared")})
-		if profiles == nil || host && (len(profiles) != 1 || !profiles[0].Covers(read)) || !host && len(profiles) != 0 {
-			t.Fatalf("read-only filter (host=%v): %+v", host, profiles)
-		}
-	}
-}
-
 func TestInteractiveGrantsNeverImplyOtherUses(t *testing.T) {
 	pub, _ := operator(t)
 	policies := []string{"shared", "targeted", "read_only"}
@@ -70,7 +41,7 @@ func TestInteractiveGrantsNeverImplyOtherUses(t *testing.T) {
 		for _, host := range []bool{true, false} {
 			p := mustDecode(t, body, host)
 			for _, candidate := range policies {
-				if p.Allows(Target{MachineID: "local"}, hostProfile(candidate)) != (host && name == candidate) || p.AllowsLegacy("local") {
+				if p.Allows(Target{MachineID: "local"}, hostProfile(candidate)) != (host && name == candidate) {
 					t.Fatalf("unexpected %s access via %s (host=%v)", candidate, name, host)
 				}
 			}
@@ -108,7 +79,7 @@ func TestManagedGrantRequiresExactTargetAndAcceptedCombination(t *testing.T) {
 		doc.Managed[0].Runtime = runtime
 		g := doc.Managed[0]
 		p := mustDecode(t, marshal(t, doc), false)
-		if !p.MayDiscover(g.MachineID) || !p.Allows(g.Target, g.Accepted) || p.MayDiscover("local") || p.AllowsLegacy(g.MachineID) {
+		if !p.MayDiscover(g.MachineID) || !p.Allows(g.Target, g.Accepted) || p.MayDiscover("local") {
 			t.Fatalf("incorrect managed access for %s", runtime)
 		}
 		for _, mutate := range []func(*Target, *v1.DesktopProfile){
@@ -168,7 +139,7 @@ func TestExpiryRevokesManagedAccessEvenOnSnapshot(t *testing.T) {
 			t.Fatal("unexpired grant denied")
 		}
 		time.Sleep(time.Hour) // Advance the synthetic clock exactly to expiresAt.
-		if p.MayDiscover(g.MachineID) || p.Allows(g.Target, g.Accepted) || p.AllowsLegacy(g.MachineID) || len(p.Filter(g.Target, []v1.DesktopProfile{g.Accepted})) != 0 {
+		if p.MayDiscover(g.MachineID) || p.Allows(g.Target, g.Accepted) || len(p.Filter(g.Target, []v1.DesktopProfile{g.Accepted})) != 0 {
 			t.Fatal("expired grant remained active")
 		}
 	})
@@ -179,7 +150,6 @@ func TestRejectMalformedPolicy(t *testing.T) {
 		``, `null`, `{}`, `{"version":2}`, `{"version":1} {}`, `{"Version":1}`, `{"version":1,"version":1}`,
 		`{"version":1,"\u0076ersion":1}`, `{"version":1,"shared":true}`, `{"version":1,"interactive":null}`,
 		`{"version":1,"interactive":["read_only","read_only"]}`, `{"version":1,"interactive":["isolated"]}`,
-		`{"version":1,"legacyMachines":["*"]}`, `{"version":1,"legacyMachines":["local","local"]}`,
 		`{"version":1,"operatorPublicKey":""}`, `{"version":1,"operatorPublicKey":null}`, `{"version":1,"operatorPublicKey":"not-a-key"}`,
 		`{"version":1,"operatorPublicKey":"` + base64.StdEncoding.EncodeToString(make([]byte, 32)) + `"}`,
 		`{"version":1,"interactive":["targeted"]}`, `{"version":1,"interactive":["shared"]}`,

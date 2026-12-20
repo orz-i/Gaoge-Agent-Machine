@@ -15,8 +15,7 @@ import (
 
 var desktopMachineID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-// DiscoverDesktops retrieves negotiated capabilities and redacted sessions on
-// one machine. A legacy desktops-only list supplies zero candidates.
+// DiscoverDesktops retrieves capabilities and redacted sessions on one machine.
 func (c *Client) DiscoverDesktops(ctx context.Context, mid string) (v1.DesktopDiscovery, error) {
 	if !desktopMachineID.MatchString(mid) {
 		return v1.DesktopDiscovery{}, errors.New("invalid desktop machine ID")
@@ -29,18 +28,7 @@ func (c *Client) DiscoverDesktops(ctx context.Context, mid string) (v1.DesktopDi
 	}
 	var d v1.DesktopDiscovery
 	if err := v1.DecodeDesktopJSON(data, &d); err != nil {
-		var legacy struct {
-			Desktops []v1.DesktopSession `json:"desktops"`
-		}
-		if v1.DecodeDesktopJSON(data, &legacy) != nil {
-			return v1.DesktopDiscovery{}, err
-		}
-		for _, s := range legacy.Desktops {
-			if s.Bound != nil {
-				return v1.DesktopDiscovery{}, err
-			}
-		}
-		d.Desktops, d.Capabilities = legacy.Desktops, []v1.DesktopProfile{}
+		return v1.DesktopDiscovery{}, err
 	}
 	seen := make(map[string]bool, len(d.Desktops))
 	for i, s := range d.Desktops {

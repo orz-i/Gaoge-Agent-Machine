@@ -29,12 +29,27 @@ func TestStrictDiscoveryNoFallback(t *testing.T) {
 	old := strictSession(req)
 	old.Bound = nil
 	legacy := map[string]any{"desktops": []v1.DesktopSession{old}}
+	for name, response := range map[string]any{
+		"legacy list": legacy, "legacy empty list": `{"desktops":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			step := desktopStep{route: strictList, reply: response}
+			c := desktopScript(t, step)
+			if _, err := c.DiscoverDesktops(ctx, "m"); err == nil {
+				t.Fatal("accepted a discovery response without capabilities")
+			}
+			c = desktopScript(t, step)
+			if h, _, err := c.OpenStrictDesktop(ctx, "m", req); h != nil || err == nil {
+				t.Fatalf("opened a desktop from an incompatible discovery response: %v", err)
+			}
+		})
+	}
 	first, second := req.Require, req.Require
 	first.Actions, second.Actions = first.Actions[:1], second.Actions[1:]
 	split := strictOffer(req)
 	split.Capabilities = []v1.DesktopProfile{first, second}
 	for name, response := range map[string]any{
-		"legacy": legacy, "legacy empty": `{"desktops":[]}`, "empty offers": `{"desktops":[],"capabilities":[]}`, "split": split,
+		"empty offers": `{"desktops":[],"capabilities":[]}`, "split": split,
 	} {
 		t.Run(name, func(t *testing.T) {
 			step := desktopStep{route: strictList, reply: response}
@@ -42,9 +57,6 @@ func TestStrictDiscoveryNoFallback(t *testing.T) {
 			d, err := c.DiscoverDesktops(ctx, "m")
 			if err != nil || !errors.Is(d.Match(req), v1.ErrCapabilityUnavailable) {
 				t.Fatalf("discovery = %+v, %v", d, err)
-			}
-			if name == "legacy" && (len(d.Desktops) != 1 || d.Desktops[0].Control.Token != "") {
-				t.Fatalf("unredacted legacy list %+v", d)
 			}
 			if h, _, err := c.OpenStrictDesktop(ctx, "m", req); h != nil || !errors.Is(err, v1.ErrCapabilityUnavailable) {
 				t.Fatalf("created without exact match: %v", err)
@@ -79,6 +91,57 @@ func TestStrictDiscoveryNoFallback(t *testing.T) {
 	}
 	if _, _, err := c.OpenStrictDesktop(ctx, "m", v1.DesktopStrictCreate{}); err == nil {
 		t.Fatal("empty requirement accepted")
+	}
+}
+
+func TestStrictDesktopReadinessRejectsUnusableHandleStates(t *testing.T) {
+	for name, setState := range map[string]func(*desktopState){
+		"closed":         func(state *desktopState) { state.closed = true },
+		"uncertain":      func(state *desktopState) { state.uncertain = true },
+		"refresh failed": func(state *desktopState) { state.refreshErr = errors.New("refresh failed") },
+		"transferring":   func(state *desktopState) { state.transferring = true },
+		"expired":        func(state *desktopState) { state.expires = time.Now().Add(-time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := openScript(t, strictRequest("isolated"))
+			setState(h.state)
+			err := h.state.ready()
+			if err == nil {
+				t.Fatal("unusable desktop handle state was accepted")
+			}
+			if name == "uncertain" && !errors.Is(err, ErrDesktopOutcomeUnknown) {
+				t.Fatalf("uncertain desktop returned %v", err)
+			}
+		})
+	}
+}
+
+func TestStrictRefreshRejectsBusyAndExpiredHandleStates(t *testing.T) {
+	for name, setState := range map[string]func(*desktopState){
+		"closed":       func(state *desktopState) { state.closed = true },
+		"transferring": func(state *desktopState) { state.transferring = true },
+		"active request": func(state *desktopState) {
+			state.active = new(v1.DesktopSession)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := openScript(t, strictRequest("isolated"))
+			setState(h.state)
+			if _, err := h.Refresh(t.Context()); err == nil {
+				t.Fatal("refresh started while the handle was busy")
+			}
+		})
+	}
+
+	request := strictRequest("isolated")
+	listed := strictSession(request)
+	listed.Control.Token = ""
+	discovery := strictOffer(request)
+	discovery.Desktops = []v1.DesktopSession{listed}
+	h, _ := openScript(t, request, desktopStep{route: strictList, reply: discovery})
+	h.state.expires = time.Now().Add(-time.Second)
+	if session, err := h.Refresh(t.Context()); err == nil || session.ID != "" {
+		t.Fatalf("expired desktop refreshed: %+v %v", session, err)
 	}
 }
 
