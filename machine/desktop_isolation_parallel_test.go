@@ -223,7 +223,7 @@ var isolationDialog = image.Rect(176, 176, 464, 304)
 const isolationEdits = 8
 
 func isolationParallel(t *testing.T, app string) {
-	g := newWorkerGuest(t)
+	g := newWorkerGuestWithTimeout(t, 3*time.Minute)
 	a := startIsolationSeat(t, g)
 	if err := a.round(false); err != nil {
 		t.Fatal(err)
@@ -251,6 +251,7 @@ func exerciseIsolationEditor(t *testing.T, g workerGuest, a *isolationSeat, app 
 	discovery, instance := discoverGuest(t, g)
 	opts := guestOptions(g.id, discovery, app)
 	opts.Info.ID = resourceName("desktop-isolation-")
+	opts.Info.ExpiresAt = time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339)
 	start := time.Now()
 	s, state, err := g.d.StartStrictGuestDesktop(g.ctx, opts, instance)
 	if err != nil {

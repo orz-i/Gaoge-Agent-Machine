@@ -27,12 +27,16 @@ type workerGuest struct {
 }
 
 func newWorkerGuest(t *testing.T) workerGuest {
+	return newWorkerGuestWithTimeout(t, 90*time.Second)
+}
+
+func newWorkerGuestWithTimeout(t *testing.T, timeout time.Duration) workerGuest {
 	t.Helper()
 	image := os.Getenv("GAM_DOCKER_DESKTOP_IMAGE")
 	if image == "" {
 		t.Skip("set GAM_DOCKER_DESKTOP_IMAGE to the private Xvfb worker image")
 	}
-	ctx, d, ws := dockerPolicyWorkspace(t)
+	ctx, d, ws := dockerPolicyWorkspaceWithTimeout(t, timeout)
 	m := dockerPolicyMachine(t, ctx, d, ContainerConfig{Workspace: ws, Image: image})
 	if err := d.Start(ctx, m.ID); err != nil {
 		t.Fatal(err)

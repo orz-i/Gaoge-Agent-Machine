@@ -17,8 +17,12 @@ import (
 // selected preloaded images. They read kernel limits rather than exhausting
 // RAM, spawning to the PID limit, filling disks, or probing host services.
 func dockerPolicyWorkspace(t *testing.T) (context.Context, *Docker, string) {
+	return dockerPolicyWorkspaceWithTimeout(t, 90*time.Second)
+}
+
+func dockerPolicyWorkspaceWithTimeout(t *testing.T, timeout time.Duration) (context.Context, *Docker, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	t.Cleanup(cancel)
 	d, err := OpenDocker(os.Getenv("GAM_DOCKER_HOST"))
 	if err != nil {
