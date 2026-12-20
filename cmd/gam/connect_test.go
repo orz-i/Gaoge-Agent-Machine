@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -499,40 +498,10 @@ func TestConnectDaemonArgsPropagateLocalListener(t *testing.T) {
 	}
 }
 
-func TestDaemonLegacySettingsAndServiceArguments(t *testing.T) {
-	// This is the argv-only format written by older GAM versions.
-	var legacy daemon.Config
-	if err := json.Unmarshal([]byte(`{
-		"Executable":"gam", "Workspace":"work dir", "StateDir":"state", "CredentialsFile":"saved.json",
-		"ExtraArgs":["--local-listen","[::1]:4321","--allow-host-desktop","--allow-insecure-http",
-		"--docker-scope","demo","--container-runtime","wslc","--image","one","--image","two",
-		"--browser-executable","browser path","--browser-origin","https://a.test","--browser-origin","https://b.test",
-		"--wslc-session","session","--wslc-workspace-vhd-bytes","67108864","--wslc-allow-unbounded-pids"]
-	}`), &legacy); err != nil {
-		t.Fatal(err)
-	}
-	opts, err := optionsFromDaemonConfig(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !opts.explicit["workspace"] || opts.localOnly || !opts.AllowInsecureHTTP || opts.LocalListen != "[::1]:4321" {
-		t.Fatalf("lost service settings: %+v", opts)
-	}
-	cfg, err := connectServerConfig(opts, legacy.Executable, strings.Repeat("t", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !cfg.AllowHostDesktop || cfg.ContainerRuntime != "wslc" || cfg.DockerScope != "demo" || !cfg.WSLCOptions.AllowUnboundedPids || cfg.WSLCOptions.Session != "session" || cfg.WSLCOptions.WorkspaceVHDBytes != 67108864 || !slices.Equal(cfg.AllowedImages, []string{"one", "two"}) || !slices.Equal(cfg.BrowserOrigins, []string{"https://a.test", "https://b.test"}) {
-		t.Fatalf("lost backend settings: %+v", cfg)
-	}
-	opts.pair = "one-time-secret"
-	saved := opts.daemonConfig(legacy.Executable, cfg.BrowserExecutable)
-	data, err := json.Marshal(saved)
-	if err != nil || bytes.Contains(data, []byte("ExtraArgs")) || bytes.Contains(data, []byte(opts.pair)) || bytes.Contains(data, []byte(cfg.Token)) {
-		t.Fatalf("unexpected saved service configuration: %s, %v", data, err)
-	}
-	if got, want := saved.ConnectArgs(), legacy.ConnectArgs(); !slices.Equal(got, want) {
-		t.Fatalf("changed service invocation: got %q, want %q", got, want)
+func TestDaemonRejectsLegacySettingsWithoutTypedRuntime(t *testing.T) {
+	legacy := daemon.Config{Executable: "gam", Workspace: "work dir", StateDir: "state", CredentialsFile: "saved.json"}
+	if _, err := optionsFromDaemonConfig(legacy); err == nil || !strings.Contains(err.Error(), "typed runtime") {
+		t.Fatalf("legacy daemon configuration was accepted: %v", err)
 	}
 }
 

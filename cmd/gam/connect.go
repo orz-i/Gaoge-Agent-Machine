@@ -70,25 +70,6 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	return opts, nil
 }
 
-// Older daemon.json files stored optional settings as ExtraArgs. Only those
-// files need decoding. Current installations already have typed lists.
-func (opts *connectOptions) loadLegacyRuntime(extra []string) error {
-	flags := flag.NewFlagSet("connect", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	opts.bindRuntimeFlags(flags)
-	if err := opts.parse(flags, extra); err != nil {
-		return err
-	}
-	if opts.emptyDesktopPolicy() {
-		return errDesktopPolicyPath
-	}
-	if opts.emptyMobilePolicy() {
-		return errMobilePolicyPath
-	}
-	opts.splitLists()
-	return nil
-}
-
 func (opts *connectOptions) splitLists() {
 	opts.AllowedImages = splitCommaValues(opts.AllowedImages)
 	opts.BrowserOrigins = splitCommaValues(opts.BrowserOrigins)

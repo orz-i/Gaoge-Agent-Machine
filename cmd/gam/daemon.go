@@ -414,11 +414,10 @@ func (opts connectOptions) daemonConfig(worker, browserExecutable string) daemon
 
 func optionsFromDaemonConfig(saved daemon.Config) (connectOptions, error) {
 	var opts connectOptions
-	if saved.Runtime != nil {
-		opts.RuntimeOptions = *saved.Runtime
-	} else if err := opts.loadLegacyRuntime(saved.ExtraArgs); err != nil {
-		return opts, err
+	if saved.Runtime == nil {
+		return opts, errors.New("saved GAM daemon configuration requires typed runtime settings")
 	}
+	opts.RuntimeOptions = *saved.Runtime
 	opts.workspace, opts.stateDir = saved.Workspace, saved.StateDir
 	opts.explicit = map[string]bool{"workspace": true, "state-dir": true}
 	opts.localOnly = saved.LocalOnly
