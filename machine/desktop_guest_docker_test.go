@@ -64,7 +64,7 @@ func guestOptions(id string, discovery v1.DesktopDiscovery, app string) StrictDe
 		},
 	}
 	return StrictDesktopOptions{
-		Info:    v1.ComputerSession{ID: "desktop-1", MachineID: id, Kind: "desktop", ExpiresAt: time.Now().Add(time.Minute).Format(time.RFC3339)},
+		Info:    v1.ComputerSession{ID: "desktop-1", MachineID: id, Kind: "desktop", ExpiresAt: time.Now().Add(5 * time.Minute).Format(time.RFC3339)},
 		Request: v1.DesktopStrictCreate{Width: 640, Height: 480, Require: profile}, Discovery: discovery,
 		Reauthorize: func(ctx context.Context) error { return ctx.Err() },
 	}
