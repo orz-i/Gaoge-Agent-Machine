@@ -255,10 +255,11 @@ func (f *strictFixture) editors(t *testing.T, ep desktopEndpoint) {
 
 type strictEditor struct {
 	*strictFixture
-	ep     desktopEndpoint
-	handle *client.StrictDesktop
-	state  v1.DesktopSession
-	frame  v1.DesktopScreenshotResult
+	ep            desktopEndpoint
+	handle        *client.StrictDesktop
+	state         v1.DesktopSession
+	frame         v1.DesktopScreenshotResult
+	lastOperation string
 }
 
 func (f *strictFixture) open(t *testing.T, ep desktopEndpoint, app string) *strictEditor {
@@ -287,7 +288,7 @@ func (s *strictEditor) observe(t *testing.T) {
 	t.Helper()
 	frame, err := s.handle.Screenshot(s.ctx, s.state.Control.Token)
 	if err != nil || frame.ObservationID == "" || frame.ObservationID == s.frame.ObservationID || frame.DisplayID != s.state.DisplayID {
-		t.Fatalf("invalid full frame or observation: %v", err)
+		t.Fatalf("invalid full frame or observation after %s: %v", s.lastOperation, err)
 	}
 	checkPNG(t, frame.PNG, 800, 600)
 	s.frame = frame
@@ -308,6 +309,7 @@ func (s *strictEditor) prepare(a v1.DesktopStrictAction) v1.DesktopStrictAction 
 
 func (s *strictEditor) act(t *testing.T, a v1.DesktopStrictAction, delivery string) {
 	t.Helper()
+	s.lastOperation = fmt.Sprintf("%s action (%s)", a.Kind, delivery)
 	before := s.frame.PNG
 	start := time.Now()
 	result, err := s.handle.Action(s.ctx, s.prepare(a))
@@ -353,6 +355,7 @@ func (s *strictEditor) transfer(t *testing.T, owner string) time.Duration {
 	stale := s.prepare(desktopType("stale"))
 	s.state.Control = v1.DesktopControl{Mode: owner, Token: grant.Token}
 	s.state.ControlOwner, s.state.ControlEpoch = owner, grant.ControlEpoch
+	s.lastOperation = "control transfer to " + owner
 	if s.ep.url != "" {
 		path := "/" + s.state.ID
 		s.rejectPost(t, s.ep, path+"/actions", stale, nil, 403)
@@ -378,6 +381,7 @@ func (s *strictEditor) edit(t *testing.T) {
 	if s.ep.url != "" {
 		s.rejectPost(t, s.ep, "/"+id+"/control", claim, nil, 403)
 	}
+	s.lastOperation = "invalid-signature control request"
 	_, err = s.handle.Control(s.ctx, claim, s.signature(t, "manual", claim.ExpectedEpoch+1))
 	checkStatus(t, err, 403)
 	s.observe(t)
@@ -419,6 +423,7 @@ func (s *strictEditor) edit(t *testing.T) {
 		line := "\n[007] No replay 禁止重放"
 		count := hub.actions.Load()
 		hub.dropAction.Store(true)
+		s.lastOperation = "action with dropped response"
 		_, err := s.handle.Action(s.ctx, s.prepare(desktopType(line)))
 		checkDesktopUnknown(t, err)
 		if hub.dropAction.Load() || hub.actions.Load() != count+1 {

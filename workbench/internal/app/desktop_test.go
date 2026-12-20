@@ -211,8 +211,8 @@ func TestDesktopLegacyAndListedSessionsAreNotAuthority(t *testing.T) {
 		t.Fatal("implicit desktop request")
 	}
 	legacyState := f.apply(t, "discover")
-	if !legacyState.Loaded || len(legacyState.Capabilities)+len(legacyState.Sessions) != 0 {
-		t.Fatal("legacy desktop bit or session treated as negotiated")
+	if legacyState.Loaded || len(legacyState.Capabilities)+len(legacyState.Sessions) != 0 {
+		t.Fatal("incompatible legacy discovery response was accepted")
 	}
 	f.reject(t, "open", "")
 	f.SelectMachine("m-1")

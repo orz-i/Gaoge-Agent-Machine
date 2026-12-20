@@ -184,6 +184,31 @@ func TestPolicyRequiresPrivateRegularFileOutsideWorkspace(t *testing.T) {
 	}
 }
 
+func TestOpenPrivateFilePinsRequiredPolicySource(t *testing.T) {
+	workspace := t.TempDir()
+	if _, err := OpenPrivateFile("", workspace); err == nil {
+		t.Fatal("empty private policy path accepted")
+	}
+	path := filepath.Join(t.TempDir(), "private", "policy.json")
+	writePolicy(t, path, readOnlyPolicy)
+	source, err := OpenPrivateFile(path, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLocation(path, workspace); err != nil {
+		t.Fatalf("outside policy location rejected: %v", err)
+	}
+	data, err := source.ReadRaw()
+	if err != nil || string(data) != readOnlyPolicy {
+		t.Fatalf("private policy read: %q %v", data, err)
+	}
+	inside := filepath.Join(workspace, "private", "policy.json")
+	writePolicy(t, inside, readOnlyPolicy)
+	if err := CheckLocation(inside, workspace); !errors.Is(err, errInWorkspace) {
+		t.Fatalf("workspace policy location: %v", err)
+	}
+}
+
 func TestPolicyUnixAliasesAndPermissionChanges(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permissions and symbolic links")

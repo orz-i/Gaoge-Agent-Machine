@@ -5,7 +5,18 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/machine"
 )
+
+func TestEvidenceLostErrorKeepsStrictSurfaceKind(t *testing.T) {
+	if err := evidenceLostError("desktop"); !errors.Is(err, machine.ErrDesktopEvidenceLost) {
+		t.Fatalf("desktop evidence error = %v", err)
+	}
+	if err := evidenceLostError("mobile"); !errors.Is(err, machine.ErrMobileEvidenceLost) {
+		t.Fatalf("mobile evidence error = %v", err)
+	}
+}
 
 func TestComputerConcurrentAdmissionLimits(t *testing.T) {
 	s := newLocalTestServer(t)

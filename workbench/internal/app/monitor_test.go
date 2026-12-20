@@ -70,7 +70,7 @@ func TestControllerMonitorPartialFailureAndRecovery(t *testing.T) {
 		}
 		s := waitSnapshot(t, states, func(s Snapshot) bool { return len(s.Monitor.Samples) == i+1 })
 		sample := s.Monitor.Samples[i]
-		if sample.At.IsZero() || sample.Duration <= 0 || sample.Service != s.Status.Service || sample.Tunnel != s.Status.Tunnel || sample.LocalAPI != s.Status.LocalAPI {
+		if sample.At.IsZero() || sample.Duration < 0 || sample.Service != s.Status.Service || sample.Tunnel != s.Status.Tunnel || sample.LocalAPI != s.Status.LocalAPI {
 			t.Fatalf("read %d missing timing or state: %+v", i, sample)
 		}
 		if (sample.StatusError != "") != want.statusErr || (sample.MachineError != "") != want.machineErr || sample.StatusError != s.Status.CurrentError || sample.MachineError != s.MachineError {

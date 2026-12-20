@@ -93,7 +93,7 @@ func TestQualityTestRequiresOfflineAPIRaceOutsideRootCoverage(t *testing.T) {
 		t.Fatalf("skipped protocol contract did not block test: %v", err)
 	}
 	// Historical worktrees may predate today's protocol contracts.
-	base, err := r.testAt(r.root, "base-")
+	base, err := r.testAt(r.root, "base-", false)
 	if err != nil || base != counts {
 		t.Fatalf("baseline coverage depends on the standalone API run: %+v, %v", base, err)
 	}

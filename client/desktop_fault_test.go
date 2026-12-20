@@ -94,6 +94,57 @@ func TestStrictDiscoveryNoFallback(t *testing.T) {
 	}
 }
 
+func TestStrictDesktopReadinessRejectsUnusableHandleStates(t *testing.T) {
+	for name, setState := range map[string]func(*desktopState){
+		"closed":         func(state *desktopState) { state.closed = true },
+		"uncertain":      func(state *desktopState) { state.uncertain = true },
+		"refresh failed": func(state *desktopState) { state.refreshErr = errors.New("refresh failed") },
+		"transferring":   func(state *desktopState) { state.transferring = true },
+		"expired":        func(state *desktopState) { state.expires = time.Now().Add(-time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := openScript(t, strictRequest("isolated"))
+			setState(h.state)
+			err := h.state.ready()
+			if err == nil {
+				t.Fatal("unusable desktop handle state was accepted")
+			}
+			if name == "uncertain" && !errors.Is(err, ErrDesktopOutcomeUnknown) {
+				t.Fatalf("uncertain desktop returned %v", err)
+			}
+		})
+	}
+}
+
+func TestStrictRefreshRejectsBusyAndExpiredHandleStates(t *testing.T) {
+	for name, setState := range map[string]func(*desktopState){
+		"closed":       func(state *desktopState) { state.closed = true },
+		"transferring": func(state *desktopState) { state.transferring = true },
+		"active request": func(state *desktopState) {
+			state.active = new(v1.DesktopSession)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := openScript(t, strictRequest("isolated"))
+			setState(h.state)
+			if _, err := h.Refresh(t.Context()); err == nil {
+				t.Fatal("refresh started while the handle was busy")
+			}
+		})
+	}
+
+	request := strictRequest("isolated")
+	listed := strictSession(request)
+	listed.Control.Token = ""
+	discovery := strictOffer(request)
+	discovery.Desktops = []v1.DesktopSession{listed}
+	h, _ := openScript(t, request, desktopStep{route: strictList, reply: discovery})
+	h.state.expires = time.Now().Add(-time.Second)
+	if session, err := h.Refresh(t.Context()); err == nil || session.ID != "" {
+		t.Fatalf("expired desktop refreshed: %+v %v", session, err)
+	}
+}
+
 func TestStrictCreationRejectsTamperingWithoutDelete(t *testing.T) {
 	t.Parallel()
 	req := strictRequest("isolated")

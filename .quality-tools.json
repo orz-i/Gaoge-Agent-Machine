@@ -1,5 +1,5 @@
 {
-  "go": "go1.27.4",
+  "go": "go1.27.5",
   "goMinimum": "go1.26.11",
   "goTools": {
     "golangci-lint": {"module": "github.com/golangci/golangci-lint/v2/cmd/golangci-lint", "version": "v2.14.0"},

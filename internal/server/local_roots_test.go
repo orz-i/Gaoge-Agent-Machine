@@ -300,6 +300,40 @@ func TestLocalRootsPersistenceAndGracefulMissingSkip(t *testing.T) {
 	}
 }
 
+func TestRestoreLocalRootValidatesAndNormalizesSavedEntries(t *testing.T) {
+	defaultWS := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	extraDir := filepath.Join(t.TempDir(), "restored-root")
+	if err := os.MkdirAll(extraDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv, _, _ := startLocalRootTestFixture(t, defaultWS, stateDir)
+	if srv.localRoots == nil {
+		srv.localRoots = make(map[string]*localRootEntry)
+	}
+	seenPaths := []string{srv.defaultLocalRoot().Path}
+
+	if _, loaded := srv.restoreLocalRoot(v1.LocalRoot{ID: "invalid", Path: extraDir}, seenPaths); loaded {
+		t.Fatal("saved root with invalid ID was restored")
+	}
+	if _, loaded := srv.restoreLocalRoot(v1.LocalRoot{ID: "local-root-0000000000000001", Path: defaultWS}, seenPaths); loaded {
+		t.Fatal("saved root duplicated the default path")
+	}
+
+	id := "local-root-0000000000000002"
+	path, loaded := srv.restoreLocalRoot(v1.LocalRoot{ID: id, Path: extraDir}, seenPaths)
+	if !loaded || path == "" {
+		t.Fatalf("valid saved root was not restored: path=%q loaded=%t", path, loaded)
+	}
+	restored := srv.localRoots[id].meta
+	if restored.Name != "restored-root" || restored.Path != path || restored.CreatedAt.IsZero() || restored.Default {
+		t.Fatalf("saved root defaults were not normalized: %+v", restored)
+	}
+	if _, loaded := srv.restoreLocalRoot(v1.LocalRoot{ID: id, Path: defaultWS}, seenPaths); loaded {
+		t.Fatal("duplicate saved root ID was restored")
+	}
+}
+
 func TestLocalRootsSecurityBoundariesIdempotencyAndRemoval(t *testing.T) {
 	parentDir := t.TempDir()
 	defaultWS := filepath.Join(parentDir, "default-ws")
