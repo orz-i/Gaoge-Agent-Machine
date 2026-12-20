@@ -26,7 +26,7 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 
 func runDaemonWithManager(ctx context.Context, args []string, stdout, stderr io.Writer, manager *daemon.Manager) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(stdout, "usage: gam daemon install [--local-only] [connect options] | <start|stop|restart|uninstall> | status [--json]\nControl and status use the saved service configuration. Install with --desktop-policy-file= to clear the path and restore legacy rules.")
+		_, err := fmt.Fprintln(stdout, "usage: gam daemon install [--local-only] [connect options] | <start|stop|restart|uninstall> | status [--json]\nControl and status use the saved service configuration. Install with --desktop-policy-file= to clear the path and disable host desktop access.")
 		return err
 	}
 	action := args[0]

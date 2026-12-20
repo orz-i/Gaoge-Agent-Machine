@@ -62,7 +62,7 @@ try {
     $skipTests = '^TestRemote(Acceptance|DesktopAcceptance|DockerNode)$'
     if ($env:GAM_DOCKER_DESKTOP_IMAGE) {
         $driver = '^TestDockerDesktop(Worker.*|Strict.*)$'
-        $service = '^TestStrictDesktop(Service|LegacyServer)$'
+        $service = '^TestStrictDesktopService$'
         $remote = '^TestRemoteDesktopAcceptanceFixture$'
         $parallel = '^TestDockerDesktopIsolationParallel$'
         $skipTests = "$skipTests|$driver|$service|$remote|$parallel"

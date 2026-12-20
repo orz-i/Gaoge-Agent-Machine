@@ -29,12 +29,27 @@ func TestStrictDiscoveryNoFallback(t *testing.T) {
 	old := strictSession(req)
 	old.Bound = nil
 	legacy := map[string]any{"desktops": []v1.DesktopSession{old}}
+	for name, response := range map[string]any{
+		"legacy list": legacy, "legacy empty list": `{"desktops":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			step := desktopStep{route: strictList, reply: response}
+			c := desktopScript(t, step)
+			if _, err := c.DiscoverDesktops(ctx, "m"); err == nil {
+				t.Fatal("accepted a discovery response without capabilities")
+			}
+			c = desktopScript(t, step)
+			if h, _, err := c.OpenStrictDesktop(ctx, "m", req); h != nil || err == nil {
+				t.Fatalf("opened a desktop from an incompatible discovery response: %v", err)
+			}
+		})
+	}
 	first, second := req.Require, req.Require
 	first.Actions, second.Actions = first.Actions[:1], second.Actions[1:]
 	split := strictOffer(req)
 	split.Capabilities = []v1.DesktopProfile{first, second}
 	for name, response := range map[string]any{
-		"legacy": legacy, "legacy empty": `{"desktops":[]}`, "empty offers": `{"desktops":[],"capabilities":[]}`, "split": split,
+		"empty offers": `{"desktops":[],"capabilities":[]}`, "split": split,
 	} {
 		t.Run(name, func(t *testing.T) {
 			step := desktopStep{route: strictList, reply: response}
@@ -42,9 +57,6 @@ func TestStrictDiscoveryNoFallback(t *testing.T) {
 			d, err := c.DiscoverDesktops(ctx, "m")
 			if err != nil || !errors.Is(d.Match(req), v1.ErrCapabilityUnavailable) {
 				t.Fatalf("discovery = %+v, %v", d, err)
-			}
-			if name == "legacy" && (len(d.Desktops) != 1 || d.Desktops[0].Control.Token != "") {
-				t.Fatalf("unredacted legacy list %+v", d)
 			}
 			if h, _, err := c.OpenStrictDesktop(ctx, "m", req); h != nil || !errors.Is(err, v1.ErrCapabilityUnavailable) {
 				t.Fatalf("created without exact match: %v", err)

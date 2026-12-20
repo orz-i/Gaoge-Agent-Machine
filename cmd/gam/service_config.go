@@ -56,7 +56,7 @@ func (cfg *serviceConfig) bindFlags(flags *flag.FlagSet) {
 	flags.StringVar(&cfg.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.BoolVar(&cfg.DisableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
 	flags.BoolVar(&cfg.AllowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive host desktop (Windows or macOS 14+)")
-	bindPolicyFileFlag(flags, "desktop-policy-file", "desktop", "private desktop policy `file` outside the workspace (explicit grants including legacy)", &cfg.DesktopPolicyFile)
+	bindPolicyFileFlag(flags, "desktop-policy-file", "desktop", "private desktop policy `file` outside the workspace (explicit negotiated grants)", &cfg.DesktopPolicyFile)
 	flags.BoolVar(&cfg.AllowAndroid, "allow-android", false, "enable strict Android mobile backend (requires --mobile-policy-file)")
 	flags.StringVar(&cfg.ADBExecutable, "adb-executable", "", "optional explicit adb executable path")
 	flags.StringVar(&cfg.AndroidAgentJAR, "android-agent-jar", "", "optional explicit Android agent JAR path")

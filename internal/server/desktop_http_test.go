@@ -25,7 +25,9 @@ func TestStrictDesktopReadOnlyAndTargeted(t *testing.T) {
 			if err != nil || len(d.Capabilities) != 1 || d.Capabilities[0].InputPolicy != policy || len(d.Displays) != 1 || f.starts.Load() != 0 {
 				t.Fatalf("purpose-filtered discovery: %+v %v", d, err)
 			}
-			desktopRejectionBody(t, f.request("POST", localDesktops, nil, nil), 403, "denied")
+			if w := f.request("POST", localDesktops, nil, nil); w.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("unversioned creation route remains available: HTTP %d", w.Code)
+			}
 			h, info := f.open(t, policy)
 			base, token := localDesktops+"/"+info.ID, info.Control.Token
 			f.rejectSockets(t, base)

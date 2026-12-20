@@ -60,7 +60,7 @@ func TestDesktopNegotiationFourPolicies(t *testing.T) {
 func TestAPIGateRequiresStrictDesktopContractsInV1(t *testing.T) {
 	for _, test := range []string{
 		"TestDesktopNegotiationFourPolicies/isolated", "TestDesktopOneCandidateExactArgumentsAndAllowlist",
-		"TestDesktopContentDigestChecksTransmittedBytes", "TestDesktopLegacyCreateRejectsNegotiation",
+		"TestDesktopContentDigestChecksTransmittedBytes",
 		"TestDesktopStrictCreateRejectsAmbiguousWire", "TestDesktopStrictActionPresenceAndText",
 		"TestDesktopControlChecksCredentialsAndRotation", "TestDesktopErrorNeverAuthorizesRetry",
 		"TestNegotiatedDesktopWireMatchesSchema", "TestDesktopNegotiatedSessionSchema",

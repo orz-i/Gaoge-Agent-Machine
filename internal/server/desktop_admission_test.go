@@ -38,8 +38,13 @@ func TestStrictDesktopRequiresPolicyBeforeDiscovery(t *testing.T) {
 		w := f.request("GET", "/v1/machines/"+mid+"/desktops?include=capabilities", nil, nil)
 		desktopRejectionBody(t, w, http.StatusForbidden, "denied")
 		req := desktopRequirement(purpose)
-		if _, _, err := f.api.OpenStrictDesktop(ctx, mid, req); !errors.Is(err, v1.ErrCapabilityUnavailable) {
-			t.Fatalf("SDK opened %s without a policy: %v", mid, err)
+		if _, _, err := f.api.OpenStrictDesktop(ctx, mid, req); err == nil {
+			t.Fatalf("SDK opened %s without a policy", mid)
+		} else {
+			var apiErr *client.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+				t.Fatalf("SDK request without a policy returned %v, want HTTP 403", err)
+			}
 		}
 	}
 	if f.queries.Load()+f.starts.Load() != 0 {
@@ -147,10 +152,11 @@ func TestStrictDesktopPurposeAndSingleCandidate(t *testing.T) {
 	if err := os.Remove(f.file); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{localDesktops, localDesktops + "?include=capabilities"} {
-		desktopRejectionBody(t, f.request("GET", path, nil, nil), 403, "denied")
+	desktopRejectionBody(t, f.request("GET", localDesktops, nil, nil), 400, "invalid_request")
+	desktopRejectionBody(t, f.request("GET", localDesktops+"?include=capabilities", nil, nil), 403, "denied")
+	if w := f.request("POST", localDesktops, nil, nil); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unversioned creation route remains available: HTTP %d", w.Code)
 	}
-	desktopRejectionBody(t, f.request("POST", localDesktops, nil, nil), 403, "denied")
 	if f.starts.Load() != 0 {
 		t.Fatal("started an unauthorized desktop")
 	}

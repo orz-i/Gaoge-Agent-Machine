@@ -158,11 +158,11 @@ func (d *strictTestDriver) Close() error {
 
 type strictFixture struct {
 	*Server
-	api                                         *client.Client
-	url, file                                   string
-	key                                         ed25519.PrivateKey
-	driver                                      *strictTestDriver
-	offers                                      []v1.DesktopProfile
+	api             *client.Client
+	url, file       string
+	key             ed25519.PrivateKey
+	driver          *strictTestDriver
+	offers          []v1.DesktopProfile
 	queries, starts atomic.Int32
 }
 
@@ -322,7 +322,7 @@ func (f *strictFixture) rejectSockets(t *testing.T, path string) {
 	if conn != nil {
 		defer closeServerTestResource(t, conn)
 	}
-	if conn != nil || !errors.Is(err, websocket.ErrBadHandshake) || response == nil || response.StatusCode != http.StatusConflict {
+	if conn != nil || !errors.Is(err, websocket.ErrBadHandshake) || response == nil || response.StatusCode != http.StatusNotFound {
 		t.Fatalf("direct WS: %v, %v", response, err)
 	}
 	stream := newMemoryPreviewConn(t)

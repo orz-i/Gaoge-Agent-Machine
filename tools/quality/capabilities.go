@@ -106,21 +106,17 @@ func requiredHostTests(goos string) []string {
 		machine + "TestDockerScopeEngine",
 		machine + "TestDockerTerminalInputDoesNotBlockLease",
 		machine + "TestDockerTerminalLease",
-		machine + "TestDockerDesktopFixture",
-		machine + "TestDockerDesktopLegacyTextTakeover",
-		machine + "TestDockerDesktopLegacyManualDisconnect",
 		browser + "TestBrowserAcceptance",
 		browser + "TestBrowserLiveEngine",
 		integration + "TestServerProcess",
 		integration + "TestRemoteService",
 		integration + "TestRemoteAcceptanceFixture",
 		integration + "TestBrowserService",
-		integration + "TestDesktopService",
 	}
 	if goos == "windows" {
 		required = append(required, browser+"TestBrowserEndsWithTerminatedOwner", integration+"TestServeConsoleClose")
 	}
-	return append(required, withCases(machine+"TestDockerDesktopLegacyIdleEditorLoss", "exit", "stall", "worker", "held-key")...)
+	return required
 }
 
 func checkAcceptanceReport(input string, required []string) error {

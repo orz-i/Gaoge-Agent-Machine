@@ -34,7 +34,7 @@ go vet ./...
 skip_tests='^TestRemote(Acceptance|DesktopAcceptance|DockerNode)$'
 if [ -n "${GAM_DOCKER_DESKTOP_IMAGE:-}" ]; then
   driver='^TestDockerDesktop(Worker.*|Strict.*)$'
-  service='^TestStrictDesktop(Service|LegacyServer)$'
+  service='^TestStrictDesktopService$'
   remote='^TestRemoteDesktopAcceptanceFixture$'
   parallel='^TestDockerDesktopIsolationParallel$'
   skip_tests="$skip_tests|$driver|$service|$remote|$parallel"
