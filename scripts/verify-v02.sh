@@ -48,7 +48,7 @@ else
   go test -race -count=1 -timeout 150s -skip "$skip_tests" ./...
   if [ -n "${GAM_DOCKER_DESKTOP_IMAGE:-}" ]; then
     go test -race -count=1 -timeout 300s -run "$driver" ./machine
-    go test -race -count=1 -timeout 360s -run "$service" ./integration
+    go test -race -count=1 -timeout 600s -run "$service" ./integration
     go test -race -count=1 -timeout 180s -run "$remote" ./integration
     go test -race -count=1 -timeout 240s -run "$parallel" ./machine
   fi

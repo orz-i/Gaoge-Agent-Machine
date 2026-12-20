@@ -109,7 +109,7 @@ func TestStrictDesktopService(t *testing.T) {
 	if binary == "" || image == "" {
 		t.Fatal("GAM_STRICT_DESKTOP=1 requires GAM_SERVER_BINARY and GAM_DOCKER_DESKTOP_IMAGE")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

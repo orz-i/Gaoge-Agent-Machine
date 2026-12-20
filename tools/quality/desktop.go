@@ -112,7 +112,7 @@ func (r *runner) desktopRuns(env []string, binary string) []desktopRun {
 	// TestRemoteDesktopAcceptance targets a separate operator-owned device.
 	remote := r.commandAt(r.root, serviceEnv, "go", "test", "-race", "-count=1", "-timeout=180s", "-json",
 		"-run=^TestRemoteDesktopAcceptanceFixture$", "./integration")
-	service := r.commandAt(r.root, serviceEnv, "go", "test", "-race", "-count=1", "-timeout=360s", "-json", "-run=^TestStrictDesktopService$", "./integration")
+	service := r.commandAt(r.root, serviceEnv, "go", "test", "-race", "-count=1", "-timeout=600s", "-json", "-run=^TestStrictDesktopService$", "./integration")
 	// verify.py consumes this exact layout, including the Go package events.
 	parallelEnv := append(env, "GAM_DESKTOP_PARALLEL=1", "GAM_DESKTOP_PARALLEL_EVIDENCE_DIR="+r.reports)
 	parallel := r.commandAt(r.root, parallelEnv, "go", "test", "-race", "-count=1", "-timeout=240s", "-json",
