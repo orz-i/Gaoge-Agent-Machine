@@ -7,8 +7,8 @@ toolchain go1.27.5
 require (
 	github.com/egoist/mygo v1.0.0-beta.9
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
-	github.com/orz-i/Gaoge-Agent-Machine v0.0.0
-	github.com/orz-i/Gaoge-Agent-Machine/api v0.0.0
+	github.com/orz-i/Gaoge-Agent-Machine v0.3.0-rc.3.0.20261221131333-377a90fd6ef0
+	github.com/orz-i/Gaoge-Agent-Machine/api v0.0.0-20261221131313-75b47ce6ca8c
 	golang.org/x/sys v0.50.0
 )
 
