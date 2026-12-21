@@ -26,7 +26,7 @@ func TestQueryWithOutputAcrossExit(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := writeJSON(filepath.Join(dir, "request.json"), operationRecord{MachineID: "local"}); err != nil {
+	if err := writeJSON(filepath.Join(dir, "request.json"), operationRecord{MachineID: "local", Request: OperationRequest{Commands: []Command{{Args: []string{"echo", "ok"}}}}}); err != nil {
 		t.Fatal(err)
 	}
 	write := func(state OperationState, stdout, stderr string) {
