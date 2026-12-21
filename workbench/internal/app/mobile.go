@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -13,13 +12,8 @@ import (
 
 type mobileManager struct {
 	*Controller
-	next    uint64
-	lease   mobileLease
-	cancel  context.CancelFunc
-	reading bool
-	discard bool
-	expiry  *time.Timer
-	workers sync.WaitGroup
+	deviceTasks
+	lease mobileLease
 }
 
 type mobileLease struct {
@@ -126,29 +120,20 @@ func (m *mobileManager) submit(cmd MobileCommand, authorization string, input *M
 		m.mu.Unlock()
 		return err
 	}
-	ctx, cancel := context.WithTimeout(m.selectionCtx, 30*time.Second)
-	m.cancel = cancel
-	m.reading, m.discard = cmd.Kind == "preview" || j.state.Active.Bound.Observes(cmd.Kind), false
+	generation, launch := m.beginLocked(m.selectionCtx, cmd.Kind == "preview" || j.state.Active.Bound.Observes(cmd.Kind))
 	m.lease.observation, j.lease.observation = "", ""
 	m.lease.hasFrame, j.lease.hasFrame = false, false
-	m.next++
-	j.state.Generation = m.next
+	j.state.Generation = generation
 	if !j.state.Previewing {
 		j.state.clearObservation()
 	}
 	j.state.Previewing = cmd.Kind == "preview"
 	j.state.Action = ActionState{Busy: true, Message: "正在请求移动设备服务…"}
 	m.state.Mobile = j.state
-	m.workers.Add(1)
 	snapshot := m.changedLocked()
 	m.mu.Unlock()
 	m.publish(snapshot)
-	go func() {
-		defer m.workers.Done()
-		defer cancel()
-		err := j.run(ctx, authorization)
-		m.finish(j, err)
-	}()
+	launch(func(ctx context.Context) { m.finish(j, j.run(ctx, authorization)) })
 	return nil
 }
 
@@ -159,7 +144,7 @@ func (m *mobileManager) finish(j *mobileJob, err error) {
 		j.retire(err)
 		return
 	}
-	m.cancel, m.reading = nil, false
+	m.finishedLocked()
 	if m.discard {
 		j.state = m.state.Mobile
 		j.lease.observation, j.lease.hasFrame = "", false
@@ -187,10 +172,7 @@ func (m *mobileManager) finish(j *mobileJob, err error) {
 }
 
 func (m *mobileManager) setExpiryLocked(handle *client.StrictMobile, expires time.Time) {
-	if m.expiry != nil {
-		m.expiry.Stop()
-		m.expiry = nil
-	}
+	m.stopExpiryLocked()
 	if handle == nil {
 		return
 	}
@@ -210,13 +192,12 @@ func (m *mobileManager) setExpiryLocked(handle *client.StrictMobile, expires tim
 }
 
 func (m *mobileManager) resetLocked() {
-	m.setExpiryLocked(nil, time.Time{})
-	if m.cancel != nil {
-		m.cancel()
-	} else if m.lease.handle != nil {
-		m.workers.Go(m.lease.dispose)
+	var dispose func()
+	if m.lease.handle != nil {
+		dispose = m.lease.dispose
 	}
-	m.cancel, m.reading, m.lease = nil, false, mobileLease{}
+	m.resetTasksLocked(dispose)
+	m.lease = mobileLease{}
 	m.state.Mobile = MobileState{}
 }
 
@@ -252,10 +233,7 @@ func (m *mobileManager) hide() {
 }
 
 func (m *mobileManager) clearReadLocked() {
-	if m.reading {
-		m.discard = true
-		m.cancel()
-	}
+	m.discardReadLocked()
 	m.lease.observation, m.lease.hasFrame = "", false
 	m.state.Mobile.clearObservation()
 }
