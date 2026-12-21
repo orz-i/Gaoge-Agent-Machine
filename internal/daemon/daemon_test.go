@@ -114,7 +114,7 @@ func TestQuoteWindowsArgumentEscapesTrailingBackslashes(t *testing.T) {
 func installedConfig(t *testing.T, root string) Config {
 	t.Helper()
 	c := testConfig(root)
-	if err := os.MkdirAll(c.Workspace, 0700); err != nil {
+	if err := os.MkdirAll(c.Workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -332,7 +332,7 @@ func TestManagerWindowsControlsOnlyDirectManagedGAMTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Config{Executable: filepath.Join(root, "gam.exe"), Workspace: filepath.Join(root, "workspace"), StateDir: stateDir, LocalOnly: true, Runtime: &RuntimeOptions{LocalListen: "127.0.0.1:0"}}
-	if err := os.MkdirAll(c.Workspace, 0700); err != nil {
+	if err := os.MkdirAll(c.Workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	stateQueries := 0

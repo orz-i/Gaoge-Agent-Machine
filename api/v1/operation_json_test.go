@@ -2,9 +2,10 @@ package v1_test
 
 import (
 	"encoding/json"
-	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"strings"
 	"testing"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 func TestOperationRevisionTwo(t *testing.T) {

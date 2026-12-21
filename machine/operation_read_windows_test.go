@@ -60,8 +60,9 @@ func BenchmarkWindowsReadFileShared(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			var record any = OperationReceipt{ID: "op", State: OperationSucceeded}
 			if tc.input > 0 {
-				record = operationRecord{Request: OperationRequest{Commands: []Command{{Args: []string{"cat"}}},
-					Input: bytes.Repeat([]byte{'x'}, tc.input),
+				record = operationRecord{Request: OperationRequest{
+					Commands: []Command{{Args: []string{"cat"}}},
+					Input:    bytes.Repeat([]byte{'x'}, tc.input),
 				}}
 			}
 			data, err := json.Marshal(record)

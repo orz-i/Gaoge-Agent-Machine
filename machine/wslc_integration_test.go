@@ -143,14 +143,15 @@ func TestWSLCGuestLifecycleFilesOperationsAndPTY(t *testing.T) {
 
 	// 2. Durable Operation: verify PR_SET_NO_NEW_PRIVS, CapEff=0, Seccomp=2,
 	// --network none, non-zero exit, dedupe & conflict. PID isolation is explicitly unsupported.
-	secReq := machine.OperationRequest{Commands: []machine.Command{{
-		Args: []string{"/bin/sh", "-c", `
+	secReq := machine.OperationRequest{
+		Commands: []machine.Command{{
+			Args: []string{"/bin/sh", "-c", `
 grep -E "^(CapEff|NoNewPrivs|Seccomp):" /proc/self/status
 echo "ROUTES=$(ip route | wc -l)"
 printf "err-diag" >&2
 exit 7
 `},
-	}},
+		}},
 	}
 	rec, err := w.SubmitOperation(ctx, info.ID, "wslc-sec-check", secReq)
 	if err != nil {

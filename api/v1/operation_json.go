@@ -82,31 +82,51 @@ func (r *OperationRequest) UnmarshalJSON(raw []byte) error {
 		return errors.Join(ErrInvalidOperationRequest, errors.New("commands must contain 1..16 commands"))
 	}
 	for _, v := range cmds {
-		cf, e := operationObject(v, "args", "dir")
+		c, e := decodeOperationCommand(v)
 		if e != nil {
 			return e
 		}
-		var args []*string
-		if e = json.Unmarshal(cf["args"], &args); e != nil {
-			return e
-		}
-		c := Command{Dir: "."}
-		for _, arg := range args {
-			if arg == nil {
-				return errors.New("null argument")
-			}
-			c.Args = append(c.Args, *arg)
-		}
-		if dir := cf["dir"]; dir != nil {
-			if e = json.Unmarshal(dir, &c.Dir); e != nil {
-				return e
-			}
-			if c.Dir == "" {
-				c.Dir = "."
-			}
-		}
 		out.Commands = append(out.Commands, c)
 	}
+	if err = decodeOperationOptions(f, &out); err != nil {
+		return err
+	}
+	if _, err = OperationCommands(out); err != nil {
+		return errors.Join(ErrInvalidOperationRequest, err)
+	}
+	*r = out
+	return nil
+}
+
+func decodeOperationCommand(v json.RawMessage) (Command, error) {
+	cf, e := operationObject(v, "args", "dir")
+	if e != nil {
+		return Command{}, e
+	}
+	var args []*string
+	if e = json.Unmarshal(cf["args"], &args); e != nil {
+		return Command{}, e
+	}
+	c := Command{Dir: "."}
+	for _, arg := range args {
+		if arg == nil {
+			return Command{}, errors.New("null argument")
+		}
+		c.Args = append(c.Args, *arg)
+	}
+	if dir := cf["dir"]; dir != nil {
+		if e = json.Unmarshal(dir, &c.Dir); e != nil {
+			return Command{}, e
+		}
+		if c.Dir == "" {
+			c.Dir = "."
+		}
+	}
+	return c, nil
+}
+
+func decodeOperationOptions(f map[string]json.RawMessage, out *OperationRequest) error {
+	var err error
 	if v := f["input"]; v != nil {
 		var input string
 		if err = json.Unmarshal(v, &input); err != nil {
@@ -126,9 +146,5 @@ func (r *OperationRequest) UnmarshalJSON(raw []byte) error {
 			return err
 		}
 	}
-	if _, err = OperationCommands(out); err != nil {
-		return errors.Join(ErrInvalidOperationRequest, err)
-	}
-	*r = out
 	return nil
 }

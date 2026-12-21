@@ -3,12 +3,13 @@ package client
 import (
 	"context"
 	"encoding/json"
-	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 )
 
 func TestHealthPublicAndBounded(t *testing.T) {
@@ -17,13 +18,16 @@ func TestHealthPublicAndBounded(t *testing.T) {
 		ok   bool
 	}{
 		{`{"status":"ok","os":"linux","arch":"amd64","defaultShell":"sh"}`, true},
-		{`{"status":"ok"}`, false}, {strings.Repeat("x", 16<<10+1), false},
+		{`{"status":"ok"}`, false},
+		{strings.Repeat("x", 16<<10+1), false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/healthz" || r.Header.Get("Authorization") != "" {
 				t.Error("health sent a credential or used a private route")
 			}
-			_, _ = w.Write([]byte(tc.body))
+			if _, err := w.Write([]byte(tc.body)); err != nil {
+				t.Error(err)
+			}
 		}))
 		c, err := New(srv.URL, "secret")
 		if err != nil {
@@ -48,7 +52,9 @@ func TestShutdownIsFencedByVerifiedInstance(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v1/management/status":
-			_ = json.NewEncoder(w).Encode(live)
+			if err := json.NewEncoder(w).Encode(live); err != nil {
+				t.Error(err)
+			}
 		case "/v1/management/shutdown":
 			if r.Method != "POST" || r.Header.Get("X-GAM-Instance-ID") != "instance" || r.Header.Get("X-GAM-PID") != "123" || r.Header.Get("X-GAM-Started-At") != now.Format(time.RFC3339Nano) {
 				t.Error("shutdown missing verified identity")

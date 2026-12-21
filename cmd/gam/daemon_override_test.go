@@ -1,13 +1,14 @@
 package main
 
 import (
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 )
 
 func TestDaemonInstallOverridesOnlyExplicitFields(t *testing.T) {
@@ -21,15 +22,21 @@ func TestDaemonInstallOverridesOnlyExplicitFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := daemon.Config{Executable: exe, Workspace: ws, StateDir: filepath.Join(root, "state"), CredentialsFile: credential, LocalOnly: true,
-		Runtime: &daemon.RuntimeOptions{LocalListen: "127.0.0.1:44001", ContainerRuntime: "docker", DockerScope: "private-scope", DockerHost: "upstream", AllowedImages: []string{"image-a", "image-b"},
-			BrowserExecutable: exe, BrowserOrigins: []string{"https://old.test"}, AllowInsecureHTTP: true}}
+	cfg := daemon.Config{
+		Executable: exe, Workspace: ws, StateDir: filepath.Join(root, "state"), CredentialsFile: credential, LocalOnly: true,
+		Runtime: &daemon.RuntimeOptions{
+			LocalListen: "127.0.0.1:44001", ContainerRuntime: "docker", DockerScope: "private-scope", DockerHost: "upstream", AllowedImages: []string{"image-a", "image-b"},
+			BrowserExecutable: exe, BrowserOrigins: []string{"https://old.test"}, AllowInsecureHTTP: true,
+		},
+	}
 	if err := manager.Install(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	freshWorkspace := t.TempDir()
-	opts, _, err := loadDaemonRuntimeOptions("install", []string{"--workspace", freshWorkspace, "--image", "new-a", "--image", "new-b,new-c",
-		"--docker-host=", "--allow-insecure-http=false", "--browser-origin="}, io.Discard, &manager)
+	opts, _, err := loadDaemonRuntimeOptions("install", []string{
+		"--workspace", freshWorkspace, "--image", "new-a", "--image", "new-b,new-c",
+		"--docker-host=", "--allow-insecure-http=false", "--browser-origin=",
+	}, io.Discard, &manager)
 	if err != nil {
 		t.Fatal(err)
 	}

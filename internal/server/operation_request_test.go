@@ -80,7 +80,9 @@ func TestOperationRequestHTTPValidation(t *testing.T) {
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
 			var detail v1.Error
-			if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || w.Code != 400 || detail.Code != "invalid_request" && !(len(req.Commands) == 2 && len(req.Commands[1].Args) == 0 && detail.Code == "invalid_json") {
+			err = json.Unmarshal(w.Body.Bytes(), &detail)
+			structurallyInvalid := len(req.Commands) == 2 && len(req.Commands[1].Args) == 0 && detail.Code == "invalid_json"
+			if err != nil || w.Code != 400 || (detail.Code != "invalid_request" && !structurallyInvalid) {
 				t.Fatalf("request %+v: HTTP %d %s, %v", req, w.Code, w.Body.String(), err)
 			}
 		}
