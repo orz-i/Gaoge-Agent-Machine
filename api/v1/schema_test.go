@@ -225,7 +225,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.Command{Args: []string{"echo", "hi"}, Dir: "sub"},
 		v1.TerminalSize{Rows: 24, Cols: 80},
 		v1.ProcessResult{StartedAt: now, FinishedAt: now, ExitCode: 0, Cancelled: false},
-		v1.OperationRequest{Command: v1.Command{Args: []string{"ls"}, Dir: ""}, Input: []byte("in")},
+		v1.OperationRequest{Commands: []v1.Command{{Args: []string{"ls"}, Dir: ""}}, Input: []byte("in")},
 		v1.OperationRequest{Commands: []v1.Command{{Args: []string{"ls"}}, {Args: []string{"pwd"}}}, TimeoutMS: 100, ContinueOnError: true},
 		v1.CommandResult{Index: 0, State: v1.OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &exitZero, Signal: "signal", Error: "error", Stdout: "out", Stderr: "err", StdoutTruncated: true, StderrTruncated: true},
 		v1.Transfer{Bytes: 1, SHA256: strings.Repeat("a", 64)},
@@ -501,7 +501,7 @@ func TestV1ExtensionsPreserveLegacyJSON(t *testing.T) {
 		value any
 		want  string
 	}{
-		{v1.OperationRequest{Command: v1.Command{Args: []string{"echo", "hi"}}, Input: []byte("in")}, `{"command":{"Args":["echo","hi"],"Dir":""},"input":"aW4="}`},
+		{v1.OperationRequest{Commands: []v1.Command{{Args: []string{"echo", "hi"}}}, Input: []byte("in")}, `{"commands":[{"args":["echo","hi"],"dir":"."}],"input":"aW4="}`},
 		{v1.SearchFilesRequest{Query: "needle"}, `{"query":"needle"}`},
 		{v1.SearchFileMatch{Path: "file", Line: 1, Text: "needle"}, `{"path":"file","line":1,"text":"needle"}`},
 		{v1.PatchFileRequest{Path: "file", OldText: "old", NewText: "new"}, `{"path":"file","old_text":"old","new_text":"new"}`},
