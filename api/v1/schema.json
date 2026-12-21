@@ -42,6 +42,7 @@
       "required": ["version", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"],
       "properties": {
         "version": { "type": "integer", "const": 1 },
+        "operation_revision": { "type":"integer", "const":2 },
         "instance_id": { "type": "string" },
         "pid": { "type": "integer", "minimum": 1 },
         "process_running": { "type": "boolean" },
