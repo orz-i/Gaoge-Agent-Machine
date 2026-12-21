@@ -185,7 +185,7 @@ func TestLocalRootsLifecycleOperationsAndTerminal(t *testing.T) {
 	}
 
 	// Durable operation executes inside the dynamic root and stores state under <StateDir>/roots/<rootID>/ops.
-	receipt, err := c.SubmitOperation(ctx, added.ID, "check-cwd", v1.OperationRequest{Command: pwdCommand()})
+	receipt, err := c.SubmitOperation(ctx, added.ID, "check-cwd", v1.OperationRequest{Commands: []v1.Command{pwdCommand()}})
 	if err != nil {
 		t.Fatalf("SubmitOperation: %v", err)
 	}

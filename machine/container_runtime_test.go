@@ -99,7 +99,7 @@ func TestContainerSharedGuestHelpers(t *testing.T) {
 
 	// 2. Operation helpers: submit, conflict detection, output chunk decode.
 	inspectRunning := func(context.Context, string) (string, error) { return "cid", nil }
-	rec, err := guestSubmitOperationWith(ctx, inspectRunning, run, "cid", "op-1", OperationRequest{Command: Command{Args: []string{"true"}}})
+	rec, err := guestSubmitOperationWith(ctx, inspectRunning, run, "cid", "op-1", OperationRequest{Commands: []Command{{Args: []string{"true"}}}})
 	if err != nil || rec.ID != "op-1" || rec.State != OperationAccepted {
 		t.Fatalf("guestSubmitOperationWith = %+v, %v", rec, err)
 	}

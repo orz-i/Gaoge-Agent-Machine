@@ -141,7 +141,7 @@ func TestWorkflowAdapterAuthenticatedRoutesAndStreamRecovery(t *testing.T) {
 	if r, e := api.PatchFile(ctx, mid, v1.PatchFileRequest{Path: "a", OldText: "a", NewText: "b"}); e != nil || r.Replacements != 1 {
 		t.Fatalf("patch %v %v", r, e)
 	}
-	if r, e := api.SubmitOperation(ctx, mid, id, v1.OperationRequest{Command: v1.Command{Args: []string{"program"}}}); e != nil || r.ID != id {
+	if r, e := api.SubmitOperation(ctx, mid, id, v1.OperationRequest{Commands: []v1.Command{{Args: []string{"program"}}}}); e != nil || r.ID != id {
 		t.Fatalf("submit %v %v", r, e)
 	}
 	if r, e := api.QueryOperation(ctx, mid, id); e != nil || r.State != v1.OperationRunning {

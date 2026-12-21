@@ -487,6 +487,10 @@ func readJSONBody(w http.ResponseWriter, r *http.Request, dst any, optional bool
 		if optional && errors.Is(err, io.EOF) {
 			return true
 		}
+		if errors.Is(err, v1.ErrInvalidOperationRequest) {
+			fail(w, 400, "invalid_request", err, nil)
+			return false
+		}
 		var size *http.MaxBytesError
 		if errors.As(err, &size) {
 			fail(w, 413, "too_large", err, nil)

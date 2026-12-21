@@ -20,7 +20,7 @@ import (
 func (f *strictFixture) inspect(t *testing.T, script string) string {
 	t.Helper()
 	cmd := v1.Command{Args: []string{"/usr/bin/python3", "-IB", "-c", script}}
-	r, err := f.local.SubmitOperation(f.ctx, f.ID, "inspect-"+rand.Text(), v1.OperationRequest{Command: cmd})
+	r, err := f.local.SubmitOperation(f.ctx, f.ID, "inspect-"+rand.Text(), v1.OperationRequest{Commands: []v1.Command{cmd}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,7 +56,7 @@ func ParseCommand(argvJSON, dir string) (v1.OperationRequest, error) {
 	if err != nil {
 		return v1.OperationRequest{}, err
 	}
-	return v1.OperationRequest{Command: v1.Command{Args: args, Dir: dir}}, nil
+	return v1.OperationRequest{Commands: []v1.Command{{Args: args, Dir: dir}}}, nil
 }
 
 // ContainerAvailable is evidence from this connection, not a Docker health

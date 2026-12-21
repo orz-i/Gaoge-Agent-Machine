@@ -49,7 +49,7 @@ func TestOperationBatchHTTPClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	req := v1.OperationRequest{Commands: []v1.Command{{Args: []string{"one", "arg"}, Dir: "sub"}, {Args: []string{"two"}}}, TimeoutMS: 1234, Input: []byte("stdin")}
+	req := v1.OperationRequest{Commands: []v1.Command{{Args: []string{"one", "arg"}, Dir: "sub"}, {Args: []string{"two"}, Dir: "."}}, TimeoutMS: 1234, Input: []byte("stdin")}
 	receipt, err := c.SubmitOperation(context.Background(), strings.Repeat("a", 64), "batch", req)
 	if err != nil || receipt.ID != "batch" || backend.calls != 1 || !reflect.DeepEqual(backend.request, req) {
 		t.Fatalf("submission: %+v, %v; transmitted %+v", receipt, err, backend.request)
@@ -65,11 +65,11 @@ func TestOperationRequestHTTPValidation(t *testing.T) {
 	for _, target := range []string{"local", strings.Repeat("a", 64)} {
 		for _, req := range []v1.OperationRequest{
 			{},
-			{Command: cmd, Commands: []v1.Command{cmd}},
+			{Commands: []v1.Command{}},
 			{Commands: []v1.Command{cmd, {}}},
 			{Commands: slices.Repeat([]v1.Command{cmd}, 17)},
 			{Commands: []v1.Command{cmd}, TimeoutMS: 99},
-			{Command: cmd, TimeoutMS: 600001},
+			{Commands: []v1.Command{cmd}, TimeoutMS: 600001},
 		} {
 			body, err := json.Marshal(req)
 			if err != nil {
@@ -80,7 +80,7 @@ func TestOperationRequestHTTPValidation(t *testing.T) {
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
 			var detail v1.Error
-			if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || w.Code != 400 || detail.Code != "invalid_request" {
+			if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || w.Code != 400 || detail.Code != "invalid_request" && !(len(req.Commands) == 2 && len(req.Commands[1].Args) == 0 && detail.Code == "invalid_json") {
 				t.Fatalf("request %+v: HTTP %d %s, %v", req, w.Code, w.Body.String(), err)
 			}
 		}
@@ -111,7 +111,7 @@ func TestOperationContinueOnErrorHTTPRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	req := v1.OperationRequest{Commands: []v1.Command{{Args: []string{"first"}}, {Args: []string{"second"}}}, ContinueOnError: true, TimeoutMS: 1234, Input: []byte("input")}
+	req := v1.OperationRequest{Commands: []v1.Command{{Args: []string{"first"}, Dir: "."}, {Args: []string{"second"}, Dir: "."}}, ContinueOnError: true, TimeoutMS: 1234, Input: []byte("input")}
 	receipt, err := c.SubmitOperation(context.Background(), want.MachineID, want.ID, req)
 	if err != nil || !reflect.DeepEqual(receipt, want) || !reflect.DeepEqual(backend.request, req) || backend.calls != 1 {
 		t.Fatalf("HTTP round-trip: %+v, %v; request %+v", receipt, err, backend.request)

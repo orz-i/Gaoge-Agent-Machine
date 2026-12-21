@@ -16,7 +16,7 @@ func BenchmarkSubmitCompletedOperation(b *testing.B) {
 		{"1MiB", 1 << 20},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			req := OperationRequest{Command: Command{Args: []string{"program"}}, Input: make([]byte, tc.size)}
+			req := OperationRequest{Commands: []Command{{Args: []string{"program"}}}, Input: make([]byte, tc.size)}
 			store, _, receipt := seedCompletedOperation(b, "done", req)
 			ctx := b.Context()
 			b.ReportAllocs()
@@ -32,7 +32,7 @@ func BenchmarkSubmitCompletedOperation(b *testing.B) {
 
 func BenchmarkOperationSingleCommand(b *testing.B) {
 	m, workspace := codingMachine(b, map[string]string{"output": strings.Repeat("x", MaxCommandResultOutput)})
-	req := OperationRequest{Command: batchOutput(b, filepath.Join(workspace, "output"))}
+	req := OperationRequest{Commands: []Command{batchOutput(b, filepath.Join(workspace, "output"))}}
 	w := operationWorker{record: operationRecord{Request: req}}
 	ctx := b.Context()
 	b.ReportAllocs()

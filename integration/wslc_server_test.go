@@ -107,9 +107,7 @@ func TestServerWSLCContainerLifecycleAndRestartRecovery(t *testing.T) {
 	}
 
 	// Submit durable Operation, shut down srv1 mid-run, restart srv2 with same scope, and recover receipt.
-	opReq := machine.OperationRequest{
-		Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf x >> once.txt; printf first; sleep 2; printf second"}},
-	}
+	opReq := machine.OperationRequest{Commands: []machine.Command{{Args: []string{"/bin/sh", "-c", "printf x >> once.txt; printf first; sleep 2; printf second"}}}}
 	if _, err := c1.SubmitOperation(ctx, m.ID, "wslc-restart-op", opReq); err != nil {
 		t.Fatalf("SubmitOperation: %v", err)
 	}

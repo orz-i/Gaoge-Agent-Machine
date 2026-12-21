@@ -175,9 +175,7 @@ func TestAndroidGuestListAndSubmitOperation(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Name != "notes.txt" {
 		t.Fatalf("AndroidGuest.List = %v, %v", entries, err)
 	}
-	receipt, err := guest.SubmitOperation(t.Context(), id, "op-1", OperationRequest{
-		Command: Command{Args: []string{"true"}},
-	})
+	receipt, err := guest.SubmitOperation(t.Context(), id, "op-1", OperationRequest{Commands: []Command{{Args: []string{"true"}}}})
 	if err != nil || receipt.ID != "op-1" || receipt.State != OperationAccepted {
 		t.Fatalf("SubmitOperation = %+v, %v", receipt, err)
 	}

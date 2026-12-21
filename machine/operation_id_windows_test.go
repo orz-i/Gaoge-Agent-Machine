@@ -17,7 +17,7 @@ func TestWindowsOperationIDsDifferingInCase(t *testing.T) {
 	ctx := context.Background()
 	ids := []string{"build", "BUILD", "Build", "bUILD"}
 	for _, id := range ids {
-		req := OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "echo " + id}}}
+		req := OperationRequest{Commands: []Command{{Args: []string{"cmd.exe", "/c", "echo " + id}}}}
 		if r, err := store.Submit(ctx, id, req); err != nil || r.ID != id || r.State != OperationAccepted {
 			t.Fatalf("submit %s: %+v %v", id, r, err)
 		}
@@ -35,11 +35,11 @@ func TestWindowsOperationIDsDifferingInCase(t *testing.T) {
 		}
 	}
 	// A repeat of one ID deduplicates to that ID, not to a case variant.
-	req := OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "echo Build"}}}
+	req := OperationRequest{Commands: []Command{{Args: []string{"cmd.exe", "/c", "echo Build"}}}}
 	if r, err := store.Submit(ctx, "Build", req); err != nil || r.ID != "Build" || r.State != OperationSucceeded {
 		t.Fatalf("dedupe: %+v %v", r, err)
 	}
-	if _, err := store.Submit(ctx, "Build", OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "exit 1"}}}); !errors.Is(err, ErrOperationConflict) {
+	if _, err := store.Submit(ctx, "Build", OperationRequest{Commands: []Command{{Args: []string{"cmd.exe", "/c", "exit 1"}}}}); !errors.Is(err, ErrOperationConflict) {
 		t.Fatalf("conflict: %v", err)
 	}
 	if _, err := store.Query("bUiLd"); !errors.Is(err, os.ErrNotExist) {
@@ -81,7 +81,7 @@ func TestWindowsOperationDirName(t *testing.T) {
 
 func TestWindowsReservedDeviceOperationID(t *testing.T) {
 	store, _ := openTestOperations(t)
-	req := OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "echo device> device"}}}
+	req := OperationRequest{Commands: []Command{{Args: []string{"cmd.exe", "/c", "echo device> device"}}}}
 	for _, id := range []string{"NUL", "nul", "Con", "PRN", "aux", "COM1", "com9", "LPT1", "lpt9"} {
 		if r, err := store.Submit(context.Background(), id, req); !errors.Is(err, ErrInvalidOperationID) || r.State != "" {
 			t.Fatalf("submit %s: %+v %v", id, r, err)

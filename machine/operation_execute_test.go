@@ -34,7 +34,7 @@ func TestOperationRunningReceiptFailureDoesNotDispatch(t *testing.T) {
 	}
 	w := operationWorker{
 		dir:     dir,
-		record:  operationRecord{Request: OperationRequest{Command: Command{Args: args}}},
+		record:  operationRecord{Request: OperationRequest{Commands: []Command{{Args: args}}}},
 		receipt: OperationReceipt{ID: "blocked", State: OperationAccepted},
 	}
 	if err = w.run(m); err == nil {

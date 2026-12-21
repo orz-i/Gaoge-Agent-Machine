@@ -177,7 +177,7 @@ func scopeTestActions() map[string]func(context.Context, *Docker, string) error 
 			return err
 		},
 		"submit": func(ctx context.Context, d *Docker, id string) error {
-			_, err := d.SubmitOperation(ctx, id, "operation", OperationRequest{Command: Command{Args: []string{"/bin/true"}}})
+			_, err := d.SubmitOperation(ctx, id, "operation", OperationRequest{Commands: []Command{{Args: []string{"/bin/true"}}}})
 			return err
 		},
 		"query": func(ctx context.Context, d *Docker, id string) error {

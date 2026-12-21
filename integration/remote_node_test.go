@@ -220,7 +220,7 @@ func TestRemoteDockerNode(t *testing.T) {
 
 	testFiles(t, ctx, c, "local")
 	testPTY(t, ctx, c, "local", "linux")
-	req := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf x >> remote-count; uname -s; printf first; sleep 3; printf second; printf diagnostic >&2; exit 7"}}}
+	req := machine.OperationRequest{Commands: []machine.Command{{Args: []string{"/bin/sh", "-c", "printf x >> remote-count; uname -s; printf first; sleep 3; printf second; printf diagnostic >&2; exit 7"}}}}
 	r, err := c.SubmitOperation(ctx, "local", "cross-node-reconnect", req)
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestRemoteDockerNode(t *testing.T) {
 	if _, err = c.Download(ctx, "local", "remote-count", &count); err != nil || count.String() != "x" {
 		t.Fatalf("remote side effect repeated: %q %v", count.String(), err)
 	}
-	long := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 30; printf late > cancel-late"}}}
+	long := machine.OperationRequest{Commands: []machine.Command{{Args: []string{"/bin/sh", "-c", "printf ready; sleep 30; printf late > cancel-late"}}}}
 	if _, err = c.SubmitOperation(ctx, "local", "cross-node-cancel", long); err != nil {
 		t.Fatal(err)
 	}

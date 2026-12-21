@@ -231,7 +231,7 @@ import hashlib, sys
 draft, = Path('/tmp').glob('gam-desktop-*/note.txt')
 sys.stdout.buffer.write(hashlib.sha256(draft.read_bytes()).digest())`
 	cmd := v1.Command{Args: []string{"/usr/bin/python3", "-IB", "-c", script}}
-	r, err := sdk.SubmitOperation(ctx, mid, "inspect-"+rand.Text(), v1.OperationRequest{Command: cmd})
+	r, err := sdk.SubmitOperation(ctx, mid, "inspect-"+rand.Text(), v1.OperationRequest{Commands: []v1.Command{cmd}})
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for err == nil && !r.Terminal() {

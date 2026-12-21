@@ -34,7 +34,7 @@ func localEventsStore(t testing.TB, input, stdout []byte) (*Server, string) {
 	}
 	record, err := json.Marshal(map[string]any{
 		"machine_id": "local", "generation": "1",
-		"request": machine.OperationRequest{Command: machine.Command{Args: []string{"example"}}, Input: input},
+		"request": machine.OperationRequest{Commands: []machine.Command{{Args: []string{"example"}}}, Input: input},
 	})
 	if err != nil {
 		t.Fatal(err)

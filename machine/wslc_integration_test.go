@@ -143,15 +143,14 @@ func TestWSLCGuestLifecycleFilesOperationsAndPTY(t *testing.T) {
 
 	// 2. Durable Operation: verify PR_SET_NO_NEW_PRIVS, CapEff=0, Seccomp=2,
 	// --network none, non-zero exit, dedupe & conflict. PID isolation is explicitly unsupported.
-	secReq := machine.OperationRequest{
-		Command: machine.Command{
-			Args: []string{"/bin/sh", "-c", `
+	secReq := machine.OperationRequest{Commands: []machine.Command{{
+		Args: []string{"/bin/sh", "-c", `
 grep -E "^(CapEff|NoNewPrivs|Seccomp):" /proc/self/status
 echo "ROUTES=$(ip route | wc -l)"
 printf "err-diag" >&2
 exit 7
 `},
-		},
+	}},
 	}
 	rec, err := w.SubmitOperation(ctx, info.ID, "wslc-sec-check", secReq)
 	if err != nil {
@@ -164,7 +163,7 @@ exit 7
 	if _, err := w.SubmitOperation(ctx, info.ID, "wslc-sec-check", secReq); err != nil {
 		t.Fatalf("duplicate SubmitOperation: %v", err)
 	}
-	if _, err := w.SubmitOperation(ctx, info.ID, "wslc-sec-check", machine.OperationRequest{Command: machine.Command{Args: []string{"true"}}}); !errors.Is(err, machine.ErrOperationConflict) {
+	if _, err := w.SubmitOperation(ctx, info.ID, "wslc-sec-check", machine.OperationRequest{Commands: []machine.Command{{Args: []string{"true"}}}}); !errors.Is(err, machine.ErrOperationConflict) {
 		t.Fatalf("expected ErrOperationConflict, got %v", err)
 	}
 
@@ -188,7 +187,7 @@ exit 7
 	}
 
 	// 3. Durable Operation cancellation terminates process tree cleanly.
-	longReq := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 45; printf late > cancel-late"}}}
+	longReq := machine.OperationRequest{Commands: []machine.Command{{Args: []string{"/bin/sh", "-c", "printf ready; sleep 45; printf late > cancel-late"}}}}
 	if _, err := w.SubmitOperation(ctx, info.ID, "wslc-cancel", longReq); err != nil {
 		t.Fatalf("SubmitOperation long: %v", err)
 	}

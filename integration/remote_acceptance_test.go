@@ -113,14 +113,14 @@ func (cfg remoteAcceptanceConfig) request(phase string) machine.OperationRequest
 	if phase == "restart" {
 		wait = "600"
 	}
-	return machine.OperationRequest{Command: machine.Command{Dir: cfg.dir(phase), Args: acceptanceScript(cfg.ExpectedOS,
+	return machine.OperationRequest{Commands: []machine.Command{{Dir: cfg.dir(phase), Args: acceptanceScript(cfg.ExpectedOS,
 		"printf x >> count; uname -s; uname -m; printf out-before; printf err-before >&2; "+
 			"i=0; while [ ! -f release ] && [ \"$i\" -lt "+wait+" ]; do sleep 1; i=$((i+1)); done; "+
 			"test -f release || exit 99; printf out-after; printf err-after >&2; exit 7",
 		"Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write(\"Windows`n$env:PROCESSOR_ARCHITECTURE`n\"); "+
 			"[Console]::Out.Write('out-before'); [Console]::Error.Write('err-before'); "+
 			"$i = 0; while (-not (Test-Path release) -and $i -lt "+wait+") { Start-Sleep 1; $i++ }; "+
-			"if (-not (Test-Path release)) { exit 99 }; [Console]::Out.Write('out-after'); [Console]::Error.Write('err-after'); exit 7")}}
+			"if (-not (Test-Path release)) { exit 99 }; [Console]::Out.Write('out-after'); [Console]::Error.Write('err-after'); exit 7")}}}
 }
 
 // acceptanceScript returns a command for the Machine under test: posix runs
@@ -349,7 +349,7 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("identical operation submission failed")
 	}
 	acceptanceIdentity(t, r, again)
-	_, err = c.SubmitOperation(ctx, mid, id, machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", ":"}}})
+	_, err = c.SubmitOperation(ctx, mid, id, machine.OperationRequest{Commands: []machine.Command{{Args: []string{"/bin/sh", "-c", ":"}}}})
 	checkStatus(t, err, 409)
 	closeTestResource(t, s)
 	c.Close()
@@ -367,9 +367,9 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	}
 	acceptanceIdentity(t, receipt, again)
 	t.Logf("C/D PASS: remote=%s/%s, exit=7, stable ID, conflict=409, one side effect, fresh client and both SSE offsets", cfg.ExpectedOS, cfg.ExpectedArch)
-	long := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
+	long := machine.OperationRequest{Commands: []machine.Command{{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
 		"printf '%s' \"$$\" > cancel-pid; printf ready; sleep 5; printf late > cancel-late",
-		"Set-Content -NoNewline -Path cancel-pid -Value $PID; [Console]::Out.Write('ready'); Start-Sleep 5; Set-Content -NoNewline -Path cancel-late -Value late")}}
+		"Set-Content -NoNewline -Path cancel-pid -Value $PID; [Console]::Out.Write('ready'); Start-Sleep 5; Set-Content -NoNewline -Path cancel-late -Value late")}}}
 	pending[cfg.RunID+"-cancel"] = true
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-cancel", long); err != nil {
 		t.Fatal("cannot submit cancellation test")
@@ -395,11 +395,11 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	_, err = c.Download(ctx, mid, path.Join(dir, "cancel-late"), io.Discard)
 	checkStatus(t, err, 404)
 	testPTYAt(t, ctx, c, mid, dir, cfg.ExpectedOS)
-	checkReq := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
+	checkReq := machine.OperationRequest{Commands: []machine.Command{{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
 		"! kill -0 \"$(cat cancel-pid)\" 2>/dev/null && ! kill -0 \"$(cat terminal-pid)\" 2>/dev/null && test ! -e cancel-late && test ! -e terminal-late",
 		"foreach ($file in @('cancel-pid', 'terminal-pid')) { "+
 			"if (Get-Process -Id ([int](Get-Content $file)) -ErrorAction SilentlyContinue) { exit 1 } }; "+
-			"if ((Test-Path cancel-late) -or (Test-Path terminal-late)) { exit 1 }; exit 0")}}
+			"if ((Test-Path cancel-late) -or (Test-Path terminal-late)) { exit 1 }; exit 0")}}}
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-reaped", checkReq); err != nil {
 		t.Fatal("cannot check test process reclamation")
 	}

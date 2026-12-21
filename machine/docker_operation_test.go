@@ -54,7 +54,7 @@ func TestDockerOperations(t *testing.T) {
 	query := func(id string) func() (OperationReceipt, error) {
 		return func() (OperationReceipt, error) { return d.QueryOperation(ctx, m.ID, id) }
 	}
-	req := OperationRequest{Command: Command{Args: []string{"/bin/sh", "-c", "printf once >> count; printf first; sleep 1; printf second; cat; printf diagnostic >&2; exit 9"}}, Input: []byte(" input")}
+	req := OperationRequest{Commands: []Command{{Args: []string{"/bin/sh", "-c", "printf once >> count; printf first; sleep 1; printf second; cat; printf diagnostic >&2; exit 9"}}}, Input: []byte(" input")}
 	r, err := d.SubmitOperation(ctx, m.ID, "once", req)
 	if err != nil || r.ID != "once" {
 		t.Fatalf("submit: %+v %v", r, err)
@@ -87,7 +87,7 @@ func TestDockerOperations(t *testing.T) {
 	if err != nil || string(errOut.Data) != "diagnostic" {
 		t.Fatalf("stderr: %+v %v", errOut, err)
 	}
-	if _, err = d.SubmitOperation(ctx, m.ID, "once", OperationRequest{Command: Command{Args: []string{"true"}}}); !errors.Is(err, ErrOperationConflict) {
+	if _, err = d.SubmitOperation(ctx, m.ID, "once", OperationRequest{Commands: []Command{{Args: []string{"true"}}}}); !errors.Is(err, ErrOperationConflict) {
 		t.Fatalf("conflict: %v", err)
 	}
 	check := func(id string) {
@@ -105,7 +105,7 @@ func TestDockerOperations(t *testing.T) {
 			return r, err
 		}, func(r OperationReceipt) bool { return r.State == OperationRunning })
 	}
-	long := OperationRequest{Command: Command{Args: []string{"/bin/sh", "-c", "printf ready; sleep 30; printf bad > late"}}}
+	long := OperationRequest{Commands: []Command{{Args: []string{"/bin/sh", "-c", "printf ready; sleep 30; printf bad > late"}}}}
 	if _, err = d.SubmitOperation(ctx, m.ID, "cancel", long); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestDockerOperations(t *testing.T) {
 	if err != nil || r.State != OperationFailed || r.ExitCode == nil || *r.ExitCode != 9 || r.Generation != old.Generation {
 		t.Fatalf("preserved terminal receipt: %+v %v", r, err)
 	}
-	fresh, err := d.SubmitOperation(ctx, m.ID, "fresh", OperationRequest{Command: Command{Args: []string{"/bin/sh", "-c", "true"}}})
+	fresh, err := d.SubmitOperation(ctx, m.ID, "fresh", OperationRequest{Commands: []Command{{Args: []string{"/bin/sh", "-c", "true"}}}})
 	if err != nil || fresh.Generation == "" || fresh.Generation == old.Generation {
 		t.Fatalf("new guest generation: %+v %v", fresh, err)
 	}

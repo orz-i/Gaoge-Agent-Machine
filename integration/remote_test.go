@@ -164,8 +164,8 @@ func TestRemoteService(t *testing.T) {
 	if out.String() != "tls-pty" && (runtime.GOOS != "windows" || !strings.Contains(out.String(), "tls-pty")) {
 		t.Fatalf("TLS terminal: %q", out.String())
 	}
-	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf first; sleep 1; printf second",
-		"<nul set /p =first& ping -n 2 127.0.0.1 >nul& <nul set /p =second& exit 0")}}
+	req := machine.OperationRequest{Commands: []machine.Command{{Args: localScript("printf first; sleep 1; printf second",
+		"<nul set /p =first& ping -n 2 127.0.0.1 >nul& <nul set /p =second& exit 0")}}}
 	r, err := c.SubmitOperation(ctx, "local", "tls-reconnect", req)
 	if err != nil {
 		t.Fatal(err)
