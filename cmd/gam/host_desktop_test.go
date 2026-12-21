@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -32,9 +31,6 @@ func TestHostDesktopOptInFlagsAndDaemonRoundTrip(t *testing.T) {
 			t.Fatalf("server config %+v %v", config, err)
 		}
 		service := opts.daemonConfig(worker, config.BrowserExecutable)
-		if args := service.ConnectArgs(); slices.Contains(args, "--allow-host-desktop") != enabled {
-			t.Fatalf("daemon args %v", args)
-		}
 		saved, err := optionsFromDaemonConfig(service)
 		if err != nil || saved.AllowHostDesktop != enabled {
 			t.Fatalf("roundtrip %+v %v", saved, err)

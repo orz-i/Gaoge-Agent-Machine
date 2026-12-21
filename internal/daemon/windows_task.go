@@ -87,7 +87,9 @@ func (m *Manager) prepareWindowsReplacement(ctx context.Context) error {
 }
 
 func windowsServiceArguments(configPath string) string {
-	return "daemon run --config " + quoteWindowsArgument(configPath)
+	args := serviceArgs(configPath)
+	args[len(args)-1] = quoteWindowsArgument(configPath)
+	return strings.Join(args, " ")
 }
 
 // requireDirectWindowsTask refuses legacy wrapper tasks: /End can leave their

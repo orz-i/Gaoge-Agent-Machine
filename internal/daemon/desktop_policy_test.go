@@ -5,7 +5,6 @@ import (
 	"html"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -17,29 +16,27 @@ func TestDesktopPolicyServiceDefinitions(t *testing.T) {
 	path := filepath.Join(root, "policy $user 100% & me.json")
 	c := testConfig(root)
 	c.Runtime = &RuntimeOptions{DesktopPolicyFile: path, LocalListen: "127.0.0.1:0"}
-	unit, err := RenderSystemdUnit(c)
-	if err != nil || !strings.Contains(string(unit), `"--desktop-policy-file" `+systemdQuote(path)) || !strings.Contains(string(unit), `$$user 100%%`) {
-		t.Fatalf("incorrect systemd policy path %s: %v", unit, err)
+	configPath := filepath.Join(root, "private $config.json")
+	unit, err := RenderSystemdUnit(c, configPath)
+	if err != nil || strings.Contains(string(unit), "--desktop-policy-file") || !strings.Contains(string(unit), systemdQuote(configPath)) {
+		t.Fatalf("incorrect systemd config reference %s: %v", unit, err)
 	}
-	plist, err := RenderLaunchdPlist(c)
-	if err != nil || !strings.Contains(string(plist), "<string>--desktop-policy-file</string>\n<string>"+html.EscapeString(path)+"</string>") {
-		t.Fatalf("incorrect launchd policy path %s: %v", plist, err)
-	}
-	if slices.Contains(c.ConnectArgs(), "--allow-host-desktop") {
-		t.Fatal("policy path enabled host control")
+	plist, err := RenderLaunchdPlist(c, configPath)
+	if err != nil || strings.Contains(string(plist), "--desktop-policy-file") || !strings.Contains(string(plist), html.EscapeString(configPath)) {
+		t.Fatalf("incorrect launchd config reference %s: %v", plist, err)
 	}
 	for _, bad := range []string{"relative.json", path + "\n", path + "\x00"} {
 		c.Runtime.DesktopPolicyFile = bad
-		if _, err := RenderSystemdUnit(c); err == nil {
+		if _, err := RenderSystemdUnit(c, configPath); err == nil {
 			t.Fatalf("accepted invalid policy argument %q", bad)
 		}
 	}
 }
 
-func TestDesktopPolicyRejectsWorkspaceWritableDaemonDefinitions(t *testing.T) {
+func TestRejectWorkspaceWritableDaemonDefinitionsWithoutPolicy(t *testing.T) {
 	root := t.TempDir()
 	c := testConfig(root)
-	c.Runtime = &RuntimeOptions{DesktopPolicyFile: filepath.Join(root, "private", "policy.json")}
+	c.Runtime = &RuntimeOptions{}
 	if err := os.Mkdir(c.Workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}

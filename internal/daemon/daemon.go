@@ -84,22 +84,20 @@ func invalidArgument(value string) bool {
 	return !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl)
 }
 
-func (c Config) connectArgs() []string {
-	args := []string{"connect", "--workspace", c.Workspace, "--state-dir", c.StateDir}
-	if c.LocalOnly {
-		args = append(args, "--local-only")
-	} else {
-		args = append(args, "--credentials-file", c.CredentialsFile)
-	}
-	return c.Runtime.appendArgs(args)
+// serviceArgs is the only launch contract for managed GAM processes.
+func serviceArgs(configPath string) []string {
+	return []string{"daemon", "run", "--config", configPath}
 }
 
 // RenderSystemdUnit returns a user unit without touching the host filesystem.
-func RenderSystemdUnit(c Config) ([]byte, error) {
+func RenderSystemdUnit(c Config, configPath string) ([]byte, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	args := append([]string{c.Executable}, c.connectArgs()...)
+	if configPath == "" || invalidArgument(configPath) {
+		return nil, errors.New("invalid daemon configuration path")
+	}
+	args := append([]string{c.Executable}, serviceArgs(configPath)...)
 	var command strings.Builder
 	for i, arg := range args {
 		if i > 0 {
@@ -121,15 +119,18 @@ func systemdQuote(value string) string {
 }
 
 // RenderLaunchdPlist returns a LaunchAgent plist without touching the host filesystem.
-func RenderLaunchdPlist(c Config) ([]byte, error) {
+func RenderLaunchdPlist(c Config, configPath string) ([]byte, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
+	}
+	if configPath == "" || invalidArgument(configPath) {
+		return nil, errors.New("invalid daemon configuration path")
 	}
 	var out strings.Builder
 	out.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n")
 	writePlistString(&out, "Label", LaunchdLabel)
 	out.WriteString("<key>ProgramArguments</key>\n<array>\n")
-	for _, arg := range append([]string{c.Executable}, c.connectArgs()...) {
+	for _, arg := range append([]string{c.Executable}, serviceArgs(configPath)...) {
 		writePlistString(&out, "", arg)
 	}
 	out.WriteString("</array>\n<key>RunAtLoad</key>\n<true/>\n<key>KeepAlive</key>\n<true/>\n<key>AbandonProcessGroup</key>\n<true/>\n")
@@ -266,7 +267,7 @@ func (m *Manager) Install(ctx context.Context, c Config) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
-	if err := m.checkPolicyPaths(c); err != nil {
+	if err := m.checkDefinitionPaths(c); err != nil {
 		return err
 	}
 	if m.options.GOOS == "windows" {
@@ -303,10 +304,9 @@ func (m *Manager) Install(ctx context.Context, c Config) error {
 	return nil
 }
 
-func (m *Manager) checkPolicyPaths(c Config) error {
-	if c.Runtime == nil || c.Runtime.DesktopPolicyFile == "" && c.Runtime.MobilePolicyFile == "" {
-		return nil
-	}
+func (m *Manager) checkDefinitionPaths(c Config) error {
+	// Every launcher now consumes the private config on every start. Neither
+	// the config nor the launcher may be writable through a machine workspace.
 	paths := []string{m.configPath()}
 	switch m.options.GOOS {
 	case "linux":
@@ -334,7 +334,7 @@ func ensurePrivateLog(path string) error {
 }
 
 func (m *Manager) installLinux(ctx context.Context, c Config) error {
-	data, err := RenderSystemdUnit(c)
+	data, err := RenderSystemdUnit(c, m.configPath())
 	if err != nil {
 		return err
 	}
@@ -357,7 +357,7 @@ func (m *Manager) installDarwin(ctx context.Context, c Config) error {
 	if err := m.bootoutLaunchd(ctx); err != nil {
 		return err
 	}
-	data, err := RenderLaunchdPlist(c)
+	data, err := RenderLaunchdPlist(c, m.configPath())
 	if err != nil {
 		return err
 	}

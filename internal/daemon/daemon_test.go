@@ -58,31 +58,34 @@ func TestRenderSystemdUnitQuotesPathsAndKeepsDetachedWorkers(t *testing.T) {
 		CredentialsFile: `/home/A %service/secret/tunnel-credentials.json`,
 		Runtime:         &RuntimeOptions{BrowserExecutable: `/opt/$apps/browser\test`},
 	}
-	data, err := RenderSystemdUnit(c)
+	configPath := `/home/A %service/$config/gam.json`
+	data, err := RenderSystemdUnit(c, configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	unit := string(data)
-	for _, value := range []string{"ExecStart=", "Restart=on-failure", "RestartSec=5", "KillMode=process", `%%service`, "--credentials-file", "--workspace", "--state-dir", "--browser-executable"} {
+	for _, value := range []string{"ExecStart=", "Restart=on-failure", "RestartSec=5", "KillMode=process", `%%service`, "--config", "daemon", "run"} {
 		if !strings.Contains(unit, value) {
 			t.Errorf("unit missing %q:\n%s", value, unit)
 		}
 	}
-	if !strings.Contains(unit, `ExecStart="/home/A %%service/bin/gam & tools" "connect" "--workspace" "/home/A %%service/trusted workspace"`) ||
-		!strings.Contains(unit, `"--browser-executable" "/opt/$$apps/browser\\test"`) {
-		t.Fatalf("systemd path with spaces/metacharacters was not quoted:\n%s", unit)
+	if !strings.Contains(unit, `ExecStart="/home/A %%service/bin/gam & tools" "daemon" "run" "--config" "/home/A %%service/$$config/gam.json"`) ||
+		strings.Contains(unit, "--workspace") || strings.Contains(unit, "--browser-executable") || strings.Contains(unit, "credentials-file") {
+		t.Fatalf("systemd must execute only the quoted private-config command:\n%s", unit)
 	}
 }
 
 func TestRenderLaunchdPlistIsValidAndEscaped(t *testing.T) {
 	c := testConfig(filepath.Join(t.TempDir(), `a<&'"`))
-	data, err := RenderLaunchdPlist(c)
+	configPath := filepath.Join(t.TempDir(), "private & config.json")
+	data, err := RenderLaunchdPlist(c, configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var plist struct {
 		Dict struct {
 			Keys []string `xml:"key"`
+			Args []string `xml:"array>string"`
 		} `xml:"dict"`
 	}
 	if err := xml.Unmarshal(data, &plist); err != nil {
@@ -94,6 +97,9 @@ func TestRenderLaunchdPlistIsValidAndEscaped(t *testing.T) {
 			t.Errorf("plist missing %q:\n%s", value, text)
 		}
 	}
+	if !reflect.DeepEqual(plist.Dict.Args, append([]string{c.Executable}, serviceArgs(configPath)...)) {
+		t.Fatalf("launchd argv = %q", plist.Dict.Args)
+	}
 	if len(plist.Dict.Keys) == 0 {
 		t.Fatal("plist dictionary has no keys")
 	}
@@ -103,6 +109,15 @@ func TestQuoteWindowsArgumentEscapesTrailingBackslashes(t *testing.T) {
 	if got, want := quoteWindowsArgument(`C:\Users\operator & team\\`), `"C:\Users\operator & team\\\\"`; got != want {
 		t.Fatalf("quoted argument = %q, want %q", got, want)
 	}
+}
+
+func installedConfig(t *testing.T, root string) Config {
+	t.Helper()
+	c := testConfig(root)
+	if err := os.MkdirAll(c.Workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func TestManagerLinuxInstallInspectAndUninstall(t *testing.T) {
@@ -117,7 +132,7 @@ func TestManagerLinuxInstallInspectAndUninstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := testConfig(root)
+	c := installedConfig(t, root)
 	if err := manager.Install(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +173,7 @@ func TestManagerLaunchdIgnoresNotLoadedAndUsesPerUserDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Install(context.Background(), testConfig(root)); err != nil {
+	if err := manager.Install(context.Background(), installedConfig(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	plist := filepath.Join(root, "Library", "LaunchAgents", LaunchdLabel+".plist")
@@ -185,7 +200,7 @@ func TestManagerWindowsUsesEncodedPowerShellAndLongTaskAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := testConfig(filepath.Join(root, "long path"))
+	c := installedConfig(t, filepath.Join(root, "long path"))
 	if err := manager.Install(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +234,7 @@ func TestManagerLinuxStartStopRestartUseSavedManagedService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Install(context.Background(), testConfig(root)); err != nil {
+	if err := manager.Install(context.Background(), installedConfig(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	runner.calls = nil
@@ -264,7 +279,7 @@ func TestManagerLaunchdStartStopUsePerUserDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Install(context.Background(), testConfig(root)); err != nil {
+	if err := manager.Install(context.Background(), installedConfig(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	runner.calls = nil
@@ -317,6 +332,9 @@ func TestManagerWindowsControlsOnlyDirectManagedGAMTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Config{Executable: filepath.Join(root, "gam.exe"), Workspace: filepath.Join(root, "workspace"), StateDir: stateDir, LocalOnly: true, Runtime: &RuntimeOptions{LocalListen: "127.0.0.1:0"}}
+	if err := os.MkdirAll(c.Workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
 	stateQueries := 0
 	runner := &fakeRunner{result: func(call commandCall) ([]byte, error) {
 		if len(call.args) > 0 && call.args[len(call.args)-1] == windowsTaskActionCommand {
@@ -384,7 +402,7 @@ func TestManagerWindowsRefusesUnverifiedLegacyChildTaskReplacement(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := testConfig(root)
+	previous := installedConfig(t, root)
 	if err := manager.saveConfig(previous); err != nil {
 		t.Fatal(err)
 	}

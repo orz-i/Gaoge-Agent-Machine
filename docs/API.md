@@ -248,6 +248,11 @@ gam daemon start
 gam daemon restart
 ```
 
+On systemd, launchd and Windows Task Scheduler the managed process runs
+`gam daemon run --config FILE`. The owner-only configuration file and service
+definition must be outside the machine workspace. Service definitions do not
+duplicate runtime settings or policy paths in their command line.
+
 For the [Windows Workbench](../workbench/README.md#本机发现与管理状态), open
 PowerShell in the extracted bundle and run
 `.\gam.exe connect --local-only --workspace DIR`. Keep the terminal open and
