@@ -365,7 +365,6 @@ GAM checks the target before `ws_ready`. Supported duplex routes under `/v1/mach
 |---|---|
 | `/terminal` | Send JSON `start` in kind 3. Replies use kind 5. Normal exit sends `exit` before `ws_close` with status 1000. |
 | `/browsers/{session}/screencast` | Live browser session with JSON state, gestures, frames and control commands. |
-| `/desktops/{session}/screencast` | Legacy Windows/macOS host desktop only. Container and negotiated desktop sessions use HTTP. |
 | `/ports/{port}` with optional path | Local Machine preview. GAM connects to the loopback WebSocket upstream before accepting the stream. |
 
 HTTP and duplex streams share a 64-stream limit and a stream-ID namespace. Each duplex stream queues up to four incoming messages and allows 100 ms for a full queue to drain before cancelling the stream. Invalid or unsupported paths close their stream with status 1008. Capacity rejection uses 1013, invalid text or terminal JSON uses 1007, and unexpected handler failures use a sanitized 1011 error. Disconnect cancels the streams. Reconnection never replays terminal input.

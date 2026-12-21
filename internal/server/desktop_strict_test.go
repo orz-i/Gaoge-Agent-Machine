@@ -327,7 +327,7 @@ func (f *strictFixture) rejectSockets(t *testing.T, path string) {
 	}
 	stream := newMemoryPreviewConn(t)
 	var failure *tunnel.WSCloseError
-	if err := f.HandleTunnelWS(stream.ctx, path, nil, stream); !errors.As(err, &failure) || failure.Status != websocket.ClosePolicyViolation {
+	if err := f.HandleTunnelWS(stream.ctx, path, nil, stream); !errors.As(err, &failure) || failure.Status != websocket.ClosePolicyViolation || failure.Message != "unsupported tunnel WebSocket path" {
 		t.Fatalf("tunnel WS: %v", err)
 	}
 	select {

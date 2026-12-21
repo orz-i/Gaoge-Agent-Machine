@@ -144,7 +144,7 @@ func (h *desktopHub) receive() {
 			res.body.Write(data)
 		case frame.Type == "res_end" && res.status != 0:
 			close(res.done)
-		case frame.Type == "ws_close" && res.status == 0 && frame.Error == "desktop screencast is unavailable":
+		case frame.Type == "ws_close" && res.status == 0 && frame.Error == "unsupported tunnel WebSocket path":
 			res.status = frame.Status
 			close(res.done)
 		default:
