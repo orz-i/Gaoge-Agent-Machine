@@ -13,6 +13,7 @@ import (
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	localmgmt "github.com/orz-i/Gaoge-Agent-Machine/client/local"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
@@ -300,7 +301,7 @@ func runDaemonJSONStatus(ctx context.Context, stdout io.Writer, opts connectOpti
 	if err == nil {
 		result.Runtime.Available = true
 		result.Runtime.Status = &saved
-		if live, liveErr := connectstate.LiveStatus(ctx, opts.stateDir, saved); liveErr == nil {
+		if live, liveErr := localmgmt.LiveStatus(ctx, opts.stateDir, saved); liveErr == nil {
 			result.Runtime.Verified = true
 			result.Runtime.Status = &live
 		}
@@ -325,7 +326,7 @@ func writeConnectRuntimeStatus(ctx context.Context, stdout io.Writer, stateDir s
 	status := saved
 	prefix := "last recorded "
 	verification := "unverified; saved facts may be stale"
-	if live, err := connectstate.LiveStatus(ctx, stateDir, saved); err == nil {
+	if live, err := localmgmt.LiveStatus(ctx, stateDir, saved); err == nil {
 		status, prefix, verification = live, "", "verified through local API"
 	}
 	_, err = fmt.Fprintf(stdout, "connect runtime: %s\n%sprocess running: %t (PID %d)\n%slocal API listening: %t (%s)\n%stunnel: %s\nruntime updated: %s\n", verification, prefix, status.ProcessRunning, status.PID, prefix, status.LocalAPI.Listening, status.LocalAPI.Address, prefix, status.TunnelState, status.UpdatedAt.Format(time.RFC3339Nano))

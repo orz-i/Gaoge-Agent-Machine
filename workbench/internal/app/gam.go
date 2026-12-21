@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/netip"
 	"time"
 
-	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 )
 
 // API never starts GAM, handles tunnel credentials or implements host behavior.
@@ -87,7 +84,7 @@ func (g *gamAPI) readStatus(ctx context.Context) Status {
 	if err != nil {
 		return fail(safeStatusError(err))
 	}
-	if err := validateManagementStatus(report); err != nil {
+	if err := client.ValidateManagementStatus(report); err != nil {
 		return fail("状态接口不可用；响应格式无效")
 	}
 	result.Service = processState(report.ProcessRunning)
@@ -120,27 +117,6 @@ func connectionState(state string) State {
 	default:
 		return Unknown
 	}
-}
-
-func validateManagementStatus(status v1.ConnectStatus) error {
-	if status.Version != 1 || status.InstanceID == "" || status.PID <= 0 || status.StartedAt.IsZero() || status.UpdatedAt.IsZero() {
-		return errors.New("invalid management status")
-	}
-	switch status.TunnelState {
-	case v1.TunnelConnecting, v1.TunnelConnected, v1.TunnelDisconnected, v1.TunnelStopped:
-	default:
-		return errors.New("invalid management tunnel state")
-	}
-	if status.LocalAPI.Listening || status.LocalAPI.Address != "" {
-		if err := connectstate.ValidateLocalAddress(status.LocalAPI.Address); err != nil {
-			return err
-		}
-		address, err := netip.ParseAddrPort(status.LocalAPI.Address)
-		if err != nil || address.Port() == 0 {
-			return errors.New("invalid management listener port")
-		}
-	}
-	return nil
 }
 
 func safeStatusError(err error) string {

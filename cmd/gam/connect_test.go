@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	localmgmt "github.com/orz-i/Gaoge-Agent-Machine/client/local"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
@@ -406,7 +407,7 @@ func checkLocalOnlyManagement(t *testing.T, mode string) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("local-only management API status = %d", response.StatusCode)
 	}
-	live, err := connectstate.LiveStatus(ctx, stateDir, saved)
+	live, err := localmgmt.LiveStatus(ctx, stateDir, saved)
 	if err != nil || live.InstanceID != saved.InstanceID || live.TunnelState != v1.TunnelStopped {
 		t.Fatalf("same local runtime verification = %+v %v", live, err)
 	}
@@ -437,7 +438,7 @@ func checkLocalOnlyManagement(t *testing.T, mode string) {
 	if response.StatusCode != http.StatusConflict {
 		t.Fatalf("stale instance shutdown returned %d", response.StatusCode)
 	}
-	if err := connectstate.RequestShutdown(ctx, stateDir); err != nil {
+	if err := localmgmt.RequestShutdown(ctx, stateDir); err != nil {
 		t.Fatalf("instance-bound authenticated shutdown: %v", err)
 	}
 	select {

@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	localmgmt "github.com/orz-i/Gaoge-Agent-Machine/client/local"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
@@ -299,7 +300,7 @@ func waitForDaemonLive(t *testing.T, ctx context.Context, stateDir string, sc *s
 	t.Helper()
 	for {
 		if saved, err := connectstate.LoadRuntime(stateDir); err == nil && saved.LocalAPI.Listening {
-			if _, liveErr := connectstate.LiveStatus(ctx, stateDir, saved); liveErr == nil {
+			if _, liveErr := localmgmt.LiveStatus(ctx, stateDir, saved); liveErr == nil {
 				return
 			}
 		}
@@ -395,7 +396,7 @@ func TestDaemonRunDetachesDedicatedConsole(t *testing.T) {
 	if probe.attached {
 		t.Fatalf("daemon run kept its dedicated console: %s", probe.detail)
 	}
-	if err := connectstate.RequestShutdown(ctx, stateDir); err != nil {
+	if err := localmgmt.RequestShutdown(ctx, stateDir); err != nil {
 		t.Fatalf("RequestShutdown failed: %v", err)
 	}
 	select {
@@ -461,7 +462,7 @@ func TestDaemonRunKeepsSharedConsole(t *testing.T) {
 	if !probe.attached || probe.count < 3 {
 		t.Fatalf("daemon run detached from shared console: %s", probe.detail)
 	}
-	if err := connectstate.RequestShutdown(ctx, stateDir); err != nil {
+	if err := localmgmt.RequestShutdown(ctx, stateDir); err != nil {
 		t.Fatalf("RequestShutdown failed: %v", err)
 	}
 	select {
