@@ -36,10 +36,16 @@ func (opts *connectOptions) bindRuntimeFlags(flags *flag.FlagSet) {
 }
 
 func parseConnectOptions(args []string, stderr io.Writer) (connectOptions, error) {
-	return parseConnectFlags(args, stderr, nil)
+	opts, err := parseConnectFlags(args, stderr, nil, nil)
+	if err != nil {
+		return opts, err
+	}
+	return finishConnectOptions(opts, !opts.daemon)
 }
 
-func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (connectOptions, error) {
+// Register the flags before applying the base: registered flag values point to
+// the fields of opts. Parsing can then change only options the caller supplied.
+func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool, base *connectOptions) (connectOptions, error) {
 	var opts connectOptions
 	flags := flag.NewFlagSet("connect", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -55,18 +61,40 @@ func parseConnectFlags(args []string, stderr io.Writer, jsonOutput *bool) (conne
 	flags.BoolVar(&opts.daemon, "daemon", false, "install and start a user background service")
 	flags.BoolVar(&opts.docker, "docker", false, "enable the Docker container backend")
 	flags.BoolVar(&opts.wslc, "wslc", false, "enable the Windows WSL Containers backend")
+	if base != nil {
+		opts = *base
+	}
 	if err := opts.parse(flags, args); err != nil {
 		return opts, err
 	}
-	if jsonOutput == nil && !opts.daemon {
+	if base != nil {
+		opts.explicit["workspace"] = true
+	}
+	return opts, nil
+}
+
+func finishConnectOptions(opts connectOptions, standalone bool) (connectOptions, error) {
+	if standalone {
 		if err := opts.validateServePolicies(); err != nil {
 			return opts, err
 		}
+		if opts.DisableBrowser && (opts.explicit["browser-executable"] || opts.explicit["browser-origin"]) {
+			return opts, errBrowserFlags
+		}
+	} else if err := opts.validateAndroidFlags(); err != nil {
+		return opts, err
 	}
+	for _, values := range [][]string{opts.AllowedImages, opts.BrowserOrigins} {
+		for _, value := range values {
+			if value == "" && (standalone || len(values) != 1) {
+				return opts, errors.New("an empty list override must be the only value in a daemon install")
+			}
+		}
+	}
+	opts.splitLists()
 	if err := validateConnectOptions(&opts); err != nil {
 		return opts, err
 	}
-	opts.splitLists()
 	return opts, nil
 }
 
@@ -158,15 +186,17 @@ func runConnectWithManager(ctx context.Context, args []string, stdout, stderr io
 		_, err := fmt.Fprintln(stdout, connectUsage)
 		return err
 	}
-	opts, err := parseConnectOptions(args, stderr)
+	opts, err := parseConnectFlags(args, stderr, nil, nil)
 	if err != nil {
 		return err
 	}
 	if opts.daemon {
-		opts, err = prepareDaemonOptions(&manager, "install", opts)
-		if err != nil {
-			return err
-		}
+		opts, err = prepareDaemonOptions(&manager, "install", opts, args)
+	} else {
+		opts, err = finishConnectOptions(opts, true)
+	}
+	if err != nil {
+		return err
 	}
 	opts, err = resolveConnectPathOptions(opts)
 	if err != nil {

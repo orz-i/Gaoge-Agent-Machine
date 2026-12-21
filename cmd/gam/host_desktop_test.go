@@ -69,7 +69,7 @@ func TestHostDesktopDaemonInstallAndConnectPersistOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := loadSavedDaemonOptions(manager, "status", requested)
+	reloaded, err := loadSavedDaemonOptions(manager, "status", requested, nil)
 	if err != nil || !reloaded.AllowHostDesktop {
 		t.Fatalf("reload %+v %v", reloaded, err)
 	}
@@ -77,7 +77,7 @@ func TestHostDesktopDaemonInstallAndConnectPersistOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err = loadSavedDaemonOptions(manager, "install", requested)
+	reloaded, err = loadSavedDaemonOptions(manager, "install", requested, []string{"--allow-host-desktop=false"})
 	if err != nil || reloaded.AllowHostDesktop {
 		t.Fatalf("explicit disable %+v %v", reloaded, err)
 	}

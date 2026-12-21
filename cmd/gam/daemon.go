@@ -70,7 +70,7 @@ func validDaemonAction(action string) bool {
 
 func loadDaemonRuntimeOptions(action string, args []string, stderr io.Writer, manager **daemon.Manager) (connectOptions, bool, error) {
 	var jsonOutput bool
-	opts, err := parseConnectFlags(args, stderr, &jsonOutput)
+	opts, err := parseConnectFlags(args, stderr, &jsonOutput, nil)
 	if err != nil {
 		return opts, false, err
 	}
@@ -83,7 +83,7 @@ func loadDaemonRuntimeOptions(action string, args []string, stderr io.Writer, ma
 	if opts.pair != "" || opts.serverURL != "" || opts.name != "" {
 		return opts, false, errors.New("daemon commands do not pair; use gam connect --pair first")
 	}
-	opts, err = prepareDaemonOptions(manager, action, opts)
+	opts, err = prepareDaemonOptions(manager, action, opts, args)
 	if err != nil {
 		return opts, false, err
 	}
@@ -91,7 +91,7 @@ func loadDaemonRuntimeOptions(action string, args []string, stderr io.Writer, ma
 	return opts, jsonOutput, err
 }
 
-func prepareDaemonOptions(manager **daemon.Manager, action string, opts connectOptions) (connectOptions, error) {
+func prepareDaemonOptions(manager **daemon.Manager, action string, opts connectOptions, args []string) (connectOptions, error) {
 	if *manager == nil {
 		var err error
 		*manager, err = daemon.NewManager(daemon.ManagerOptions{})
@@ -99,93 +99,29 @@ func prepareDaemonOptions(manager **daemon.Manager, action string, opts connectO
 			return opts, err
 		}
 	}
-	return loadSavedDaemonOptions(*manager, action, opts)
+	return loadSavedDaemonOptions(*manager, action, opts, args)
 }
 
-func loadSavedDaemonOptions(manager *daemon.Manager, action string, requested connectOptions) (connectOptions, error) {
-	replace := action == "install" && (requested.daemon || requested.explicit["workspace"] || requested.explicit["credentials-file"] || requested.explicit["state-dir"])
-	if replace && requested.explicit["desktop-policy-file"] && requested.explicit["mobile-policy-file"] {
-		return requested, nil
-	}
-	saved, err := manager.Config()
+func loadSavedDaemonOptions(manager *daemon.Manager, action string, requested connectOptions, args []string) (connectOptions, error) {
+	config, err := manager.Config()
 	if errors.Is(err, os.ErrNotExist) {
-		return requested, nil
+		return finishConnectOptions(requested, false)
 	}
 	if err != nil {
 		return requested, err
 	}
-	opts, err := optionsFromDaemonConfig(saved)
-	if replace {
-		// A full reinstall must not silently drop saved policy paths.
-		retainSavedPolicies(&requested, opts)
-		return requested, err
+	base, err := optionsFromDaemonConfig(config)
+	if err != nil || action != "install" {
+		return base, err
 	}
-	if action == "install" {
-		opts = mergeDaemonInstallOverrides(opts, requested)
+	// Replay explicit flags on the typed saved configuration. No paths, flags,
+	// or list defaults from a fresh install can silently replace existing ones.
+	var ignored bool
+	merged, err := parseConnectFlags(args, io.Discard, &ignored, &base)
+	if err != nil {
+		return merged, err
 	}
-	return opts, err
-}
-
-func retainSavedPolicies(requested *connectOptions, saved connectOptions) {
-	if !requested.explicit["desktop-policy-file"] {
-		requested.DesktopPolicyFile = saved.DesktopPolicyFile
-	}
-	if !requested.explicit["mobile-policy-file"] {
-		requested.MobilePolicyFile = saved.MobilePolicyFile
-	}
-}
-
-func mergeDaemonInstallOverrides(saved, requested connectOptions) connectOptions {
-	if requested.explicit["local-listen"] {
-		saved.LocalListen = requested.LocalListen
-	}
-	if requested.explicit["local-only"] {
-		saved.localOnly = requested.localOnly
-	}
-	if requested.explicit["allow-host-desktop"] {
-		saved.AllowHostDesktop = requested.AllowHostDesktop
-	}
-	if requested.explicit["desktop-policy-file"] {
-		saved.DesktopPolicyFile = requested.DesktopPolicyFile
-	}
-	return mergeAndroidInstallOverrides(saved, requested)
-}
-
-func mergeAndroidInstallOverrides(saved, requested connectOptions) connectOptions {
-	if requested.explicit["allow-android"] {
-		saved.AllowAndroid = requested.AllowAndroid
-	}
-	if requested.explicit["adb-executable"] {
-		saved.ADBExecutable = requested.ADBExecutable
-	}
-	if requested.explicit["android-agent-jar"] {
-		saved.AndroidAgentJAR = requested.AndroidAgentJAR
-	}
-	if requested.explicit["android-guest-dir"] {
-		saved.AndroidGuestDir = requested.AndroidGuestDir
-	}
-	if requested.explicit["emulator-executable"] {
-		saved.EmulatorExecutable = requested.EmulatorExecutable
-	}
-	if requested.explicit["mobile-policy-file"] {
-		saved.MobilePolicyFile = requested.MobilePolicyFile
-	}
-	if requested.explicit["allow-android-root"] {
-		saved.AllowAndroidRoot = requested.AllowAndroidRoot
-	}
-	if requested.explicit["allow-android-device-owner"] {
-		saved.AllowAndroidDeviceOwner = requested.AllowAndroidDeviceOwner
-	}
-	if requested.explicit["allow-android-insecure-tcp"] {
-		saved.AllowAndroidInsecureTCP = requested.AllowAndroidInsecureTCP
-	}
-	if requested.explicit["allow-android-virtual-display"] {
-		saved.AllowAndroidVirtualDisplay = requested.AllowAndroidVirtualDisplay
-	}
-	if requested.explicit["allow-android-sandbox"] {
-		saved.AllowAndroidSandbox = requested.AllowAndroidSandbox
-	}
-	return saved
+	return finishConnectOptions(merged, false)
 }
 
 func validDaemonActionArgs(action string, args []string) bool {
@@ -421,9 +357,7 @@ func optionsFromDaemonConfig(saved daemon.Config) (connectOptions, error) {
 	opts.workspace, opts.stateDir = saved.Workspace, saved.StateDir
 	opts.explicit = map[string]bool{"workspace": true, "state-dir": true}
 	opts.localOnly = saved.LocalOnly
-	if !opts.localOnly {
-		opts.credentialsFile = saved.CredentialsFile
-	}
+	opts.credentialsFile = saved.CredentialsFile
 	err := validateConnectOptions(&opts)
 	return opts, err
 }

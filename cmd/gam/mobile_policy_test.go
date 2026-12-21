@@ -141,9 +141,13 @@ func TestMobilePolicyDaemonRetention(t *testing.T) {
 		saved.Runtime.EmulatorExecutable != overrideEmulator || saved.Runtime.AllowAndroidVirtualDisplay || saved.Runtime.AllowAndroidSandbox {
 		t.Fatalf("Android flag overrides were not retained: %+v %v", saved, err)
 	}
-	// Full reinstall without --allow-android does not silently drop MobilePolicyFile.
-	if err := runDaemonWithManager(t.Context(), append([]string{"install"}, base...), io.Discard, io.Discard, manager); err == nil {
-		t.Fatal("full reinstall silently dropped saved mobile policy")
+	// Supplying workspace/state paths is still a partial update.
+	if err := runDaemonWithManager(t.Context(), append([]string{"install"}, base...), io.Discard, io.Discard, manager); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = manager.Config()
+	if err != nil || saved.Runtime == nil || !saved.Runtime.AllowAndroid || saved.Runtime.MobilePolicyFile != policy || saved.Runtime.AndroidGuestDir != overrideGuestDir || saved.Runtime.AllowAndroidSandbox {
+		t.Fatalf("implicit reset on reinstall: %+v %v", saved, err)
 	}
 	// Explicit clearing succeeds when --allow-android=false is passed.
 	if err := runDaemonWithManager(t.Context(), []string{"install", "--allow-android=false", "--mobile-policy-file=", "--adb-executable=", "--android-agent-jar=", "--android-guest-dir=", "--emulator-executable=", "--allow-android-virtual-display=false", "--allow-android-sandbox=false"}, io.Discard, io.Discard, manager); err != nil {

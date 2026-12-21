@@ -253,6 +253,12 @@ On systemd, launchd and Windows Task Scheduler the managed process runs
 definition must be outside the machine workspace. Service definitions do not
 duplicate runtime settings or policy paths in their command line.
 
+Both `daemon install` and `connect --daemon` update only the explicitly supplied
+settings. Repeating a list flag replaces that entire saved list; e.g.
+`--browser-origin=` clears the saved origins. Use `--flag=false` to revoke a
+boolean option and `--desktop-policy-file=` to clear a policy path. The merged
+configuration is validated before pairing or changing the service.
+
 For the [Windows Workbench](../workbench/README.md#本机发现与管理状态), open
 PowerShell in the extracted bundle and run
 `.\gam.exe connect --local-only --workspace DIR`. Keep the terminal open and
@@ -274,8 +280,8 @@ operation workers, private `management.json`, and `local-management-token` as
 normal connect. It never reads or creates tunnel credentials and reports
 `tunnel_state: stopped`. `--local-only` cannot be combined with `--pair` or
 `--server`. To opt in to Gaoge later, explicitly pair and reinstall the
-background service with `gam connect --server URL --pair TOKEN --daemon` and
-the same workspace/state paths; this deliberately switches the saved service
+background service with `gam connect --local-only=false --server URL --pair TOKEN --daemon`;
+this deliberately switches the saved service
 back to tunnel mode and is not automated by local-only controls.
 
 `gam daemon status --json` keeps service-manager facts (`service.installed`,
