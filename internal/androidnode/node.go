@@ -473,7 +473,7 @@ func (n *Node) connectStatus() v1.ConnectStatus {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return v1.ConnectStatus{
-		Version:        1,
+		OperationRevision: v1.OperationWireRevision, Version: 1,
 		InstanceID:     n.instanceID,
 		PID:            os.Getpid(),
 		ProcessRunning: n.running,

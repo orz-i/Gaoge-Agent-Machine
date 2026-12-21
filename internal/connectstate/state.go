@@ -114,7 +114,7 @@ func (r *Runtime) Start(token string) (err error) {
 	}
 	now := time.Now().UTC()
 	r.status = v1.ConnectStatus{
-		Version: 1, InstanceID: rand.Text(), PID: os.Getpid(), ProcessRunning: true,
+		OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: rand.Text(), PID: os.Getpid(), ProcessRunning: true,
 		TunnelState: v1.TunnelStopped, StartedAt: now, UpdatedAt: now,
 	}
 	if err := r.save(); err != nil {
