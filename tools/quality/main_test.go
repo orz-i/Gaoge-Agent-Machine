@@ -301,3 +301,18 @@ func TestGoDriverChild(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNativeEvidenceKeepsWindowsControlsInBothRuns(t *testing.T) {
+	control := machine + "hostdesktop/TestWindowsUIARealControls"
+	reject := "github.com/orz-i/Gaoge-Agent-Machine/client/local/TestVerifiedDiscoveryAndOwnedShutdown/both_old"
+	for _, candidate := range []bool{true, false} {
+		required := requiredNativeTests("windows", candidate)
+		requireExactEvidence(t, required, control)
+		if slices.Contains(required, reject) != candidate {
+			t.Fatalf("wrong candidate-only evidence selection: %v", required)
+		}
+		if slices.Contains(requiredNativeTests("darwin", candidate), control) {
+			t.Fatal("Windows-only controls required on macOS")
+		}
+	}
+}
