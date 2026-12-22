@@ -60,7 +60,7 @@ func (r *runner) testAt(dir, prefix string, serial bool) (coverageCounts, error)
 	}
 	args = append(args, "-covermode=atomic", "-coverpkg="+coverpkg, "-coverprofile="+profile, "-json", "./...")
 	cmd := r.commandAt(dir, env, "go", args...)
-	if err = r.runTests(prefix+"tests", cmd, requiredNativeTests(runtime.GOOS, prefix == "")); err != nil {
+	if err = r.runTests(prefix+"tests", cmd, r.nativeTests(runtime.GOOS, prefix == "")); err != nil {
 		return coverageCounts{}, err
 	}
 	counts, err := readCoverageProfile(profile)
