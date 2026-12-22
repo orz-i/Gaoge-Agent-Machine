@@ -166,6 +166,11 @@ func Build(out string) (err error) {
 }
 
 func (p sources) process(out string, create bool) error {
+	if !create {
+		if err := checkFiles(out); err != nil {
+			return err
+		}
+	}
 	m := manifest{1, kind, v1.OperationWireRevision, p.SDK.Commit, p.API.Commit, make(map[string]Asset)}
 	var sums, provenance bytes.Buffer
 	for _, s := range []source{p.SDK, p.API} {
@@ -202,6 +207,27 @@ func (p sources) process(out string, create bool) error {
 			}
 		} else if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
 			return fmt.Errorf("candidate file does not match the locked modules and six targets: %s", name)
+		}
+	}
+	return nil
+}
+
+// checkFiles rejects stale assets and aliases even when all required targets exist.
+func checkFiles(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{"SHA256SUMS": true, "BUILDINFO.txt": true, "gam-assets.json": true}
+	for _, platform := range platforms {
+		want[filename(platform)] = true
+	}
+	if len(entries) != len(want) {
+		return fmt.Errorf("expected %d candidate files, found %d", len(want), len(entries))
+	}
+	for _, e := range entries {
+		if !want[e.Name()] || !e.Type().IsRegular() {
+			return fmt.Errorf("unexpected candidate entry %q", e.Name())
 		}
 	}
 	return nil

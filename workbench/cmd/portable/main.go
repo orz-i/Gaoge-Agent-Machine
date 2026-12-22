@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+
+	"github.com/orz-i/Gaoge-Agent-Machine/workbench/internal/candidate"
 )
 
 const mygoVersion = "v1.0.0-beta.9"
@@ -28,27 +30,38 @@ type nativeFile struct {
 }
 
 type bundle struct {
-	Platform string                      `json:"platform"`
-	Revision string                      `json:"revision"`
-	MyGo     string                      `json:"mygo"`
-	Ghostty  nativeFile                  `json:"ghostty_vt"`
-	Builds   map[string]*debug.BuildInfo `json:"builds"`
-	Files    map[string]string           `json:"files_sha256"` // excluding this manifest itself
+	Platform     string                      `json:"platform"`
+	Revision     string                      `json:"revision"`
+	GAMCandidate candidate.Asset             `json:"gam_candidate"`
+	MyGo         string                      `json:"mygo"`
+	Ghostty      nativeFile                  `json:"ghostty_vt"`
+	Builds       map[string]*debug.BuildInfo `json:"builds"`
+	Files        map[string]string           `json:"files_sha256"` // excluding this manifest itself
 }
 
 func main() {
 	arch := flag.String("arch", "amd64", "Windows architecture: amd64 or arm64")
+	stage := flag.Bool("stage", false, "verify all six locked candidates and stage the selected Windows CLI")
 	flag.Parse()
-	if err := pack(*arch); err != nil {
+	if err := run(*arch, *stage); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func pack(arch string) error {
-	if arch != "amd64" && arch != "arm64" {
-		return errors.New("architecture must be amd64 or arm64")
+func run(arch string, stage bool) error {
+	cohort := filepath.Join("..", "dist", "candidate")
+	asset, err := candidate.Windows(cohort, arch)
+	if err != nil {
+		return err
 	}
+	if stage {
+		return stageVerified(filepath.Join(cohort, asset.Name), filepath.Join("bin", "gam.exe"), asset.SHA256)
+	}
+	return pack(arch, asset)
+}
+
+func pack(arch string, asset candidate.Asset) error {
 	platform := "windows-" + arch
 	dir := filepath.Join("bin", "portable", platform)
 	dll, err := pinnedDLL(platform)
@@ -60,7 +73,7 @@ func pack(arch string) error {
 		return fmt.Errorf("record checkout revision: %w", err)
 	}
 	b := bundle{
-		Platform: platform, Revision: strings.TrimSpace(string(revision)), MyGo: mygoVersion, Ghostty: dll,
+		Platform: platform, Revision: strings.TrimSpace(string(revision)), MyGo: mygoVersion, Ghostty: dll, GAMCandidate: asset,
 		Builds: make(map[string]*debug.BuildInfo), Files: make(map[string]string),
 	}
 	for name, path := range map[string]string{
@@ -77,6 +90,9 @@ func pack(arch string) error {
 	if err != nil {
 		return err
 	}
+	if b.Files["gam.exe"] != asset.SHA256 {
+		return errors.New("bundle GAM differs from the verified Windows candidate")
+	}
 	data, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
 		return err
@@ -86,6 +102,9 @@ func pack(arch string) error {
 	}
 	archive := filepath.Join("bin", "portable", "gam-workbench-"+platform+".zip")
 	if err := writeZIP(dir, archive); err != nil {
+		return err
+	}
+	if err := verifyZIP(archive, asset, append(data, '\n')); err != nil {
 		return err
 	}
 	fmt.Printf("Verified portable bundle: %s\nArchive: %s\nDLL SHA-256: %s\n", dir, archive, dll.SHA256)
@@ -141,7 +160,8 @@ func verifyBuild(dir, name, path, arch, revision string) (*debug.BuildInfo, erro
 	if info.Path != path || settings["GOOS"] != "windows" || settings["GOARCH"] != arch {
 		return nil, fmt.Errorf("%s is not a matching %s build: package=%q want=%q GOOS=%q GOARCH=%q", name, "windows-"+arch, info.Path, path, settings["GOOS"], settings["GOARCH"])
 	}
-	if settings["vcs.revision"] != revision {
+	// The standalone CLI is built from the pinned SDK, not the Workbench checkout.
+	if name == "gam-workbench.exe" && settings["vcs.revision"] != revision {
 		return nil, fmt.Errorf("%s revision %q differs from checkout %s", name, settings["vcs.revision"], revision)
 	}
 	if name == "gam-workbench.exe" {

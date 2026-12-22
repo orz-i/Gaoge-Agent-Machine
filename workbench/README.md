@@ -350,8 +350,7 @@ NSIS installer）：
 
 也可运行 `sh scripts/build-workbench.sh [amd64|arm64]`。脚本依次：
 
-1. `go build -mod=readonly -trimpath -o workbench/bin/gam.exe ./cmd/gam`，构建与此
-   checkout 匹配的 root GAM CLI。
+1. 从 `dist/candidate` 校验全部六件 GAM 候选、模块与摘要，只把对应 Windows 资产原样复制到 `workbench/bin/gam.exe`。若没有现成候选，先在 `workbench/` 运行 `go mod download` 和 `go run ./cmd/candidate`；缺件或无效的输入不会回退到重新编译。
 2. 在 `workbench/` 执行
    `go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 build -platform windows/amd64 -skip-installer -o bin/portable`
    （ARM64 时使用 `windows/arm64`）。CLI 从依赖插件的已校验 manifest 取得 DLL，
@@ -360,11 +359,11 @@ NSIS installer）：
    两个 exe 的 Go build info、Ghostty DLL SHA、许可和来源，再写入 `BUNDLE.json`
    与 ZIP。
 
-直接执行上述命令时先进入 `workbench/`，并按所选架构在 `workbench/bin/gam.exe` 准备
-匹配的 GAM：
+也可用已冻结的候选直接复核：
 
 ```powershell
 cd workbench
+go run ./cmd/portable -stage -arch amd64
 go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 build -platform windows/amd64 -skip-installer -o bin/portable
 go run ./cmd/portable -arch amd64
 ```
