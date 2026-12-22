@@ -16,7 +16,7 @@ func (p *OperationProtocol) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	var rev int
-	if statusField(fields, "operation_revision", &rev, false) != nil || RequireOperationRevision(rev) != nil {
+	if len(fields) != 1 || statusField(fields, "operation_revision", &rev, false) != nil || RequireOperationRevision(rev) != nil {
 		return ErrOperationRevision
 	}
 	p.OperationRevision = rev
