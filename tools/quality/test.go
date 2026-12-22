@@ -57,7 +57,6 @@ func (r *runner) testAt(dir, prefix string, serial bool) (coverageCounts, error)
 	args := []string{"test", "-race", "-count=1", "-timeout=180s"}
 	if serial {
 		args = append(args, "-parallel=1")
-
 	}
 	args = append(args, "-covermode=atomic", "-coverpkg="+coverpkg, "-coverprofile="+profile, "-json", "./...")
 	cmd := r.commandAt(dir, env, "go", args...)
