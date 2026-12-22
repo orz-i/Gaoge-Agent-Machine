@@ -20,9 +20,9 @@ func DiscoverLocalProfile(stateDir, name string) (Profile, error) {
 }
 
 func discoverLocalProfile(ctx context.Context, stateDir, name string) (Profile, error) {
-	endpoint, token, err := local.Discover(ctx, stateDir)
+	instance, err := local.Discover(ctx, stateDir)
 	if err != nil {
 		return Profile{}, err
 	}
-	return NewProfile(name, endpoint, token)
+	return NewProfile(name, instance.Endpoint(), instance.Token())
 }

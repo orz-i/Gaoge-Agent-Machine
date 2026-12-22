@@ -31,7 +31,7 @@ func newRefreshAPI(t testing.TB, handler http.HandlerFunc) API {
 func BenchmarkGAMReadDelayedEndpoints(b *testing.B) {
 	now := time.Now()
 	status := v1.ConnectStatus{
-		Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
+		OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
 		TunnelState: v1.TunnelStopped,
 	}
 	machines := []v1.Machine{{ID: "m-1", State: v1.Running}}
@@ -114,7 +114,7 @@ func TestGAMAdapterReadsMachinesAndManagementStatus(t *testing.T) {
 			encodeFixture(t, w, []v1.Machine{{ID: "m-1", Backend: "docker", State: v1.Running, Workspace: "w-1", OS: "linux", Arch: "amd64", Terminal: true}})
 		case "/v1/management/status":
 			encodeFixture(t, w, v1.ConnectStatus{
-				Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true,
+				OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true,
 				LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"},
 				TunnelState: v1.TunnelDisconnected,
 				StartedAt:   now, UpdatedAt: now.Add(time.Minute),
@@ -189,7 +189,7 @@ func TestGAMAdapterRedactsInvalidManagementResponse(t *testing.T) {
 		case "/v1/machines":
 			writeFixture(t, w, `[]`)
 		case "/v1/management/status":
-			writeFixture(t, w, `{"version":1,"instance_id":"i","pid":1,"process_running":true,"local_api":{"listening":true,"address":"0.0.0.0:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","detail":"`+sensitive+`"}`)
+			writeFixture(t, w, `{"operation_revision":2,"version":1,"instance_id":"i","pid":1,"process_running":true,"local_api":{"listening":true,"address":"0.0.0.0:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","detail":"`+sensitive+`"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -224,7 +224,7 @@ func TestGAMAdapterSeparatesMachineFailureAndRedactsListener(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/management/status":
 			encodeFixture(t, w, v1.ConnectStatus{
-				Version: 1, InstanceID: "instance", PID: 42, ProcessRunning: true,
+				OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance", PID: 42, ProcessRunning: true,
 				LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: token + ":43123"},
 				TunnelState: v1.TunnelDisconnected, StartedAt: now, UpdatedAt: now,
 			})
@@ -266,7 +266,7 @@ func TestGAMAdapterMapsFormalStoppedStatus(t *testing.T) {
 			writeFixture(t, w, `[]`)
 		case "/v1/management/status":
 			encodeFixture(t, w, v1.ConnectStatus{
-				Version: 1, InstanceID: "instance-stopped", PID: 42, ProcessRunning: false,
+				OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance-stopped", PID: 42, ProcessRunning: false,
 				LocalAPI: v1.LocalAPIStatus{Listening: false}, TunnelState: v1.TunnelStopped,
 				StartedAt: now, UpdatedAt: now,
 			})

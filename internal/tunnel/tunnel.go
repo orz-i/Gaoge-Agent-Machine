@@ -64,8 +64,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer stateChanged(v1.TunnelStopped)
 	headers := http.Header{
-		"Authorization": {"Bearer " + cfg.Credentials.TunnelToken},
-		"X-GAM-Node-ID": {cfg.Credentials.NodePublicID},
+		"Authorization":            {"Bearer " + cfg.Credentials.TunnelToken},
+		"X-GAM-Node-ID":            {cfg.Credentials.NodePublicID},
+		v1.OperationRevisionHeader: {strconv.Itoa(v1.OperationWireRevision)},
 	}
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second

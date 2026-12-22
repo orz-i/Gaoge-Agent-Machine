@@ -38,7 +38,7 @@ func TestClientReturnsResponseCloseErrors(t *testing.T) {
 		call        func(*Client) error
 	}{
 		{name: "JSON", data: "[]", call: func(c *Client) error { _, err := c.ListMachines(context.Background()); return err }},
-		{name: "management status", data: `{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`, call: func(c *Client) error { _, err := c.ManagementStatus(context.Background()); return err }},
+		{name: "management status", data: `{"operation_revision":2,"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`, call: func(c *Client) error { _, err := c.ManagementStatus(context.Background()); return err }},
 		{name: "empty response", call: func(c *Client) error { return c.StopMachine(context.Background(), "local") }},
 		{name: "upload", data: `{"bytes":4}`, call: func(c *Client) error {
 			_, err := c.Upload(context.Background(), "local", "file", strings.NewReader("data"))
@@ -149,7 +149,7 @@ func TestOperationLargeReceiptResults(t *testing.T) {
 
 func TestManagementStatusUsesAuthenticatedFormalEndpoint(t *testing.T) {
 	status := v1.ConnectStatus{
-		Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true,
+		OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true,
 		LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"},
 		TunnelState: v1.TunnelConnected,
 	}
@@ -189,9 +189,9 @@ func TestManagementStatusReturnsAPIError(t *testing.T) {
 
 func TestManagementStatusRejectsInvalidFormalResponse(t *testing.T) {
 	for _, body := range []string{
-		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":true,"address":"127.0.0.1:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z"}`,
-		`{"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false,"address":null},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`,
-		`{"version":1,"instance_id":"instance","pid":1,"process_running":"true","local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`,
+		`{"operation_revision":2,"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":true,"address":"127.0.0.1:1234"},"tunnel_state":"connected","started_at":"2026-12-10T10:11:12Z"}`,
+		`{"operation_revision":2,"version":1,"instance_id":"instance","pid":1,"process_running":true,"local_api":{"listening":false,"address":null},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`,
+		`{"operation_revision":2,"version":1,"instance_id":"instance","pid":1,"process_running":"true","local_api":{"listening":false},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z"}`,
 	} {
 		c := &Client{base: "http://127.0.0.1", token: "secret", http: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -203,7 +203,7 @@ func TestManagementStatusRejectsInvalidFormalResponse(t *testing.T) {
 }
 
 func TestManagementStatusToleratesAdditiveFieldsButRequiresKnownFields(t *testing.T) {
-	const body = `{"version":1,"instance_id":"instance","pid":1,"process_running":false,"local_api":{"listening":false,"future_listener":{"state":"idle"}},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","future_status":[1,{"ok":true}]}`
+	const body = `{"operation_revision":2,"version":1,"instance_id":"instance","pid":1,"process_running":false,"local_api":{"listening":false,"future_listener":{"state":"idle"}},"tunnel_state":"stopped","started_at":"2026-12-10T10:11:12Z","updated_at":"2026-12-10T10:11:12Z","future_status":[1,{"ok":true}]}`
 	c := &Client{base: "http://127.0.0.1", token: "secret", http: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}}
@@ -211,7 +211,7 @@ func TestManagementStatusToleratesAdditiveFieldsButRequiresKnownFields(t *testin
 	if err != nil || status.Version != 1 || status.InstanceID != "instance" || status.PID != 1 || status.ProcessRunning || status.LocalAPI.Listening || status.TunnelState != v1.TunnelStopped || status.StartedAt.IsZero() || status.UpdatedAt.IsZero() {
 		t.Fatalf("additive response = %+v, %v", status, err)
 	}
-	for _, field := range []string{"version", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"} {
+	for _, field := range []string{"operation_revision", "version", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"} {
 		t.Run(field, func(t *testing.T) {
 			var wire map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(body), &wire); err != nil {

@@ -41,8 +41,19 @@ func (c *Client) Health(ctx context.Context) (info HealthInfo, err error) {
 	return info, nil
 }
 
+// ProbeOperationProtocol asks the authenticated endpoint for its exact operation
+// revision. A healthy listener is not evidence of protocol compatibility.
+func (c *Client) ProbeOperationProtocol(ctx context.Context) (v1.OperationProtocol, error) {
+	var report v1.OperationProtocol
+	err := c.managementReport(ctx, "/management/protocol", &report)
+	return report, err
+}
+
 // ValidateManagementStatus checks the semantics of a saved or live report.
 func ValidateManagementStatus(s v1.ConnectStatus) error {
+	if err := v1.RequireOperationRevision(s.OperationRevision); err != nil {
+		return err
+	}
 	if s.Version != 1 || s.InstanceID == "" || s.PID <= 0 || s.StartedAt.IsZero() || s.UpdatedAt.IsZero() {
 		return errors.New("invalid management status")
 	}
@@ -63,11 +74,17 @@ func ValidateManagementStatus(s v1.ConnectStatus) error {
 // VerifyLocalInstance compares the authenticated reply against the private saved
 // identity. A PID or listening port alone is not evidence of a live instance.
 func (c *Client) VerifyLocalInstance(ctx context.Context, saved v1.ConnectStatus) (v1.ConnectStatus, error) {
-	if ValidateManagementStatus(saved) != nil || !saved.ProcessRunning || !saved.LocalAPI.Listening || c.base != "http://"+saved.LocalAPI.Address {
+	if err := ValidateManagementStatus(saved); err != nil {
+		return v1.ConnectStatus{}, err
+	}
+	if !saved.ProcessRunning || !saved.LocalAPI.Listening || c.base != "http://"+saved.LocalAPI.Address {
 		return v1.ConnectStatus{}, errors.New("invalid saved local runtime")
 	}
 	live, err := c.ManagementStatus(ctx)
 	if err != nil {
+		if errors.Is(err, v1.ErrOperationRevision) {
+			return v1.ConnectStatus{}, v1.ErrOperationRevision
+		}
 		if ctx.Err() != nil {
 			return v1.ConnectStatus{}, ctx.Err()
 		}

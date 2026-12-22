@@ -26,7 +26,7 @@ func TestControllerMonitorPartialFailureAndRecovery(t *testing.T) {
 			case 1, 3, 5:
 				now := time.Now()
 				encodeFixture(t, w, v1.ConnectStatus{
-					Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
+					OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
 					TunnelState: v1.TunnelStopped,
 				})
 				return

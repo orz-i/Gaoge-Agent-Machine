@@ -62,7 +62,7 @@ func newDiscoveryFixture(t *testing.T) *discoveryFixture {
 	t.Cleanup(f.server.Close)
 	now := time.Date(2026, 12, 10, 10, 11, 12, 0, time.UTC)
 	f.saved = v1.ConnectStatus{
-		Version: 1, InstanceID: "instance-discovery", PID: 4242, ProcessRunning: true,
+		OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance-discovery", PID: 4242, ProcessRunning: true,
 		LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: strings.TrimPrefix(f.server.URL, "http://")},
 		TunnelState: v1.TunnelDisconnected, StartedAt: now, UpdatedAt: now,
 	}

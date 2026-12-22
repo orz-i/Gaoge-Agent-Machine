@@ -26,7 +26,7 @@ func TestManagementStatusReadsFormalResponseFromServer(t *testing.T) {
 	now := time.Date(2026, 12, 10, 10, 11, 12, 0, time.UTC)
 	const token = "server-status-token-012345678901234567890"
 	want := v1.ConnectStatus{
-		Version: 1, InstanceID: "server-instance", PID: 42, ProcessRunning: true,
+		OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "server-instance", PID: 42, ProcessRunning: true,
 		LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"},
 		TunnelState: v1.TunnelConnected, StartedAt: now, UpdatedAt: now,
 	}

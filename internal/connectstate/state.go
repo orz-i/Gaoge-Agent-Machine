@@ -213,7 +213,10 @@ func LoadRuntime(dir string) (v1.ConnectStatus, error) {
 	if err != nil {
 		return status, err
 	}
-	if err := json.Unmarshal(data, &status); err != nil || status.Version != 1 || status.InstanceID == "" || status.PID <= 0 {
+	if err := json.Unmarshal(data, &status); err != nil {
+		return v1.ConnectStatus{}, err
+	}
+	if status.Version != 1 || status.InstanceID == "" || status.PID <= 0 {
 		return v1.ConnectStatus{}, errors.New("invalid connect runtime metadata")
 	}
 	return status, nil
