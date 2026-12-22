@@ -23,7 +23,7 @@ type Controller struct {
 	interval            time.Duration
 	state               Snapshot
 	session             *session
-	discovery           *localDiscovery
+	attempt             *connectionAttempt
 	closed              bool
 	profileGeneration   uint64
 	selectionGeneration uint64
@@ -90,25 +90,65 @@ func NewController(ctx context.Context, publish func(Snapshot)) *Controller {
 	return c
 }
 
-func (c *Controller) Connect(profile Profile) error {
-	return c.connect(profile, nil)
+// Begin the attempt synchronously to order UI commands, but never hold the
+// controller lock (or block the native event loop) during network admission.
+func (c *Controller) ConnectAsync(profile Profile, done func(error)) {
+	run := c.beginManual(profile)
+	go func() { done(run()) }()
 }
 
-func (c *Controller) connect(profile Profile, discovery *localDiscovery) error {
+func (c *Controller) Connect(profile Profile) error { return c.beginManual(profile)() }
+
+func (c *Controller) beginManual(profile Profile) func() error {
+	c.mu.Lock()
+	if c.closed || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return func() error { return context.Canceled }
+	}
+	wasDiscovering := c.state.Discovering
+	attempt := c.newAttemptLocked(false)
+	if wasDiscovering {
+		c.state.DiscoveryMessage = ""
+		snapshot := c.changedLocked()
+		c.mu.Unlock()
+		c.publish(snapshot)
+	} else {
+		c.mu.Unlock()
+	}
+	return func() error {
+		err := c.connect(profile, attempt)
+		if err != nil {
+			c.mu.Lock()
+			if c.attempt == attempt {
+				c.stopAttemptLocked()
+			} else {
+				err = context.Canceled
+			}
+			c.mu.Unlock()
+		}
+		return err
+	}
+}
+
+func (c *Controller) connect(profile Profile, attempt *connectionAttempt) error {
 	api, err := c.factory(profile)
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	if c.closed || c.ctx.Err() != nil {
-		c.mu.Unlock()
-		api.Close()
-		return errors.New("工作台已关闭")
+	if !attempt.local {
+		if err := api.VerifyAdmission(attempt.ctx); err != nil {
+			api.Close()
+			return err
+		}
 	}
-	if discovery != nil && (c.discovery != discovery || discovery.ctx.Err() != nil) {
+	c.mu.Lock()
+	if c.attempt != attempt || attempt.ctx.Err() != nil || c.ctx.Err() != nil {
 		c.mu.Unlock()
 		api.Close()
-		return errors.New("本机 GAM 发现已过期")
+		if err := attempt.ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
 	}
 	c.resetSessionLocked()
 	ctx, cancel := context.WithCancel(c.ctx)
@@ -120,7 +160,7 @@ func (c *Controller) connect(profile Profile, discovery *localDiscovery) error {
 	sess.setInterval(c.interval)
 	c.session = sess
 	c.state.Configured, c.state.Refreshing, c.state.Profile = true, true, profile.Info()
-	if discovery != nil {
+	if attempt.local {
 		c.state.DiscoveryMessage = "已发现并连接本机 GAM"
 	}
 	c.selectionCtx, c.selectionCancel = context.WithCancel(ctx)
@@ -190,7 +230,7 @@ func (c *Controller) Disconnect() {
 }
 
 func (c *Controller) resetSessionLocked() {
-	c.stopDiscoveryLocked()
+	c.stopAttemptLocked()
 	if c.session != nil {
 		c.session.cancel()
 		c.session = nil
@@ -211,7 +251,7 @@ func (c *Controller) Close() {
 	defer c.mu.Unlock()
 	c.closed = true
 	c.cancel()
-	c.stopDiscoveryLocked()
+	c.stopAttemptLocked()
 	c.closeTerminalLocked()
 	c.closeSelectionLocked()
 	c.stopTaskOutputLocked()

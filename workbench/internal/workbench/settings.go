@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/egoist/mygo"
@@ -12,6 +14,10 @@ import (
 
 func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpoint, token, formError, page, selected *ui.Signal[string]) {
 	settings, hasSettings := actions.(*settingsActions)
+	window := ui.Current()
+	alive := true
+	var request uint64
+	pending := ui.NewSignal(false)
 	// Remounting the editor also discards MyGo's undo history for the secret.
 	passwordVersion := ui.NewSignal(0)
 	clearInput := func() {
@@ -19,7 +25,7 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 		formError.Set("")
 		passwordVersion.Set(passwordVersion.Peek() + 1)
 	}
-	ui.OnCleanup(func() { token.Set(""); formError.Set("") })
+	ui.OnCleanup(func() { alive = false; token.Set(""); formError.Set("") })
 	ui.Watch(func() bool { return state.Get().Configured }, func(connected, wasConnected bool) {
 		if !connected && wasConnected {
 			clearInput()
@@ -39,13 +45,26 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 			formError.Set(err.Error())
 			return
 		}
-		if actions.Connect(profile) != nil {
-			formError.Set("无法应用连接，请检查连接设置后重试")
-			return
-		}
-		selected.Set("")
-		page.Set("machines")
-		ui.Current().Toast("已应用连接，正在读取服务状态…")
+		request++
+		id := request
+		pending.Set(true)
+		actions.ConnectAsync(profile, func(err error) {
+			window.Post(func() {
+				if !alive || request != id {
+					return
+				}
+				pending.Set(false)
+				if err != nil {
+					if !errors.Is(err, context.Canceled) {
+						formError.Set(app.ConnectionErrorMessage(err))
+					}
+					return
+				}
+				selected.Set("")
+				window.Toast("已应用连接，正在读取服务状态…")
+				page.Set("machines")
+			})
+		})
 	}
 	card := s.Of(cardStyle, s.Width(0), s.Grow(1), s.MinWidth(0), s.Gap(9), s.Padding(14))
 	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -61,6 +80,8 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Stretch)).Children(func() {
 				ui.Column().Style(card).Children(func() {
 					localDiscoveryForm(state, settings, func() {
+						request++
+						pending.Set(false)
 						clearInput()
 						actions.RediscoverLocal()
 					})
@@ -72,7 +93,7 @@ func connectionForm(state *ui.Signal[app.Snapshot], actions Actions, name, endpo
 				ui.Column().Style(card).Children(func() {
 					manualConnectionFields(name, endpoint, token, passwordVersion, manual)
 					ui.Row().Style(s.Gap(8)).Children(func() {
-						ui.PrimaryButton("应用连接").OnClick(connect)
+						ui.PrimaryButton("应用连接").Disabled(pending).OnClick(connect)
 						ui.Button("清除输入").OnClick(clearInput).Tooltip("清除令牌和错误提示")
 					})
 					ui.Text(formError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))

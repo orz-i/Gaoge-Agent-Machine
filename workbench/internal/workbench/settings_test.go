@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/workbench/internal/app"
 )
 
@@ -25,9 +26,9 @@ type settingsTestController struct {
 	connectErr        error
 }
 
-func (c *settingsTestController) Connect(p app.Profile) error {
+func (c *settingsTestController) ConnectAsync(p app.Profile, done func(error)) {
 	c.profiles = append(c.profiles, p.Info())
-	return c.connectErr
+	done(c.connectErr)
 }
 
 func (c *settingsTestController) Disconnect() { c.disconnected++ }
@@ -331,6 +332,12 @@ func TestSettingsManualFormClearsSecretAndWorksWithoutPreferences(t *testing.T) 
 	if !tt.HasText("无法应用连接") || tt.HasText("test-secret") || token.Peek() != "" {
 		t.Fatal("unsafe manual failure")
 	}
+	controller.connectErr = v1.ErrOperationRevision
+	viewFill(t, tt, "Bearer 令牌", "test-secret")
+	viewClick(t, tt, "应用连接")
+	if !tt.HasText("操作协议修订不兼容") || page.Peek() != "connections" || token.Peek() != "" {
+		t.Fatal("incompatible session did not leave a safe actionable diagnosis")
+	}
 	controller.connectErr = nil
 	viewFill(t, tt, "Bearer 令牌", "test-secret")
 	page.Set("machines")
@@ -342,7 +349,7 @@ func TestSettingsManualFormClearsSecretAndWorksWithoutPreferences(t *testing.T) 
 	tt.Frame()
 	viewFill(t, tt, "Bearer 令牌", "test-secret")
 	viewClick(t, tt, "应用连接")
-	if token.Peek() != "" || page.Peek() != "machines" || len(controller.profiles) != 2 || !tt.HasText("已应用连接") {
+	if token.Peek() != "" || page.Peek() != "machines" || len(controller.profiles) != 3 || !tt.HasText("已应用连接") {
 		t.Fatal("manual connection failed or retained token")
 	}
 }

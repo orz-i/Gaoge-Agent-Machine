@@ -17,7 +17,7 @@ import (
 // Actions keeps the view testable without a network or a running GAM service.
 type Actions interface {
 	app.WorkflowActions
-	Connect(app.Profile) error
+	ConnectAsync(app.Profile, func(error))
 	RediscoverLocal()
 	Refresh()
 	Disconnect()

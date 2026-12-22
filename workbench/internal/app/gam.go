@@ -3,14 +3,17 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
 )
 
 // API never starts GAM, handles tunnel credentials or implements host behavior.
 type API interface {
+	VerifyAdmission(context.Context) error
 	Read(context.Context) Snapshot
 	OpenTerminal(context.Context, string, int, int) (*TerminalConn, error)
 	Close()
@@ -29,6 +32,52 @@ func NewGAM(profile Profile) (API, error) {
 		return nil, errors.New("无法创建 GAM 客户端，请检查连接设置")
 	}
 	return &gamAPI{profile: profile, client: c}, nil
+}
+
+var (
+	errAdmissionAuth   = errors.New("GAM authentication failed")
+	errAdmissionStatus = errors.New("cannot verify GAM management status")
+)
+
+// Connect-mode services have an authenticated status document. Bare servers
+// intentionally omit that route, but must still prove the exact revision via
+// the authenticated protocol endpoint. Never fall back on a rejected report.
+func (g *gamAPI) VerifyAdmission(ctx context.Context) error {
+	status, err := g.client.ManagementStatus(ctx)
+	if err == nil {
+		err = client.ValidateManagementStatus(status)
+	} else {
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+			_, err = g.client.ProbeOperationProtocol(ctx)
+		}
+	}
+	var apiErr *client.APIError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, v1.ErrOperationRevision):
+		return v1.ErrOperationRevision
+	case errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden):
+		return errAdmissionAuth
+	case ctx.Err() != nil:
+		return ctx.Err()
+	default:
+		return errAdmissionStatus
+	}
+}
+
+// Only allowlisted diagnostics reach the UI: neither upstream errors, server
+// responses, credentials nor paths are rendered.
+func ConnectionErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, v1.ErrOperationRevision):
+		return fmt.Sprintf("GAM 操作协议修订不兼容，需要修订 %d；未切换连接", v1.OperationWireRevision)
+	case errors.Is(err, errAdmissionAuth):
+		return "GAM 身份验证失败；未切换连接"
+	default:
+		return "无法应用连接，请检查连接设置后重试"
+	}
 }
 
 func (g *gamAPI) Close() {

@@ -146,9 +146,9 @@ func (a *settingsActions) save(p app.Preferences, success string) {
 }
 
 // A late startup read must never start discovery over a manual operation.
-func (a *settingsActions) Connect(p app.Profile) error {
+func (a *settingsActions) ConnectAsync(p app.Profile, done func(error)) {
 	a.onLoad = nil
-	return a.settingsController.Connect(p)
+	a.settingsController.ConnectAsync(p, done)
 }
 
 func (a *settingsActions) Disconnect() {

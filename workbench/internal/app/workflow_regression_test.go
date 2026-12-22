@@ -119,8 +119,9 @@ func (f *regressionWorkflowAPI) Events(ctx context.Context, mid, id string, stdo
 
 type regressionAppAPI struct{ workflows *regressionWorkflowAPI }
 
-func (f *regressionAppAPI) Workflows() WorkflowAPI { return f.workflows }
-func (f *regressionAppAPI) Close()                 {}
+func (f *regressionAppAPI) Workflows() WorkflowAPI                { return f.workflows }
+func (f *regressionAppAPI) Close()                                {}
+func (f *regressionAppAPI) VerifyAdmission(context.Context) error { return nil }
 func (f *regressionAppAPI) Read(context.Context) Snapshot {
 	return Snapshot{Machines: []Machine{
 		{ID: "local", Backend: "local", State: "running", Workspace: "local", Terminal: true},

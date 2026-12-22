@@ -25,7 +25,8 @@ type controllerAPI struct {
 	closed atomic.Int32
 }
 
-func (a *controllerAPI) Read(ctx context.Context) Snapshot { return a.read(ctx) }
+func (a *controllerAPI) VerifyAdmission(context.Context) error { return nil }
+func (a *controllerAPI) Read(ctx context.Context) Snapshot     { return a.read(ctx) }
 func (a *controllerAPI) OpenTerminal(ctx context.Context, id string, cols, rows int) (*TerminalConn, error) {
 	call := openCall{ctx: ctx, id: id, cols: cols, rows: rows, reply: make(chan *TerminalConn, 1)}
 	a.open <- call

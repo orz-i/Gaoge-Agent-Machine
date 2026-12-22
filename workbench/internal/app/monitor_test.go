@@ -23,7 +23,7 @@ func TestControllerMonitorPartialFailureAndRecovery(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/management/status":
 			switch statusCalls.Add(1) {
-			case 1, 3, 5:
+			case 1, 2, 4, 6: // admission, then successful polls 1, 3 and 5
 				now := time.Now()
 				encodeFixture(t, w, v1.ConnectStatus{
 					OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
@@ -94,7 +94,7 @@ func TestControllerMonitorPartialFailureAndRecovery(t *testing.T) {
 			t.Fatal("sensitive response escaped into monitor")
 		}
 	}
-	if statusCalls.Load() != 5 || machineCalls.Load() != 5 {
+	if statusCalls.Load() != 6 || machineCalls.Load() != 5 {
 		t.Fatal("monitor did not reuse the existing pair of reads")
 	}
 }
