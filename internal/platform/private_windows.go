@@ -120,7 +120,7 @@ func openPrivateFile(path string) (*os.File, error) {
 	// As with os.Open, let CheckPrivateFile reject directories on the handle.
 	h, err := windows.CreateFile(name, windows.GENERIC_READ,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -173,7 +173,7 @@ func MkdirAllPrivate(path string) error {
 }
 
 func mkdirAllPrivate(path string, sa *windows.SecurityAttributes) error {
-	if info, err := os.Stat(path); err == nil {
+	if info, err := os.Lstat(path); err == nil {
 		if info.IsDir() {
 			return nil
 		}
@@ -200,7 +200,7 @@ func mkdirAllPrivate(path string, sa *windows.SecurityAttributes) error {
 
 // CheckPrivateDir reports ErrNotPrivate unless path is a private directory.
 func CheckPrivateDir(path string) error {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}

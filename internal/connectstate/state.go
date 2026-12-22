@@ -86,7 +86,7 @@ type Runtime struct {
 
 func New(dir string) *Runtime { return &Runtime{dir: dir} }
 
-// Start retains the local credential and replaces any previous runtime snapshot.
+// Start retains the local credential and replaces only a current runtime snapshot.
 // The caller must Close after all status writers and HTTP handlers have stopped.
 func (r *Runtime) Start(token string) (err error) {
 	r.mu.Lock()
@@ -109,6 +109,9 @@ func (r *Runtime) Start(token string) (err error) {
 			err = errors.Join(err, lock.Close())
 		}
 	}()
+	if _, err := LoadRuntime(r.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("refusing to overwrite incompatible runtime metadata: %w", err)
+	}
 	if err := retainToken(r.dir, token); err != nil {
 		return err
 	}

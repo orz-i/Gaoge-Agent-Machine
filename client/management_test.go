@@ -94,10 +94,13 @@ func TestProbeRequiresExactAuthenticatedDocument(t *testing.T) {
 		ok         bool
 	}{
 		{"candidate", `{"operation_revision":2}`, true},
-		{"missing", `{}`, false}, {"earlier", `{"operation_revision":1}`, false},
-		{"future", `{"operation_revision":3}`, false}, {"wrong type", `{"operation_revision":"2"}`, false},
+		{"missing", `{}`, false},
+		{"earlier", `{"operation_revision":1}`, false},
+		{"future", `{"operation_revision":3}`, false},
+		{"wrong type", `{"operation_revision":"2"}`, false},
 		{"duplicate", `{"operation_revision":2,"operation_revision":2}`, false},
-		{"trailing", `{"operation_revision":2}{}`, false}, {"oversize", strings.Repeat(" ", 16<<10) + `{"operation_revision":2}`, false},
+		{"trailing", `{"operation_revision":2}{}`, false},
+		{"oversize", strings.Repeat(" ", 16<<10) + `{"operation_revision":2}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

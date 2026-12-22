@@ -284,10 +284,11 @@ Path('/tmp/original').rmdir()`)
 }
 
 func TestDockerDesktopStrictEditors(t *testing.T) {
-	g := newWorkerGuest(t)
-	discovery, instance := discoverGuest(t, g)
 	for _, app := range []string{"gam.fixture.editor", "org.python.idle"} {
 		t.Run(app, func(t *testing.T) {
+			// Each editor needs its own container and full lifecycle deadline.
+			g := newWorkerGuest(t)
+			discovery, instance := discoverGuest(t, g)
 			opts := guestOptions(g.id, discovery, app)
 			start := time.Now()
 			s, state, err := g.d.StartStrictGuestDesktop(g.ctx, opts, instance)

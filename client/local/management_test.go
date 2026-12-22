@@ -6,15 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
+	"github.com/orz-i/Gaoge-Agent-Machine/client/local/localtest"
 )
 
 func TestVerifiedDiscoveryAndOwnedShutdown(t *testing.T) {
@@ -23,18 +21,17 @@ func TestVerifiedDiscoveryAndOwnedShutdown(t *testing.T) {
 		saved, live int
 		replace     bool
 	}{
-		{"current", 2, 2, false}, {"old saved", 1, 2, false}, {"old live", 2, 1, false},
-		{"future saved", 3, 2, false}, {"missing live", 2, 0, false}, {"replacement", 2, 2, true},
+		{"current", 2, 2, false},
+		{"old saved", 1, 2, false},
+		{"old live", 2, 1, false},
+		{"both old", 1, 1, false},
+		{"future live", 2, 3, false},
+		{"future saved", 3, 2, false},
+		{"missing live", 2, 0, false},
+		{"replacement", 2, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "gam")
-			if err := platform.MkdirAllPrivate(dir); err != nil {
-				t.Fatal(err)
-			}
 			token := strings.Repeat("e", 64)
-			if err := connectstate.PersistToken(dir, token); err != nil {
-				t.Fatal(err)
-			}
 			now := time.Now().UTC()
 			identity := v1.ConnectStatus{Version: 1, OperationRevision: tc.saved, InstanceID: "owned", PID: 1, StartedAt: now, UpdatedAt: now, ProcessRunning: true, TunnelState: v1.TunnelDisconnected}
 			var replaced atomic.Bool
@@ -72,13 +69,7 @@ func TestVerifiedDiscoveryAndOwnedShutdown(t *testing.T) {
 			}))
 			defer srv.Close()
 			identity.LocalAPI = v1.LocalAPIStatus{Address: strings.TrimPrefix(srv.URL, "http://"), Listening: true}
-			data, err := json.Marshal(identity)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := platform.WritePrivateFile(filepath.Join(dir, connectstate.ManagementFile), data); err != nil {
-				t.Fatal(err)
-			}
+			dir := localtest.NewState(t, token, identity)
 			instance, err := Discover(t.Context(), dir)
 			if tc.saved != 2 || tc.live != 2 {
 				if !errors.Is(err, v1.ErrOperationRevision) || instance.Token() != "" || tc.saved != 2 && reads.Load() != 0 {
@@ -92,7 +83,7 @@ func TestVerifiedDiscoveryAndOwnedShutdown(t *testing.T) {
 			if err != nil || instance.Endpoint() != srv.URL || instance.Status.InstanceID != "owned" || instance.Token() != token {
 				t.Fatalf("invalid verified identity, err=%v", err)
 			}
-			data, err = json.Marshal(instance)
+			data, err := json.Marshal(instance)
 			if err != nil || strings.Contains(string(data)+fmt.Sprintf("%v %#v", instance, instance), token) {
 				t.Fatal("credential in published instance")
 			}
