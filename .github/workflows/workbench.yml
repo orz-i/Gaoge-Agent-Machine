@@ -20,16 +20,45 @@ defaults:
     working-directory: workbench
 
 jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: go1.27.5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: |
+            go.sum
+            workbench/go.sum
+      - run: go mod download github.com/orz-i/Gaoge-Agent-Machine github.com/orz-i/Gaoge-Agent-Machine/api
+      - name: Build all six unsigned GAM assets from the locked modules
+        run: go run -mod=readonly ./cmd/candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gam-candidates
+          path: dist/candidate
+          if-no-files-found: error
+
   windows:
+    needs: candidate
     runs-on: windows-2025
     timeout-minutes: 25
     env:
+      GOTOOLCHAIN: go1.27.5
       CGO_ENABLED: "1"
       GOFLAGS: -mod=readonly
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: workbench/go.mod
@@ -49,12 +78,15 @@ jobs:
         run: go vet ./...
       - name: Race workbench controllers and native views
         run: go test -race -count=1 ./internal/app ./internal/workbench
-      - name: Build matching GAM for local service acceptance
-        working-directory: .
-        run: go build -mod=readonly -o workbench/bin/gam-acceptance.exe ./cmd/gam
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: gam-candidates
+          path: dist/candidate
+      - name: Verify the complete candidate and stage its Windows asset
+        run: go run ./cmd/portable -stage -arch amd64
       - name: Accept local service and task recovery
         env:
-          GAM_WORKBENCH_SERVER_BINARY: ${{ github.workspace }}\workbench\bin\gam-acceptance.exe
+          GAM_WORKBENCH_SERVER_BINARY: ${{ github.workspace }}\workbench\bin\gam.exe
         run: go test -race -mod=readonly ./internal/app -run '^TestLocalServiceAcceptance$' -count=1 -v
       - name: Exercise pinned MyGo terminal plugin
         run: go test github.com/egoist/mygo/plugins/terminal -run 'TestKeys|TestPaint' -count=1
