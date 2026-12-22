@@ -19,7 +19,7 @@ func editorCases(parent string) []string {
 }
 
 func requiredDesktopServiceTests() []string {
-	required := []string{strictDesktop}
+	required := withCases(strictDesktop, "fixture_isolation", "restart")
 	for _, transport := range []string{"direct", "reverse", "mtls"} {
 		required = append(required, editorCases(strictDesktop+"/"+transport)...)
 	}

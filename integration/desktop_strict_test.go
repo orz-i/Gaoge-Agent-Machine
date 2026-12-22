@@ -111,32 +111,57 @@ func TestStrictDesktopService(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &strictFixture{ctx: ctx, operator: key, policy: filepath.Join(privateTempDir(t), "desktop.json")}
-	f.authorize(t)
-	args := append(f.dockerArgs(image), "--desktop-policy-file", f.policy)
-	p, token, hub := startDesktopConnect(t, binary, args)
-	f.local = p.client
+	// Direct UI actions do not depend on the other runs' guest state. Give
+	// only that phase its own daemon, scope and container and overlap it
+	// with the reverse phase. The handoff from reverse to mTLS and the
+	// machine restart still run against exactly the same container below.
+	type fixtureIdentity struct{ machine, scope, volume, listener string }
+	directReady := make(chan fixtureIdentity, 1)
+	directDone := make(chan struct{})
+	go func() {
+		defer close(directDone)
+		defer close(directReady)
+		t.Run("direct", func(t *testing.T) {
+			f, p, _, token, _ := newStrictDesktopFixture(t, ctx, binary, image)
+			defer func() { f.remove(t, f.local) }()
+			f.start(t, ctx, f.local, image)
+			directReady <- fixtureIdentity{f.ID, f.scope, f.volume, p.url}
+			direct := desktopEndpoint{sdk: f.local, url: p.url, token: token}
+			f.denied(t, direct)
+			f.authorize(t, tkEditor, idleEditor)
+			f.editors(t, direct)
+			f.interrupt(t, direct)
+		})
+	}()
+	defer func() { <-directDone }()
+
+	f, p, args, token, hub := newStrictDesktopFixture(t, ctx, binary, image)
 	defer func() { f.remove(t, f.local) }()
 	f.start(t, ctx, f.local, image)
 	t.Logf("dedicated Linux container %s, image %s, worker xvfb-1", f.ID, f.Image)
-	direct := desktopEndpoint{sdk: f.local, url: p.url, token: token}
-	reverse := hub.edge(t, f.ID)
-	f.denied(t, direct)
-	f.authorize(t, tkEditor, idleEditor)
-	for _, path := range []struct {
-		name string
-		ep   desktopEndpoint
-	}{{"direct", direct}, {"reverse", reverse}} {
-		if !t.Run(path.name, func(t *testing.T) {
-			f.editors(t, path.ep)
-			f.interrupt(t, path.ep)
+	// The verdict on a focused -run must remain honest: no distinct-fixture
+	// pass is recorded unless the direct daemon really ran and became ready.
+	select {
+	case direct, ok := <-directReady:
+		if ok && !t.Run("fixture_isolation", func(t *testing.T) {
+			if direct.machine == "" || direct.scope == "" || direct.volume == "" || direct.listener == "" ||
+				f.ID == direct.machine || f.scope == direct.scope || f.volume == direct.volume || p.url == direct.listener {
+				t.Fatal("concurrent desktop fixtures share a machine, scope, volume or listener")
+			}
 		}) {
 			return
 		}
+	case <-ctx.Done():
+		t.Fatal("independent direct desktop fixture did not start before the suite deadline")
+	}
+	f.denied(t, desktopEndpoint{sdk: f.local, url: p.url, token: token})
+	f.authorize(t, tkEditor, idleEditor)
+	reverse := hub.edge(t, f.ID)
+	if !t.Run("reverse", func(t *testing.T) {
+		f.editors(t, reverse)
+		f.interrupt(t, reverse)
+	}) {
+		return
 	}
 	f.revoke(t, reverse)
 	f.authorize(t, tkEditor, idleEditor)
@@ -151,25 +176,43 @@ func TestStrictDesktopService(t *testing.T) {
 	if !t.Run("mtls", func(t *testing.T) { f.editors(t, tls) }) {
 		return
 	}
-	current := f.open(t, tls, idleEditor)
-	f.memoryPeak(t)
-	if err := f.local.StopMachine(ctx, f.ID); err != nil {
-		t.Fatal(err)
+	if !t.Run("restart", func(t *testing.T) {
+		current := f.open(t, tls, idleEditor)
+		f.memoryPeak(t)
+		if err := f.local.StopMachine(ctx, f.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.local.StartMachine(ctx, f.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.retired(t, current.state.ID)
+		next := f.open(t, tls, idleEditor)
+		// Xvfb may reuse a display number. Credentials and observations must rotate.
+		if next.state.ID == current.state.ID || next.state.Control.Token == current.state.Control.Token || next.frame.ObservationID == current.frame.ObservationID {
+			t.Fatal("container restart reused the previous session, token or observation")
+		}
+		next.close(t)
+	}) {
+		return
 	}
-	if err := f.local.StartMachine(ctx, f.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.retired(t, current.state.ID)
-	next := f.open(t, tls, idleEditor)
-	// Xvfb may reuse a display number. Credentials and observations must rotate.
-	if next.state.ID == current.state.ID || next.state.Control.Token == current.state.Control.Token || next.frame.ObservationID == current.frame.ObservationID {
-		t.Fatal("container restart reused the previous session, token or observation")
-	}
-	next.close(t)
 	if n := len(f.latency); n > 0 {
 		slices.Sort(f.latency)
 		t.Logf("numbered input to changed SDK frame across transports: n=%d p95=%s max=%s", n, f.latency[(95*n-1)/100], f.latency[n-1])
 	}
+}
+
+func newStrictDesktopFixture(t *testing.T, ctx context.Context, binary, image string) (*strictFixture, *serviceProcess, []string, string, *desktopHub) {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &strictFixture{ctx: ctx, operator: key, policy: filepath.Join(privateTempDir(t), "desktop.json")}
+	f.authorize(t)
+	args := append(f.dockerArgs(image), "--desktop-policy-file", f.policy)
+	p, token, hub := startDesktopConnect(t, binary, args)
+	f.local = p.client
+	return f, p, args, token, hub
 }
 
 func (f *strictFixture) denied(t *testing.T, ep desktopEndpoint) {
