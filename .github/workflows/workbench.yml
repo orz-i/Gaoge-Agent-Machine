@@ -21,7 +21,8 @@ defaults:
 
 jobs:
   candidate:
-    runs-on: ubuntu-24.04
+    # Use Apple codesign on the Intel helper before freezing the six raw bytes.
+    runs-on: macos-15
     timeout-minutes: 15
     env:
       GOWORK: "off"
@@ -38,7 +39,9 @@ jobs:
             go.sum
             workbench/go.sum
       - run: go mod download github.com/orz-i/Gaoge-Agent-Machine github.com/orz-i/Gaoge-Agent-Machine/api
-      - name: Build all six unsigned GAM assets from the locked modules
+      - name: Verify deterministic Intel candidate seal
+        run: go test -count=1 ./internal/candidate
+      - name: Build and freeze all six unpublished GAM assets from the locked modules
         run: go run -mod=readonly ./cmd/candidate
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -1,4 +1,4 @@
-// Package candidate builds the unsigned six-target development cohort from
+// Package candidate builds the unpublished six-target development cohort from
 // the Workbench module pins. The CLI is an external consumer of both modules.
 package candidate
 
@@ -139,6 +139,11 @@ func compile(dir, dest, platform string) error {
 
 // Build refuses to merge a new build into any existing directory.
 func Build(out string) (err error) {
+	// A frozen candidate includes the macOS ad hoc integrity seal for the Intel
+	// helper. Only the producer needs Apple codesign; consumers are portable.
+	if runtime.GOOS != "darwin" {
+		return errors.New("build the canonical candidate on macOS, or consume the existing gam-candidates artifact")
+	}
 	p, err := pins()
 	if err != nil {
 		return err
@@ -161,6 +166,9 @@ func Build(out string) (err error) {
 		if err = compile(dir, filepath.Join(out, filename(platform)), platform); err != nil {
 			return err
 		}
+	}
+	if err = sealIntelHelper(filepath.Join(out, filename("darwin/amd64"))); err != nil {
+		return err
 	}
 	return p.process(out, true)
 }

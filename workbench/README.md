@@ -350,7 +350,7 @@ NSIS installer）：
 
 也可运行 `sh scripts/build-workbench.sh [amd64|arm64]`。脚本依次：
 
-1. 从 `dist/candidate` 校验全部六件 GAM 候选、模块与摘要，只把对应 Windows 资产原样复制到 `workbench/bin/gam.exe`。若没有现成候选，先在 `workbench/` 运行 `go mod download` 和 `go run ./cmd/candidate`；缺件或无效的输入不会回退到重新编译。
+1. 从 `dist/candidate` 校验全部六件 GAM 候选、模块与摘要，只把对应 Windows 资产原样复制到 `workbench/bin/gam.exe`。若没有现成候选，请下载 Workbench 的 `gam-candidates` 工件，或在 macOS 的 `workbench/` 运行 `go mod download` 和 `go run ./cmd/candidate`。生产器在冻结摘要前只给 Intel macOS GAM 添加稳定的本地 ad hoc 签名，不使用证书、不公证，候选仍是禁止发布的 `local-unsigned-candidate`；缺件或无效的输入不会回退到重新编译。
 2. 在 `workbench/` 执行
    `go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 build -platform windows/amd64 -skip-installer -o bin/portable`
    （ARM64 时使用 `windows/arm64`）。CLI 从依赖插件的已校验 manifest 取得 DLL，
