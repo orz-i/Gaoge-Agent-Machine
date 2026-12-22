@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,17 @@ import (
 // Both first connection and replacement must fail *before* the first machine
 // or control request. No untrusted server diagnostics get past the adapter.
 func TestManualAdmissionRejectsBeforeSession(t *testing.T) {
+	valid := newDiscoveryFixture(t)
+	report := func(running, listening bool) string {
+		t.Helper()
+		status := valid.live
+		status.ProcessRunning, status.LocalAPI.Listening = running, listening
+		data, err := json.Marshal(status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
 	for _, tc := range []struct {
 		name, report string
 		status       int
@@ -25,6 +37,8 @@ func TestManualAdmissionRejectsBeforeSession(t *testing.T) {
 		{"old", `{"operation_revision":1}`, 200, v1.ErrOperationRevision, false},
 		{"future", `{"operation_revision":3}`, 200, v1.ErrOperationRevision, false},
 		{"malformed", `{"operation_revision":2}`, 200, errAdmissionStatus, false},
+		{"stopped", report(false, true), 200, errAdmissionStopped, false},
+		{"not-listening", report(true, false), 200, errAdmissionNotListening, false},
 		{"unauthenticated", discoveryToken, 401, errAdmissionAuth, false},
 		{"forbidden", discoveryToken, 403, errAdmissionAuth, false},
 		{"bare-old", `{"operation_revision":1}`, 200, v1.ErrOperationRevision, true},
@@ -57,14 +71,23 @@ func TestManualAdmissionRejectsBeforeSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := NewController(t.Context(), func(Snapshot) {})
+			states := make(chan Snapshot, 16)
+			c := NewController(t.Context(), func(s Snapshot) { states <- s })
 			defer c.Close()
+			if err := c.SetRefreshSeconds(0); err != nil {
+				t.Fatal(err)
+			}
 			reject := func() {
 				t.Helper()
 				before := controllerSnapshot(t, c)
 				err := c.Connect(p)
-				if !errors.Is(err, tc.want) || strings.Contains(err.Error(), discoveryToken) || strings.Contains(ConnectionErrorMessage(err), discoveryToken) {
+				message := ConnectionErrorMessage(err)
+				if !errors.Is(err, tc.want) || strings.Contains(err.Error(), discoveryToken) || strings.Contains(message, discoveryToken) {
 					t.Fatalf("unexpected admission error: %v", err)
+				}
+				if (errors.Is(tc.want, errAdmissionStopped) && !strings.Contains(message, "进程已停止")) ||
+					(errors.Is(tc.want, errAdmissionNotListening) && !strings.Contains(message, "API 未监听")) {
+					t.Fatalf("missing inactive-service diagnostic: %q", message)
 				}
 				after := controllerSnapshot(t, c)
 				if after.Configured != before.Configured || after.Profile != before.Profile || after.ProfileGeneration != before.ProfileGeneration {
@@ -72,7 +95,6 @@ func TestManualAdmissionRejectsBeforeSession(t *testing.T) {
 				}
 			}
 			reject()
-			valid := newDiscoveryFixture(t)
 			profile, err := NewProfile("existing", valid.server.URL, discoveryToken)
 			if err != nil {
 				t.Fatal(err)
@@ -80,7 +102,10 @@ func TestManualAdmissionRejectsBeforeSession(t *testing.T) {
 			if err = c.Connect(profile); err != nil {
 				t.Fatal(err)
 			}
+			waitSnapshot(t, states, func(s Snapshot) bool { return len(s.Monitor.Samples) == 1 })
 			reject()
+			c.Refresh()
+			waitSnapshot(t, states, func(s Snapshot) bool { return len(s.Monitor.Samples) == 2 && s.Profile == profile.Info() })
 			want := int32(2)
 			if tc.bare {
 				want = 4

@@ -35,8 +35,10 @@ func NewGAM(profile Profile) (API, error) {
 }
 
 var (
-	errAdmissionAuth   = errors.New("GAM authentication failed")
-	errAdmissionStatus = errors.New("cannot verify GAM management status")
+	errAdmissionAuth         = errors.New("GAM authentication failed")
+	errAdmissionStatus       = errors.New("cannot verify GAM management status")
+	errAdmissionStopped      = errors.New("GAM process is not running")
+	errAdmissionNotListening = errors.New("GAM local API is not listening")
 )
 
 // Connect-mode services have an authenticated status document. Bare servers
@@ -46,6 +48,14 @@ func (g *gamAPI) VerifyAdmission(ctx context.Context) error {
 	status, err := g.client.ManagementStatus(ctx)
 	if err == nil {
 		err = client.ValidateManagementStatus(status)
+		if err == nil {
+			switch {
+			case !status.ProcessRunning:
+				return errAdmissionStopped
+			case !status.LocalAPI.Listening:
+				return errAdmissionNotListening
+			}
+		}
 	} else {
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
@@ -75,6 +85,10 @@ func ConnectionErrorMessage(err error) string {
 		return fmt.Sprintf("GAM 操作协议修订不兼容，需要修订 %d；未切换连接", v1.OperationWireRevision)
 	case errors.Is(err, errAdmissionAuth):
 		return "GAM 身份验证失败；未切换连接"
+	case errors.Is(err, errAdmissionStopped):
+		return "GAM 进程已停止；未切换连接"
+	case errors.Is(err, errAdmissionNotListening):
+		return "GAM 本地 API 未监听；未切换连接"
 	default:
 		return "无法应用连接，请检查连接设置后重试"
 	}
