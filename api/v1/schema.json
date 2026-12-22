@@ -36,10 +36,14 @@
         "address": { "type": "string", "description": "Literal loopback IP:port selected by the local listener." }
       }
     },
+    "OperationProtocol": {
+      "type": "object", "additionalProperties": false, "required": ["operation_revision"],
+      "properties": {"operation_revision": {"type":"integer","const":2}}
+    },
     "ConnectStatus": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"],
+      "required": ["version", "operation_revision", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"],
       "properties": {
         "version": { "type": "integer", "const": 1 },
         "operation_revision": { "type":"integer", "const":2 },

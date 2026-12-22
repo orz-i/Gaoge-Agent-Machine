@@ -22,8 +22,8 @@ type LocalAPIStatus struct {
 // Persisted copies are historical observations; verify the instance through the
 // local API before treating a saved running/connected state as current.
 type ConnectStatus struct {
-	// Zero identifies a daemon predating canonical durable command batches.
-	OperationRevision int            `json:"operation_revision,omitempty"`
+	// OperationRevision is independent of the management envelope Version.
+	OperationRevision int            `json:"operation_revision"`
 	Version           int            `json:"version"`
 	InstanceID        string         `json:"instance_id"`
 	PID               int            `json:"pid"`

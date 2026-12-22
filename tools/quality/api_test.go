@@ -32,7 +32,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 }
 func TestOperationExtensionsSchema(t *testing.T) {}
 func TestHostDesktopSchemaContracts(t *testing.T) {}
-func TestV1ExtensionsPreserveLegacyJSON(t *testing.T) {}
+func TestStableExtensionWireShapes(t *testing.T) {}
 func TestProtocolJSONRoundTrip(t *testing.T) { if Protocol() != 1 { t.Fatal() } }
 func TestMachineEnvironmentFieldsAreOptional(t *testing.T) {}
 func TestDesktopNegotiationFourPolicies(t *testing.T) {
