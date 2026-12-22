@@ -13,7 +13,7 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/moby/moby/api v1.53.0
 	github.com/moby/moby/client v0.2.2
-	github.com/orz-i/Gaoge-Agent-Machine/api v0.0.0-20261221131313-75b47ce6ca8c
+	github.com/orz-i/Gaoge-Agent-Machine/api v0.0.0-20261222012420-0bce68ee53ce
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 )
