@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
+	localmgmt "github.com/orz-i/Gaoge-Agent-Machine/client/local"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
@@ -124,7 +124,7 @@ func (m *Manager) stopWindows(ctx context.Context, c Config) error {
 	if !status.Running {
 		return nil
 	}
-	if err := connectstate.RequestShutdown(ctx, c.StateDir); err != nil {
+	if err := localmgmt.RequestShutdown(ctx, c.StateDir); err != nil {
 		_, enableErr := m.options.Runner.Run(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsEnableTaskCommand)
 		return errors.Join(fmt.Errorf("request graceful GAM shutdown: %w", err), enableErr)
 	}

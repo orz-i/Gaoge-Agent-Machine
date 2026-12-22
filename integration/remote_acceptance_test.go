@@ -113,14 +113,14 @@ func (cfg remoteAcceptanceConfig) request(phase string) machine.OperationRequest
 	if phase == "restart" {
 		wait = "600"
 	}
-	return machine.OperationRequest{Command: machine.Command{Dir: cfg.dir(phase), Args: acceptanceScript(cfg.ExpectedOS,
+	return machine.OperationRequest{Commands: []machine.Command{{Dir: cfg.dir(phase), Args: acceptanceScript(cfg.ExpectedOS,
 		"printf x >> count; uname -s; uname -m; printf out-before; printf err-before >&2; "+
 			"i=0; while [ ! -f release ] && [ \"$i\" -lt "+wait+" ]; do sleep 1; i=$((i+1)); done; "+
 			"test -f release || exit 99; printf out-after; printf err-after >&2; exit 7",
 		"Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write(\"Windows`n$env:PROCESSOR_ARCHITECTURE`n\"); "+
 			"[Console]::Out.Write('out-before'); [Console]::Error.Write('err-before'); "+
 			"$i = 0; while (-not (Test-Path release) -and $i -lt "+wait+") { Start-Sleep 1; $i++ }; "+
-			"if (-not (Test-Path release)) { exit 99 }; [Console]::Out.Write('out-after'); [Console]::Error.Write('err-after'); exit 7")}}
+			"if (-not (Test-Path release)) { exit 99 }; [Console]::Out.Write('out-after'); [Console]::Error.Write('err-after'); exit 7")}}}
 }
 
 // acceptanceScript returns a command for the Machine under test: posix runs
@@ -267,12 +267,11 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("cannot construct negative certificate client")
 	}
 	defer badCert.Close()
-	if _, err := badCert.ListMachines(ctx); err == nil ||
-		(!strings.Contains(err.Error(), "remote error: tls:") &&
-			!strings.Contains(err.Error(), "http2: client conn could not be established") &&
-			!strings.Contains(err.Error(), "connection reset by peer")) {
-		t.Fatalf("untrusted client did not produce a TLS rejection: %v", err)
+	var apiErr *client.APIError
+	if _, err := badCert.ListMachines(ctx); err == nil || errors.As(err, &apiErr) {
+		t.Fatal("untrusted client reached the HTTP API")
 	}
+	requirePeerCertificateRejection(t, ctx, u.Host, dialer.Config, cert, key)
 	badServer, err := client.NewRemote(cfg.BaseURL, token, client.RemoteTLS{ServerCAFile: untrusted.path, CertificateFile: cfg.CertificateFile, PrivateKeyFile: cfg.PrivateKeyFile})
 	if err != nil {
 		t.Fatal("cannot construct negative server trust client")
@@ -287,6 +286,42 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("approved connection failed after negative authentication checks")
 	}
 	t.Log("A PASS: TLS 1.3, mTLS, bearer token, negative trust checks and machine/workspace discovery")
+}
+
+// TLS 1.3 may report handshake success to the client before the server checks
+// its certificate. An HTTP write can then race the peer's fatal alert and see
+// a broken pipe instead. Read the alert on a fresh connection without writing
+// an HTTP request: an EOF, reset, deadline or unrelated alert is not evidence.
+func requirePeerCertificateRejection(t *testing.T, ctx context.Context, address string, trusted *tls.Config, cert, key string) {
+	t.Helper()
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		t.Fatal("cannot read negative client certificate")
+	}
+	config := trusted.Clone()
+	config.Certificates = []tls.Certificate{pair}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	dialer := tls.Dialer{Config: config}
+	conn, err := dialer.DialContext(probe, "tcp", address)
+	if err == nil {
+		defer closeTestResource(t, conn)
+		deadline, _ := probe.Deadline()
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		var b [1]byte
+		_, err = conn.Read(b[:])
+	}
+	var peer *net.OpError
+	if !errors.As(err, &peer) || peer.Op != "remote error" {
+		t.Fatalf("missing peer certificate rejection: %v", err)
+	}
+	switch peer.Err.Error() {
+	case "tls: certificate required", "tls: unknown certificate authority", "tls: bad certificate":
+	default:
+		t.Fatalf("unexpected peer alert: %v", peer.Err)
+	}
 }
 
 func acceptanceCleanup(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfig, c *client.Client, phase string, files ...string) {
@@ -349,7 +384,7 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("identical operation submission failed")
 	}
 	acceptanceIdentity(t, r, again)
-	_, err = c.SubmitOperation(ctx, mid, id, machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", ":"}}})
+	_, err = c.SubmitOperation(ctx, mid, id, machine.OperationRequest{Commands: []machine.Command{{Args: []string{"/bin/sh", "-c", ":"}}}})
 	checkStatus(t, err, 409)
 	closeTestResource(t, s)
 	c.Close()
@@ -367,9 +402,9 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	}
 	acceptanceIdentity(t, receipt, again)
 	t.Logf("C/D PASS: remote=%s/%s, exit=7, stable ID, conflict=409, one side effect, fresh client and both SSE offsets", cfg.ExpectedOS, cfg.ExpectedArch)
-	long := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
+	long := machine.OperationRequest{Commands: []machine.Command{{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
 		"printf '%s' \"$$\" > cancel-pid; printf ready; sleep 5; printf late > cancel-late",
-		"Set-Content -NoNewline -Path cancel-pid -Value $PID; [Console]::Out.Write('ready'); Start-Sleep 5; Set-Content -NoNewline -Path cancel-late -Value late")}}
+		"Set-Content -NoNewline -Path cancel-pid -Value $PID; [Console]::Out.Write('ready'); Start-Sleep 5; Set-Content -NoNewline -Path cancel-late -Value late")}}}
 	pending[cfg.RunID+"-cancel"] = true
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-cancel", long); err != nil {
 		t.Fatal("cannot submit cancellation test")
@@ -395,11 +430,11 @@ func acceptanceCore(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 	_, err = c.Download(ctx, mid, path.Join(dir, "cancel-late"), io.Discard)
 	checkStatus(t, err, 404)
 	testPTYAt(t, ctx, c, mid, dir, cfg.ExpectedOS)
-	checkReq := machine.OperationRequest{Command: machine.Command{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
+	checkReq := machine.OperationRequest{Commands: []machine.Command{{Dir: dir, Args: acceptanceScript(cfg.ExpectedOS,
 		"! kill -0 \"$(cat cancel-pid)\" 2>/dev/null && ! kill -0 \"$(cat terminal-pid)\" 2>/dev/null && test ! -e cancel-late && test ! -e terminal-late",
 		"foreach ($file in @('cancel-pid', 'terminal-pid')) { "+
 			"if (Get-Process -Id ([int](Get-Content $file)) -ErrorAction SilentlyContinue) { exit 1 } }; "+
-			"if ((Test-Path cancel-late) -or (Test-Path terminal-late)) { exit 1 }; exit 0")}}
+			"if ((Test-Path cancel-late) -or (Test-Path terminal-late)) { exit 1 }; exit 0")}}}
 	if _, err = c.SubmitOperation(ctx, mid, cfg.RunID+"-reaped", checkReq); err != nil {
 		t.Fatal("cannot check test process reclamation")
 	}

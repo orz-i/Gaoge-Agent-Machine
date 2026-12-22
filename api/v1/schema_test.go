@@ -184,6 +184,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.MobileActionResult{},
 		v1.LocalAPIStatus{},
 		v1.ConnectStatus{},
+		v1.OperationProtocol{},
 		v1.LocalRoot{},
 		v1.AddLocalRootRequest{},
 		v1.ListLocalRootsResponse{},
@@ -212,7 +213,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 	exitZero := 0
 	samples := []interface{}{
 		v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"},
-		v1.ConnectStatus{Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true, LocalAPI: v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"}, TunnelState: v1.TunnelConnected, StartedAt: now, UpdatedAt: now},
+		v1.ConnectStatus{OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance-1", PID: 42, ProcessRunning: true, LocalAPI: v1.LocalAPIStatus{Listening: true, Address: "127.0.0.1:43123"}, TunnelState: v1.TunnelConnected, StartedAt: now, UpdatedAt: now},
 		v1.LocalRoot{ID: "local-root-0123456789abcdef", Name: "project", Path: "/tmp/project", Default: false, CreatedAt: now},
 		v1.AddLocalRootRequest{Path: "/tmp/project", Name: "project"},
 		v1.ListLocalRootsResponse{Roots: []v1.LocalRoot{{ID: "local", Name: "workspace", Path: "/tmp/workspace", Default: true, CreatedAt: now}}},
@@ -225,7 +226,7 @@ func TestSchemaMatchesExportedGoTypes(t *testing.T) {
 		v1.Command{Args: []string{"echo", "hi"}, Dir: "sub"},
 		v1.TerminalSize{Rows: 24, Cols: 80},
 		v1.ProcessResult{StartedAt: now, FinishedAt: now, ExitCode: 0, Cancelled: false},
-		v1.OperationRequest{Command: v1.Command{Args: []string{"ls"}, Dir: ""}, Input: []byte("in")},
+		v1.OperationRequest{Commands: []v1.Command{{Args: []string{"ls"}, Dir: ""}}, Input: []byte("in")},
 		v1.OperationRequest{Commands: []v1.Command{{Args: []string{"ls"}}, {Args: []string{"pwd"}}}, TimeoutMS: 100, ContinueOnError: true},
 		v1.CommandResult{Index: 0, State: v1.OperationSucceeded, StartedAt: now, FinishedAt: now, ExitCode: &exitZero, Signal: "signal", Error: "error", Stdout: "out", Stderr: "err", StdoutTruncated: true, StderrTruncated: true},
 		v1.Transfer{Bytes: 1, SHA256: strings.Repeat("a", 64)},
@@ -495,13 +496,13 @@ func TestOperationExtensionsSchema(t *testing.T) {
 	}
 }
 
-func TestV1ExtensionsPreserveLegacyJSON(t *testing.T) {
+func TestStableExtensionWireShapes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		value any
 		want  string
 	}{
-		{v1.OperationRequest{Command: v1.Command{Args: []string{"echo", "hi"}}, Input: []byte("in")}, `{"command":{"Args":["echo","hi"],"Dir":""},"input":"aW4="}`},
+		{v1.OperationRequest{Commands: []v1.Command{{Args: []string{"echo", "hi"}}}, Input: []byte("in")}, `{"commands":[{"args":["echo","hi"],"dir":"."}],"input":"aW4="}`},
 		{v1.SearchFilesRequest{Query: "needle"}, `{"query":"needle"}`},
 		{v1.SearchFileMatch{Path: "file", Line: 1, Text: "needle"}, `{"path":"file","line":1,"text":"needle"}`},
 		{v1.PatchFileRequest{Path: "file", OldText: "old", NewText: "new"}, `{"path":"file","old_text":"old","new_text":"new"}`},
@@ -515,7 +516,7 @@ func TestV1ExtensionsPreserveLegacyJSON(t *testing.T) {
 	} {
 		data, err := json.Marshal(tc.value)
 		if err != nil || string(data) != tc.want {
-			t.Errorf("legacy %T JSON: %s, %v; want %s", tc.value, data, err, tc.want)
+			t.Errorf("%T JSON: %s, %v; want %s", tc.value, data, err, tc.want)
 		}
 	}
 }

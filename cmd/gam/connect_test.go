@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
+	localmgmt "github.com/orz-i/Gaoge-Agent-Machine/client/local"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/daemon"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
@@ -58,9 +59,9 @@ func TestConnectBrowserDiscoveryAndDisable(t *testing.T) {
 			if cfg.BrowserExecutable != want {
 				t.Fatalf("browser=%q", cfg.BrowserExecutable)
 			}
-			args := opts.daemonConfig(executable, cfg.BrowserExecutable).ConnectArgs()
-			if strings.Contains(strings.Join(args, " "), "--disable-browser") != tc.disabled {
-				t.Fatalf("daemon args=%v", args)
+			stored := opts.daemonConfig(executable, cfg.BrowserExecutable)
+			if stored.Runtime.DisableBrowser != tc.disabled || stored.Runtime.BrowserExecutable != want {
+				t.Fatalf("daemon browser config = %+v", stored.Runtime)
 			}
 		})
 	}
@@ -406,7 +407,7 @@ func checkLocalOnlyManagement(t *testing.T, mode string) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("local-only management API status = %d", response.StatusCode)
 	}
-	live, err := connectstate.LiveStatus(ctx, stateDir, saved)
+	live, err := localmgmt.LiveStatus(ctx, stateDir, saved)
 	if err != nil || live.InstanceID != saved.InstanceID || live.TunnelState != v1.TunnelStopped {
 		t.Fatalf("same local runtime verification = %+v %v", live, err)
 	}
@@ -437,7 +438,7 @@ func checkLocalOnlyManagement(t *testing.T, mode string) {
 	if response.StatusCode != http.StatusConflict {
 		t.Fatalf("stale instance shutdown returned %d", response.StatusCode)
 	}
-	if err := connectstate.RequestShutdown(ctx, stateDir); err != nil {
+	if err := localmgmt.RequestShutdown(ctx, stateDir); err != nil {
 		t.Fatalf("instance-bound authenticated shutdown: %v", err)
 	}
 	select {
@@ -482,16 +483,12 @@ func TestLocalOnlyNeverContactsSavedGaogeServer(t *testing.T) {
 	}
 }
 
-func TestConnectDaemonArgsPropagateLocalListener(t *testing.T) {
+func TestConnectDaemonStoresLocalListener(t *testing.T) {
 	opts, err := parseConnectOptions([]string{"--state-dir", "state", "--local-listen", "127.0.0.1:43123"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := opts.daemonConfig("gam", "")
-	args := config.ConnectArgs()
-	if len(args) != 9 || args[7] != "--local-listen" || args[8] != "127.0.0.1:43123" {
-		t.Fatalf("daemon args = %v", args)
-	}
 	saved, err := optionsFromDaemonConfig(config)
 	if err != nil || saved.LocalListen != "127.0.0.1:43123" {
 		t.Fatalf("persisted daemon listener = %+v, %v", saved, err)
@@ -525,7 +522,7 @@ func TestLocalOnlyDaemonConfigPersistsModeWithoutCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := manager.Config()
-	if err != nil || !saved.LocalOnly || strings.Contains(strings.Join(saved.ConnectArgs(), " "), "credentials-file") {
+	if err != nil || !saved.LocalOnly {
 		t.Fatalf("saved local-only config = %+v, %v", saved, err)
 	}
 	if _, err := os.Stat(filepath.Join(state, "tunnel-credentials.json")); !os.IsNotExist(err) {

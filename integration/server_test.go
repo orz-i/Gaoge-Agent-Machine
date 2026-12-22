@@ -399,8 +399,8 @@ func TestServerProcess(t *testing.T) {
 	testFiles(t, ctx, c, "local")
 	testPTY(t, ctx, c, "local", runtime.GOOS)
 
-	req := machine.OperationRequest{Command: machine.Command{Args: localScript("printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7",
-		">>count <nul set /p =x& <nul set /p =first& ping -n 3 127.0.0.1 >nul& <nul set /p =second& >&2 <nul set /p =error& exit 7")}}
+	req := machine.OperationRequest{Commands: []machine.Command{{Args: localScript("printf x >> count; printf first; sleep 2; printf second; printf error >&2; exit 7",
+		">>count <nul set /p =x& <nul set /p =first& ping -n 3 127.0.0.1 >nul& <nul set /p =second& >&2 <nul set /p =error& exit 7")}}}
 	r, err := c.SubmitOperation(ctx, "local", "reconnect", req)
 	if err != nil || r.ID != "reconnect" {
 		t.Fatalf("submit: %+v %v", r, err)
@@ -433,9 +433,9 @@ func TestServerProcess(t *testing.T) {
 	if err != nil || string(data) != "x" {
 		t.Fatalf("replayed work: %q %v", data, err)
 	}
-	_, err = c.SubmitOperation(ctx, "local", "reconnect", machine.OperationRequest{Command: machine.Command{Args: []string{"true"}}})
+	_, err = c.SubmitOperation(ctx, "local", "reconnect", machine.OperationRequest{Commands: []machine.Command{{Args: []string{"true"}}}})
 	checkStatus(t, err, 409)
-	long := machine.OperationRequest{Command: machine.Command{Args: localScript("printf ready; sleep 20", "<nul set /p =ready& ping -n 21 127.0.0.1 >nul")}}
+	long := machine.OperationRequest{Commands: []machine.Command{{Args: localScript("printf ready; sleep 20", "<nul set /p =ready& ping -n 21 127.0.0.1 >nul")}}}
 	if _, err = c.SubmitOperation(ctx, "local", "cancel", long); err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestServerProcess(t *testing.T) {
 		t.Fatal("GAM guest terminal capability missing")
 	}
 	testPTY(t, ctx, c, m.ID, "linux")
-	dockerReq := machine.OperationRequest{Command: machine.Command{Args: []string{"/bin/sh", "-c", "printf guest; sleep 1; printf done"}}}
+	dockerReq := machine.OperationRequest{Commands: []machine.Command{{Args: []string{"/bin/sh", "-c", "printf guest; sleep 1; printf done"}}}}
 	if _, err = c.SubmitOperation(ctx, m.ID, "guest", dockerReq); err != nil {
 		t.Fatal(err)
 	}

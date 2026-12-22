@@ -224,7 +224,7 @@ func TestWindowsLocalOperations(t *testing.T) {
 	store, cfg := openTestOperations(t)
 	ws := store.workspace
 	script := "Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write([Console]::In.ReadToEnd()); [Console]::Error.Write('error'); exit 7"
-	req := OperationRequest{Command: Command{Args: powershell(script)}, Input: []byte("hello world")}
+	req := OperationRequest{Commands: []Command{{Args: powershell(script)}}, Input: []byte("hello world")}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -257,7 +257,7 @@ func TestWindowsLocalOperations(t *testing.T) {
 	if again, err := store.Submit(ctx, "once", req); err != nil || again.State != r.State || !again.AcceptedAt.Equal(r.AcceptedAt) {
 		t.Fatalf("duplicate: %+v %v", again, err)
 	}
-	if _, err = store.Submit(ctx, "once", OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "exit 0"}}}); !errors.Is(err, ErrOperationConflict) {
+	if _, err = store.Submit(ctx, "once", OperationRequest{Commands: []Command{{Args: []string{"cmd.exe", "/c", "exit 0"}}}}); !errors.Is(err, ErrOperationConflict) {
 		t.Fatalf("conflict: %v", err)
 	}
 	first, err := store.ReadOutput("once", "stdout", 0, 5)
@@ -286,7 +286,7 @@ func TestWindowsOperationCancel(t *testing.T) {
 		"Set-Content -Path pid.tmp -Value $p.Id; Move-Item pid.tmp pid; [Console]::Out.Write('ready'); Wait-Process -Id $p.Id; Set-Content -Path late -Value bad"
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if _, err := store.Submit(ctx, "cancel", OperationRequest{Command: Command{Args: powershell(script)}}); err != nil {
+	if _, err := store.Submit(ctx, "cancel", OperationRequest{Commands: []Command{{Args: powershell(script)}}}); err != nil {
 		t.Fatal(err)
 	}
 	waitReceipt(t, func() (OperationReceipt, error) {
@@ -325,7 +325,7 @@ func TestWindowsOperationCancel(t *testing.T) {
 
 func TestWindowsOperationUnknownDoesNotReplay(t *testing.T) {
 	store, cfg := openTestOperations(t)
-	req := OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "echo bad> replayed"}, Dir: "."}}
+	req := OperationRequest{Commands: []Command{{Args: []string{"cmd.exe", "/c", "echo bad> replayed"}, Dir: "."}}}
 	dir := filepath.Join(store.root, "lost")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -373,7 +373,7 @@ func TestWindowsIncompletePrivateReservationDoesNotStrandID(t *testing.T) {
 	if _, err = store.Query("retry"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("staged reservation exposed: %v", err)
 	}
-	req := OperationRequest{Command: Command{Args: powershell("Add-Content -NoNewline -Path count -Value x")}}
+	req := OperationRequest{Commands: []Command{{Args: powershell("Add-Content -NoNewline -Path count -Value x")}}}
 	if _, err = store.Submit(context.Background(), "retry", req); err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestWindowsInterruptedWorkerIsUnknown(t *testing.T) {
 	store, cfg := openTestOperations(t)
 	ws := store.workspace
 	script := "Add-Content -NoNewline -Path count -Value x; Set-Content -Path pid.tmp -Value $PID; Move-Item pid.tmp pid; Start-Sleep 60; Set-Content -Path late -Value bad"
-	req := OperationRequest{Command: Command{Args: powershell(script)}}
+	req := OperationRequest{Commands: []Command{{Args: powershell(script)}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := store.Submit(ctx, "interrupted", req); err != nil {
@@ -484,7 +484,7 @@ func TestWindowsInterruptedWorkerIsUnknown(t *testing.T) {
 func TestWindowsOperationSurvivesSubmitterExit(t *testing.T) {
 	store, cfg := openTestOperations(t)
 	script := "Start-Sleep -Milliseconds 3000; Add-Content -NoNewline -Path count -Value x; [Console]::Out.Write('done:' + [string]$env:" + OperationWorkerLockEnv + " + [string]$env:" + OperationWorkerTokenEnv + ")"
-	req := OperationRequest{Command: Command{Args: powershell(script)}}
+	req := OperationRequest{Commands: []Command{{Args: powershell(script)}}}
 	job, err := newKillOnCloseJob()
 	if err != nil {
 		t.Fatal(err)
@@ -605,8 +605,8 @@ func TestWindowsLateWorkerCannotAdoptNewReservation(t *testing.T) {
 	store, _ := openTestOperations(t)
 	id := "late-reuse"
 	oldToken := "old-reservation-token"
-	oldReq := OperationRequest{Command: Command{Args: powershell("Set-Content -Path old-ran -Value bad")}}
-	newReq := OperationRequest{Command: Command{Args: powershell("Add-Content -NoNewline -Path ran -Value $env:GAM_TEST_OPERATION_WORKER_TAG")}}
+	oldReq := OperationRequest{Commands: []Command{{Args: powershell("Set-Content -Path old-ran -Value bad")}}}
+	newReq := OperationRequest{Commands: []Command{{Args: powershell("Add-Content -NoNewline -Path ran -Value $env:GAM_TEST_OPERATION_WORKER_TAG")}}}
 	lockPath := workerLockFile(store.root, id)
 	oldLock, err := lockReservation(lockPath)
 	if err != nil {
@@ -832,7 +832,7 @@ func startSubmitterInJobs(t *testing.T, state, workspace, id string, req *Operat
 func TestWindowsOperationInNonBreakawayJobBecomesUnknown(t *testing.T) {
 	store, cfg := openTestOperations(t)
 	id := "no-breakaway"
-	req := OperationRequest{Command: Command{Args: powershell("[Console]::Out.Write('ready'); Start-Sleep -Seconds 30; Add-Content -NoNewline -Path late -Value x")}}
+	req := OperationRequest{Commands: []Command{{Args: powershell("[Console]::Out.Write('ready'); Start-Sleep -Seconds 30; Add-Content -NoNewline -Path late -Value x")}}}
 	job := makeOperationJob(t, windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
 	defer func() {
 		if job != 0 {
@@ -893,7 +893,7 @@ func TestWindowsOperationNestedOuterJobDeniesBreakaway(t *testing.T) {
 		}
 	}()
 	id := "nested-job"
-	req := OperationRequest{Command: Command{Args: powershell("while (-not (Test-Path release)) { Start-Sleep -Milliseconds 25 }; Add-Content -NoNewline -Path ran -Value x")}}
+	req := OperationRequest{Commands: []Command{{Args: powershell("while (-not (Test-Path release)) { Start-Sleep -Milliseconds 25 }; Add-Content -NoNewline -Path ran -Value x")}}}
 	cmd, stdout, stderr := startSubmitterInJobs(t, cfg.StateDir, cfg.Workspace, id, &req, outer, inner)
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("submit helper: %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())

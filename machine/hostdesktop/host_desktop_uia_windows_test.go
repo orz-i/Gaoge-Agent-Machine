@@ -199,6 +199,64 @@ func uiaTestOnWindowThread(t *testing.T, fixture *uiaTestWindow, run func()) {
 	}
 }
 
+// A created HWND is not yet observable by the production window enumerator or
+// UI Automation. Wait for this specific fixture's message loop and native
+// provider; never retry the snapshot, any input action, or the assertions.
+func waitForUIATestFixture(t *testing.T, ctx context.Context, fixture *uiaTestWindow, driver *hostWindowsDriver) {
+	t.Helper()
+	uiaTestOnWindowThread(t, fixture, func() {
+		for id, child := range map[uintptr]uintptr{101: fixture.button, 102: fixture.checkbox, 103: fixture.edit, 104: fixture.password} {
+			if hostCall(hostUser32, "GetDlgItem", fixture.hwnd, id) != child {
+				t.Errorf("fixture control %d is not attached to its window", id)
+			}
+		}
+	})
+	displays, err := driver.displays()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uia, ok := driver.accessibility().(*hostWindowsAccessibility)
+	if !ok {
+		t.Fatal("expected a real Windows UIA provider")
+	}
+	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	id := fmt.Sprintf("0x%x", fixture.hwnd)
+	for {
+		_, items, err := driver.windows(displays)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := matchHostWindow(items, id, "") == fixture.hwnd
+		if listed {
+			err = uia.call(deadline, func(a *uiaObject) error {
+				root, probeErr := uiaObjectResult(a, uiaElementFromHandle, fixture.hwnd)
+				if probeErr != nil {
+					return probeErr
+				}
+				if root == nil {
+					return ErrDesktopElementNotFound
+				}
+				uiaFree(root)
+				return nil
+			})
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, ErrDesktopElementNotFound) {
+				t.Fatalf("UIA fixture provider %s: %v", id, err)
+			}
+		}
+		select {
+		case <-deadline.Done():
+			t.Fatalf("UIA fixture %s not ready: enumerated=%t, visible=%t, windows=%d: %v", id, listed, hostCall(hostUser32, "IsWindowVisible", fixture.hwnd) != 0, len(items), deadline.Err())
+		case <-tick.C:
+		}
+	}
+}
+
 func TestWindowsUIARealControls(t *testing.T) {
 	if !HostDesktopAvailable() {
 		t.Skip("no interactive Windows input desktop")
@@ -219,6 +277,7 @@ func TestWindowsUIARealControls(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	waitForUIATestFixture(t, ctx, fixture, driver)
 	before := uiaTestCursor(t)
 	snapshot, err := d.SnapshotWithQuery(ctx, DesktopElementQuery{IncludeTree: true, WindowID: fmt.Sprintf("0x%x", fixture.hwnd)})
 	if err != nil {

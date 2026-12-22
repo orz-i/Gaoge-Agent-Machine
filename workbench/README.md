@@ -29,7 +29,7 @@
   点“重新发现本机 GAM”可直接用尚未保存的路径验证，无需手输令牌。按钮下方显示进度和结果。
   看到“已发现并连接本机 GAM”即已切换到本机连接。验证失败会保留已有连接，请核对服务、目录和权限。
 - **手动设置连接**时填写名称、管理 API 基础地址（不带 `/v1`）和令牌（不带 `Bearer` 前缀和空格）。
-  远端须用 HTTPS，HTTP 仅允许回环 IP。点“应用连接”后工作台返回“环境”并开始读取状态，
+  远端须用 HTTPS，HTTP 仅允许回环 IP。点“应用连接”后，工作台先验证带身份认证的管理状态；独立服务未提供状态接口时，改用带身份认证的协议接口。只有操作协议修订为 2 才切换连接并读取机器列表。验证失败保留原连接，不显示服务端返回的私密内容。验证成功后返回“环境”，
   请到“监控”核对请求结果。“清除输入”只清除令牌和表单错误。要结束当前连接，请点工具栏“断开”。
 - **本地偏好**可开关“启动时在后台自动发现本机 GAM”，并将“自动刷新间隔”设为“仅手动”
   或 2、5、10、30、60 秒。点“保存偏好”成功后，刷新间隔立即生效。下次启动时按保存的开关和目录发现服务。
@@ -350,8 +350,7 @@ NSIS installer）：
 
 也可运行 `sh scripts/build-workbench.sh [amd64|arm64]`。脚本依次：
 
-1. `go build -mod=readonly -trimpath -o workbench/bin/gam.exe ./cmd/gam`，构建与此
-   checkout 匹配的 root GAM CLI。
+1. 从 `dist/candidate` 校验全部六件 GAM 候选、模块与摘要，只把对应 Windows 资产原样复制到 `workbench/bin/gam.exe`。若没有现成候选，请下载 Workbench 的 `gam-candidates` 工件，或在 macOS 的 `workbench/` 运行 `go mod download` 和 `go run ./cmd/candidate`。生产器在冻结摘要前只给 Intel macOS GAM 添加稳定的本地 ad hoc 签名，不使用证书、不公证，候选仍是禁止发布的 `local-unsigned-candidate`；缺件或无效的输入不会回退到重新编译。
 2. 在 `workbench/` 执行
    `go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 build -platform windows/amd64 -skip-installer -o bin/portable`
    （ARM64 时使用 `windows/arm64`）。CLI 从依赖插件的已校验 manifest 取得 DLL，
@@ -360,11 +359,11 @@ NSIS installer）：
    两个 exe 的 Go build info、Ghostty DLL SHA、许可和来源，再写入 `BUNDLE.json`
    与 ZIP。
 
-直接执行上述命令时先进入 `workbench/`，并按所选架构在 `workbench/bin/gam.exe` 准备
-匹配的 GAM：
+也可用已冻结的候选直接复核：
 
 ```powershell
 cd workbench
+go run ./cmd/portable -stage -arch amd64
 go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 build -platform windows/amd64 -skip-installer -o bin/portable
 go run ./cmd/portable -arch amd64
 ```

@@ -68,19 +68,18 @@ func TestOperationCommandsValidation(t *testing.T) {
 		req  OperationRequest
 		want int
 	}{
-		{"legacy", OperationRequest{Command: cmd}, 1},
+		{"one command", OperationRequest{Commands: []Command{cmd}}, 1},
 		{"batch", OperationRequest{Commands: []Command{cmd, cmd}}, 2},
 		{"maximum batch", OperationRequest{Commands: slices.Repeat([]Command{cmd}, 16)}, 16},
-		{"minimum timeout", OperationRequest{Command: cmd, TimeoutMS: 100}, 1},
-		{"maximum timeout", OperationRequest{Command: cmd, TimeoutMS: 600000}, 1},
+		{"minimum timeout", OperationRequest{Commands: []Command{cmd}, TimeoutMS: 100}, 1},
+		{"maximum timeout", OperationRequest{Commands: []Command{cmd}, TimeoutMS: 600000}, 1},
 		{"empty", OperationRequest{}, 0},
-		{"both", OperationRequest{Command: cmd, Commands: []Command{cmd}}, 0},
 		{"empty command", OperationRequest{Commands: []Command{cmd, {}}}, 0},
 		{"empty executable", OperationRequest{Commands: []Command{{Args: []string{""}}}}, 0},
 		{"too many", OperationRequest{Commands: slices.Repeat([]Command{cmd}, 17)}, 0},
-		{"negative timeout", OperationRequest{Command: cmd, TimeoutMS: -1}, 0},
-		{"short timeout", OperationRequest{Command: cmd, TimeoutMS: 99}, 0},
-		{"long timeout", OperationRequest{Command: cmd, TimeoutMS: 600001}, 0},
+		{"negative timeout", OperationRequest{Commands: []Command{cmd}, TimeoutMS: -1}, 0},
+		{"short timeout", OperationRequest{Commands: []Command{cmd}, TimeoutMS: 99}, 0},
+		{"long timeout", OperationRequest{Commands: []Command{cmd}, TimeoutMS: 600001}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmds, err := OperationCommands(tc.req)
@@ -105,7 +104,7 @@ func TestSameOperationRecordIncludesBatchAndTimeout(t *testing.T) {
 	record := func() operationRecord {
 		return operationRecord{
 			Workspace: "workspace", WorkspaceID: "workspace-id", MachineID: "machine", Generation: "generation", WorkerToken: "token",
-			Request: OperationRequest{Command: Command{Dir: "."}, Commands: []Command{{Args: []string{"one", "arg"}, Dir: "."}, {Args: []string{"two"}, Dir: "sub"}}, TimeoutMS: 1000, Input: []byte("input")},
+			Request: OperationRequest{Commands: []Command{{Args: []string{"one", "arg"}, Dir: "."}, {Args: []string{"two"}, Dir: "sub"}}, TimeoutMS: 1000, Input: []byte("input")},
 		}
 	}
 	for _, tc := range []struct {
@@ -121,8 +120,6 @@ func TestSameOperationRecordIncludesBatchAndTimeout(t *testing.T) {
 		{"batch dir", func(r *operationRecord) { r.Request.Commands[1].Dir = "." }, false},
 		{"batch length", func(r *operationRecord) { r.Request.Commands = r.Request.Commands[:1] }, false},
 		{"batch order", func(r *operationRecord) { slices.Reverse(r.Request.Commands) }, false},
-		{"legacy args", func(r *operationRecord) { r.Request.Command.Args = []string{"other"} }, false},
-		{"legacy dir", func(r *operationRecord) { r.Request.Command.Dir = "sub" }, false},
 		{"input", func(r *operationRecord) { r.Request.Input[0]++ }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,7 +335,7 @@ func TestOperationSingleCommandResults(t *testing.T) {
 		t.Run(fmt.Sprintf("continue=%t", continueOnError), func(t *testing.T) {
 			m, _ := codingMachine(t, nil)
 			dir := t.TempDir()
-			w := operationWorker{dir: dir, record: operationRecord{Request: OperationRequest{Command: batchStep(t, "single", 0, 0, ""), ContinueOnError: continueOnError}}, receipt: OperationReceipt{ID: "single"}}
+			w := operationWorker{dir: dir, record: operationRecord{Request: OperationRequest{Commands: []Command{batchStep(t, "single", 0, 0, "")}, ContinueOnError: continueOnError}}, receipt: OperationReceipt{ID: "single"}}
 			if err := w.run(m); err != nil {
 				t.Fatal(err)
 			}
@@ -645,13 +642,13 @@ func TestOperationBatchSubmissionIdempotency(t *testing.T) {
 func TestOperationRevalidatesStoredRequest(t *testing.T) {
 	t.Parallel()
 	const id = "done"
-	req := OperationRequest{Command: Command{Args: []string{"program"}}}
+	req := OperationRequest{Commands: []Command{{Args: []string{"program"}}}}
 	store, dir, _ := seedCompletedOperation(t, id, req)
 	if got, err := store.Submit(t.Context(), id, req); err != nil || got.State != OperationSucceeded {
 		t.Fatalf("duplicate Submit: %+v, %v", got, err)
 	}
 	file := filepath.Join(dir, "request.json")
-	if err := writeJSON(file, operationRecord{MachineID: "other"}); err != nil {
+	if err := writeJSON(file, operationRecord{MachineID: "other", Request: req}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Submit(t.Context(), id, req); !errors.Is(err, ErrOperationConflict) {

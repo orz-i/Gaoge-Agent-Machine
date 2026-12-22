@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
 )
 
@@ -139,7 +140,7 @@ func TestServeConsoleClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	before := browserProfiles(t)
-	if _, err = c.OpenBrowser(ctx, "local"); err != nil {
+	if _, err = c.OpenBrowserWithOptions(ctx, "local", v1.BrowserOpenRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	var profile string

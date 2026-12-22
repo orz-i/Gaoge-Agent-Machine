@@ -368,35 +368,35 @@ func TestTunnelRejectsAmbiguousControlFrames(t *testing.T) {
 	}
 }
 
-func TestTunnelDesktopReadyAndRefusal(t *testing.T) {
-	const root = "/v1/machines/local/desktops/"
-	const strict, legacy = root + "negotiated/screencast", root + "legacy/screencast"
+func TestTunnelRouteDispatchReadyAndRefusal(t *testing.T) {
+	const root = "/v1/machines/local/"
+	const removed, supported = root + "desktops/session/screencast", root + "browsers/session/screencast"
 	var calls atomic.Int32
 	conn := wsTransportFixture(t, Config{WSHandler: wsHandlerFunc(func(ctx context.Context, path string, _ http.Header, stream TunnelWSConn) error {
 		calls.Add(1)
 		switch path {
-		case strict:
+		case removed:
 			return &WSCloseError{Status: websocket.ClosePolicyViolation, Message: "HTTP only"}
-		case legacy:
+		case supported:
 			return waitWSHandler(ctx, path, nil, stream)
 		default:
 			return fmt.Errorf("unexpected route %q", path)
 		}
 	})})
 	for _, frame := range []controlFrame{
-		{Type: "ws_open", StreamID: "fragment", Path: legacy + "#ignored"},
-		{Type: "ws_open", StreamID: "method", Path: legacy, Method: "POST"},
-		{Type: "ws_open", StreamID: "strict", Path: strict},
+		{Type: "ws_open", StreamID: "fragment", Path: supported + "#ignored"},
+		{Type: "ws_open", StreamID: "method", Path: supported, Method: "POST"},
+		{Type: "ws_open", StreamID: "removed", Path: removed},
 	} {
 		writeWSControl(t, conn, frame)
 		closed := readWSControl(t, conn, "ws_close", websocket.ClosePolicyViolation)
-		if closed.StreamID != frame.StreamID || frame.Path == strict && closed.Error != "HTTP only" {
+		if closed.StreamID != frame.StreamID || frame.Path == removed && closed.Error != "HTTP only" {
 			t.Fatalf("unexpected refusal: %+v", closed)
 		}
 	}
-	writeWSControl(t, conn, controlFrame{Type: "ws_open", StreamID: "legacy", Path: legacy})
+	writeWSControl(t, conn, controlFrame{Type: "ws_open", StreamID: "supported", Path: supported})
 	readWSControl(t, conn, "ws_ready", 101)
-	writeWSControl(t, conn, controlFrame{Type: "ws_close", StreamID: "legacy"})
+	writeWSControl(t, conn, controlFrame{Type: "ws_close", StreamID: "supported"})
 	readWSControl(t, conn, "ws_close", websocket.CloseNormalClosure)
 	if calls.Load() != 2 {
 		t.Fatalf("got %d WebSocket dispatches, want one per valid route", calls.Load())

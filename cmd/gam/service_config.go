@@ -25,15 +25,21 @@ type serviceConfig struct {
 	allowBridge         bool
 }
 
-type imageFlags []string
-
-func (f *imageFlags) String() string { return strings.Join(*f, ",") }
-func (f *imageFlags) Set(s string) error {
-	if strings.TrimSpace(s) == "" {
-		return errors.New("empty image")
-	}
-	*f = append(*f, s)
-	return nil
+// Repeated values replace a saved list on first occurrence. Explicitly empty
+// lists are validated by the command (only an install can clear a saved list).
+func bindListFlag(flags *flag.FlagSet, name, usage string, dst *[]string) {
+	first := true
+	flags.Func(name, usage, func(value string) error {
+		if strings.TrimSpace(value) == "" && (value != "" || flags.Name() == "serve") {
+			return errors.New("empty list value")
+		}
+		if first {
+			*dst = nil
+			first = false
+		}
+		*dst = append(*dst, value)
+		return nil
+	})
 }
 
 // Preserve the command-specific defaults and help text for shared flags.
@@ -52,7 +58,7 @@ func (cfg *serviceConfig) bindFlags(flags *flag.FlagSet) {
 	flags.StringVar(&cfg.WSLCSession, "wslc-session", "", usage("optional WSLC session name (--container-runtime=wslc)", "optional WSLC session name"))
 	flags.Int64Var(&cfg.WSLCWorkspaceVHDBytes, "wslc-workspace-vhd-bytes", 0, usage("optional hard disk quota in bytes for WSLC VHD workspaces (0: guest driver)", "optional WSLC workspace VHD quota"))
 	flags.BoolVar(&cfg.WSLCAllowUnboundedPids, "wslc-allow-unbounded-pids", false, usage("explicitly accept that WSLC root workloads have no enforced process limit", "accept WSLC root workloads without an enforced PID limit"))
-	flags.Var((*imageFlags)(&cfg.AllowedImages), "image", usage("allowed preloaded container image (repeatable)", "allowed preloaded container image (repeatable or comma-separated)"))
+	bindListFlag(flags, "image", usage("allowed preloaded container image (repeatable)", "allowed preloaded container image (repeatable or comma-separated)"), &cfg.AllowedImages)
 	flags.StringVar(&cfg.BrowserExecutable, "browser-executable", "", "explicit local Chromium executable (fresh profile)")
 	flags.BoolVar(&cfg.DisableBrowser, "disable-browser", false, "disable browser discovery and browser sessions")
 	flags.BoolVar(&cfg.AllowHostDesktop, "allow-host-desktop", false, "allow preview and control of the interactive host desktop (Windows or macOS 14+)")
@@ -68,7 +74,7 @@ func (cfg *serviceConfig) bindFlags(flags *flag.FlagSet) {
 	flags.BoolVar(&cfg.AllowAndroidInsecureTCP, "allow-android-insecure-tcp", false, "explicitly allow unauthenticated ADB TCP devices (insecure; prefer USB or TLS mDNS)")
 	flags.BoolVar(&cfg.AllowAndroidVirtualDisplay, "allow-android-virtual-display", false, "allow Android policy grants for shared managed virtual displays")
 	flags.BoolVar(&cfg.AllowAndroidSandbox, "allow-android-sandbox", false, "allow Android policy grants for guest file, operation, and terminal sandbox access")
-	flags.Var((*imageFlags)(&cfg.BrowserOrigins), "browser-origin", usage("allowed explicitly requested HTTP(S) navigation origin (repeatable)", "allowed HTTP(S) navigation origin (repeatable or comma-separated)"))
+	bindListFlag(flags, "browser-origin", usage("allowed explicitly requested HTTP(S) navigation origin (repeatable)", "allowed HTTP(S) navigation origin (repeatable or comma-separated)"), &cfg.BrowserOrigins)
 }
 
 func bindPolicyFileFlag(flags *flag.FlagSet, name, label, usage string, dst *string) {
@@ -78,7 +84,8 @@ func bindPolicyFileFlag(flags *flag.FlagSet, name, label, usage string, dst *str
 			return fmt.Errorf("expected a single valid %s policy path", label)
 		}
 		set = true
-		if path == "" { // An explicit empty override can clear a saved daemon path.
+		if path == "" { // An explicit empty override clears the saved daemon path.
+			*dst = ""
 			return nil
 		}
 		var err error
@@ -98,7 +105,7 @@ func (cfg *serviceConfig) parse(flags *flag.FlagSet, args []string) error {
 	flags.Visit(func(f *flag.Flag) {
 		cfg.explicit[f.Name] = true
 	})
-	if cfg.DisableBrowser && (cfg.explicit["browser-executable"] || cfg.explicit["browser-origin"]) {
+	if flags.Name() == "serve" && cfg.DisableBrowser && (cfg.explicit["browser-executable"] || cfg.explicit["browser-origin"]) {
 		return errBrowserFlags
 	}
 	if cfg.AndroidAgentJAR != "" {

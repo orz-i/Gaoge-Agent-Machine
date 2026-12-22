@@ -487,6 +487,10 @@ func readJSONBody(w http.ResponseWriter, r *http.Request, dst any, optional bool
 		if optional && errors.Is(err, io.EOF) {
 			return true
 		}
+		if errors.Is(err, v1.ErrInvalidOperationRequest) {
+			fail(w, 400, "invalid_request", err, nil)
+			return false
+		}
 		var size *http.MaxBytesError
 		if errors.As(err, &size) {
 			fail(w, 413, "too_large", err, nil)
@@ -504,6 +508,9 @@ func readJSONBody(w http.ResponseWriter, r *http.Request, dst any, optional bool
 
 func (s *Server) routes() {
 	h := s.mux.HandleFunc
+	h("GET /v1/management/protocol", func(w http.ResponseWriter, _ *http.Request) {
+		jsonResponse(w, http.StatusOK, v1.OperationProtocol{OperationRevision: v1.OperationWireRevision})
+	})
 	if s.connectStatus != nil {
 		h("GET /v1/management/status", func(w http.ResponseWriter, _ *http.Request) {
 			jsonResponse(w, http.StatusOK, s.connectStatus())

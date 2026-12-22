@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -32,9 +31,6 @@ func TestHostDesktopOptInFlagsAndDaemonRoundTrip(t *testing.T) {
 			t.Fatalf("server config %+v %v", config, err)
 		}
 		service := opts.daemonConfig(worker, config.BrowserExecutable)
-		if args := service.ConnectArgs(); slices.Contains(args, "--allow-host-desktop") != enabled {
-			t.Fatalf("daemon args %v", args)
-		}
 		saved, err := optionsFromDaemonConfig(service)
 		if err != nil || saved.AllowHostDesktop != enabled {
 			t.Fatalf("roundtrip %+v %v", saved, err)
@@ -73,7 +69,7 @@ func TestHostDesktopDaemonInstallAndConnectPersistOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := loadSavedDaemonOptions(manager, "status", requested)
+	reloaded, err := loadSavedDaemonOptions(manager, "status", requested, nil)
 	if err != nil || !reloaded.AllowHostDesktop {
 		t.Fatalf("reload %+v %v", reloaded, err)
 	}
@@ -81,7 +77,7 @@ func TestHostDesktopDaemonInstallAndConnectPersistOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err = loadSavedDaemonOptions(manager, "install", requested)
+	reloaded, err = loadSavedDaemonOptions(manager, "install", requested, []string{"--allow-host-desktop=false"})
 	if err != nil || reloaded.AllowHostDesktop {
 		t.Fatalf("explicit disable %+v %v", reloaded, err)
 	}

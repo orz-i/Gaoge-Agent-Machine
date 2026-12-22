@@ -67,7 +67,7 @@ An empty effective value skips the check. Otherwise supply exactly 64 hex charac
 
 The body of submission is `v1.OperationRequest` (aliased as `machine.OperationRequest`); output chunks carry base64 `data`, `next_offset` and `complete`. Nonzero command exit is an observed terminal failure, not an HTTP transport error. If transport fails after dispatch, use the same identity to query. Never invent a new ID and replay an uncertain operation. Local receipts bind to the workspace generation; the external `local` alias is stable across server restarts. Container receipts (`docker` and `wslc`) bind to the full machine ID and the actual running guest generation. Keep the guest running to access operation state.
 
-Submit either the existing `command` or `commands` (1–16 commands with nonempty argument vectors). Supplying both populated forms is invalid. A batch runs sequentially, shares the retained output streams, and passes `input` only to its first command. By default, dispatch errors and nonzero exits stop the batch immediately; the receipt retains the first command's start time and the final executed command's exit code and signal. Set `continue_on_error: true` to execute the remaining commands after a nonzero exit or dispatch error. If any command fails, the overall receipt is `failed`, with the first failing command's nonzero exit code (or `1` when no exit code is available) and the first error message, if any. If all succeed, it is `succeeded` with exit code `0`.
+Operation wire revision 2 accepts only `commands` (1 to 16 commands) with lowercase `args` and optional `dir`. Omitted or empty `dir` becomes `.` before policy evaluation and persistence. Singular `command`, alternate casing, duplicates, nulls and empty argument vectors are rejected. Interactive terminals retain their separate `command`. A batch runs sequentially, shares the retained output streams, and passes `input` only to its first command. By default, dispatch errors and nonzero exits stop the batch immediately; the receipt retains the first command's start time and the final executed command's exit code and signal. Set `continue_on_error: true` to execute the remaining commands after a nonzero exit or dispatch error. If any command fails, the overall receipt is `failed`, with the first failing command's nonzero exit code (or `1` when no exit code is available) and the first error message, if any. If all succeed, it is `succeeded` with exit code `0`.
 
 Receipts include `results` for batches of more than one command, or whenever `continue_on_error` is true. Each entry records an executed command's zero-based `index`, terminal `state` (`succeeded`, `failed`, or `cancelled`), `started_at`, `finished_at`, optional `exit_code` (only if the process started), `signal`, `error`, `stdout`, `stderr`, and stream truncation flags. Dispatch errors use attempt timestamps. Unexecuted commands have no entry. Single-command requests with the default flag omit `results`. Each result captures up to 16 KiB per stream as valid UTF-8, discarding invalid byte sequences and an incomplete final character; `stdout_truncated` / `stderr_truncated` indicate output beyond that byte limit. Per-command capture does not reduce the separate retained output files or offset-based output API, which keep their existing 8 MiB per-stream limit.
 
@@ -248,6 +248,17 @@ gam daemon start
 gam daemon restart
 ```
 
+On systemd, launchd and Windows Task Scheduler the managed process runs
+`gam daemon run --config FILE`. The owner-only configuration file and service
+definition must be outside the machine workspace. Service definitions do not
+duplicate runtime settings or policy paths in their command line.
+
+Both `daemon install` and `connect --daemon` update only the explicitly supplied
+settings. Repeating a list flag replaces that entire saved list; e.g.
+`--browser-origin=` clears the saved origins. Use `--flag=false` to revoke a
+boolean option and `--desktop-policy-file=` to clear a policy path. The merged
+configuration is validated before pairing or changing the service.
+
 For the [Windows Workbench](../workbench/README.md#本机发现与管理状态), open
 PowerShell in the extracted bundle and run
 `.\gam.exe connect --local-only --workspace DIR`. Keep the terminal open and
@@ -269,8 +280,8 @@ operation workers, private `management.json`, and `local-management-token` as
 normal connect. It never reads or creates tunnel credentials and reports
 `tunnel_state: stopped`. `--local-only` cannot be combined with `--pair` or
 `--server`. To opt in to Gaoge later, explicitly pair and reinstall the
-background service with `gam connect --server URL --pair TOKEN --daemon` and
-the same workspace/state paths; this deliberately switches the saved service
+background service with `gam connect --local-only=false --server URL --pair TOKEN --daemon`;
+this deliberately switches the saved service
 back to tunnel mode and is not automated by local-only controls.
 
 `gam daemon status --json` keeps service-manager facts (`service.installed`,
@@ -365,7 +376,6 @@ GAM checks the target before `ws_ready`. Supported duplex routes under `/v1/mach
 |---|---|
 | `/terminal` | Send JSON `start` in kind 3. Replies use kind 5. Normal exit sends `exit` before `ws_close` with status 1000. |
 | `/browsers/{session}/screencast` | Live browser session with JSON state, gestures, frames and control commands. |
-| `/desktops/{session}/screencast` | Legacy Windows/macOS host desktop only. Container and negotiated desktop sessions use HTTP. |
 | `/ports/{port}` with optional path | Local Machine preview. GAM connects to the loopback WebSocket upstream before accepting the stream. |
 
 HTTP and duplex streams share a 64-stream limit and a stream-ID namespace. Each duplex stream queues up to four incoming messages and allows 100 ms for a full queue to drain before cancelling the stream. Invalid or unsupported paths close their stream with status 1008. Capacity rejection uses 1013, invalid text or terminal JSON uses 1007, and unexpected handler failures use a sanitized 1011 error. Disconnect cancels the streams. Reconnection never replays terminal input.

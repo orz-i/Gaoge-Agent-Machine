@@ -29,15 +29,12 @@ func TestBrowserSDKWireContracts(t *testing.T) {
 		{"open options", "POST", "/v1/machines/local/browsers", v1.BrowserOpenRequest{URL: session.URL, Width: 1600, Height: 900}, session, func(c *Client) (any, error) {
 			return c.OpenBrowserWithOptions(ctx, "local", v1.BrowserOpenRequest{URL: session.URL, Width: 1600, Height: 900})
 		}, session},
-		{"legacy open", "POST", "/v1/machines/local/browsers", nil, session, func(c *Client) (any, error) { return c.OpenBrowser(ctx, "local") }, session.ComputerSession},
+		{"open defaults", "POST", "/v1/machines/local/browsers", v1.BrowserOpenRequest{}, session, func(c *Client) (any, error) { return c.OpenBrowserWithOptions(ctx, "local", v1.BrowserOpenRequest{}) }, session},
 		{"control", "POST", "/v1/machines/local/browsers/session/control", map[string]string{"owner": "manual"}, control, func(c *Client) (any, error) { return c.BrowserControl(ctx, "local", "session", "manual") }, control},
 		{"snapshot", "GET", "/v1/machines/local/browsers/session/snapshot", nil, snapshot, func(c *Client) (any, error) { return c.BrowserSnapshot(ctx, "local", "session") }, snapshot},
 		{"action result", "POST", "/v1/machines/local/browsers/session/actions", v1.BrowserAction{Kind: "click", Ref: "e1"}, result, func(c *Client) (any, error) {
 			return c.BrowserActionResult(ctx, "local", "session", v1.BrowserAction{Kind: "click", Ref: "e1"})
 		}, result},
-		{"legacy action accepts 200", "POST", "/v1/machines/local/browsers/session/actions", v1.BrowserAction{Kind: "click", Ref: "e1"}, result, func(c *Client) (any, error) {
-			return nil, c.BrowserAction(ctx, "local", "session", v1.BrowserAction{Kind: "click", Ref: "e1"})
-		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Client{base: "http://127.0.0.1", token: "token", http: &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {

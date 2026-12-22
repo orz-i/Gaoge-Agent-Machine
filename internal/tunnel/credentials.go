@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
@@ -118,16 +119,17 @@ func PairWithCapabilities(ctx context.Context, endpoint, token, name string, all
 		return Credentials{}, err
 	}
 	request := struct {
-		PairingToken string           `json:"pairingToken"`
-		Name         string           `json:"name,omitempty"`
-		Hostname     string           `json:"hostname"`
-		Backends     []string         `json:"backends"`
-		Machines     []PairingMachine `json:"machines"`
-		OS           string           `json:"os,omitempty"`
-		Arch         string           `json:"arch,omitempty"`
-		DefaultShell string           `json:"defaultShell,omitempty"`
+		OperationRevision int              `json:"operationRevision"`
+		PairingToken      string           `json:"pairingToken"`
+		Name              string           `json:"name,omitempty"`
+		Hostname          string           `json:"hostname"`
+		Backends          []string         `json:"backends"`
+		Machines          []PairingMachine `json:"machines"`
+		OS                string           `json:"os,omitempty"`
+		Arch              string           `json:"arch,omitempty"`
+		DefaultShell      string           `json:"defaultShell,omitempty"`
 	}{
-		PairingToken: token, Name: name, Hostname: hostname,
+		OperationRevision: v1.OperationWireRevision, PairingToken: token, Name: name, Hostname: hostname,
 		Backends: capabilities.Backends, Machines: capabilities.Machines,
 		OS: capabilities.OS, Arch: capabilities.Arch, DefaultShell: capabilities.DefaultShell,
 	}

@@ -19,7 +19,7 @@ func TestOperationWorkerTokenDoesNotBreakDedupe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := normalizeOperation(OperationRequest{Command: Command{Args: []string{"not-executed"}}})
+	req, err := normalizeOperation(OperationRequest{Commands: []Command{{Args: []string{"not-executed"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestOperationWorkerTokenDoesNotBreakDedupe(t *testing.T) {
 			if got, err := store.Query(test.id); err != nil || got.State != OperationSucceeded {
 				t.Fatalf("Query: %+v %v", got, err)
 			}
-			got, err := store.Submit(context.Background(), test.id, OperationRequest{Command: Command{Args: []string{"not-executed"}}})
+			got, err := store.Submit(context.Background(), test.id, OperationRequest{Commands: []Command{{Args: []string{"not-executed"}}}})
 			if err != nil || got.State != OperationSucceeded {
 				t.Fatalf("duplicate Submit: %+v %v", got, err)
 			}

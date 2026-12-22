@@ -23,7 +23,10 @@ var taskIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 func ParseTaskCommand(argv, cwd string) (v1.Command, error) {
 	req, err := ParseCommand(argv, cwd)
-	return req.Command, err
+	if err != nil {
+		return v1.Command{}, err
+	}
+	return req.Commands[0], nil
 }
 
 func (c *taskRunner) taskLocked(key string) *Task {
@@ -81,7 +84,7 @@ func (c *taskRunner) SubmitTask(target Target, argv, cwd string) (string, error)
 	go func() {
 		ctx, cancel := context.WithTimeout(sess.ctx, 20*time.Second)
 		defer cancel()
-		receipt, requestErr := api.SubmitOperation(ctx, target.MachineID, id, v1.OperationRequest{Command: command})
+		receipt, requestErr := api.SubmitOperation(ctx, target.MachineID, id, v1.OperationRequest{Commands: []v1.Command{command}})
 		c.updateTask(sess, task.Key(), func(t *Task) {
 			t.Busy = false
 			accepted := applyReceipt(t, receipt)

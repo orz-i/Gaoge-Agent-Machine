@@ -51,7 +51,7 @@ func operationRequest(flags *flag.FlagSet, dir string, input, requestJSON bool, 
 		err = json.Unmarshal(data, &req)
 		return req, err
 	}
-	req.Command = machine.Command{Args: flags.Args(), Dir: dir}
+	req.Commands = []machine.Command{{Args: flags.Args(), Dir: dir}}
 	if input {
 		data, err := io.ReadAll(io.LimitReader(stdin, machine.MaxOperationInput+1))
 		if err != nil {

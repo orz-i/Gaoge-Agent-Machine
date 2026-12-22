@@ -108,7 +108,7 @@ func TestCredentialsArePrivateAndAtomicallyReplaced(t *testing.T) {
 func TestPairWithCapabilitiesEnvironment(t *testing.T) {
 	t.Parallel()
 	for _, report := range []bool{false, true} {
-		name := "legacy"
+		name := "without environment"
 		capabilities := Capabilities{
 			Backends: []string{"local"},
 			Machines: []PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}},
@@ -130,6 +130,9 @@ func TestPairWithCapabilitiesEnvironment(t *testing.T) {
 					t.Error(err)
 					http.Error(w, "bad request", http.StatusBadRequest)
 					return
+				}
+				if string(request["operationRevision"]) != "2" {
+					t.Error("pairing did not advertise revision 2")
 				}
 				var machines []map[string]json.RawMessage
 				if err := json.Unmarshal(request["machines"], &machines); err != nil || len(machines) != 1 {

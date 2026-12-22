@@ -239,12 +239,14 @@ func fixtureRunner(t *testing.T) *runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &runner{root: t.TempDir(), reports: t.TempDir(), config: configuration{Go: runtime.Version()}, goBin: filepath.Join(strings.TrimSpace(string(goRoot)), "bin")}
+	// The fixture repository defines TestValue, not the production SDK or UIA packages.
+	return &runner{root: t.TempDir(), reports: t.TempDir(), config: configuration{Go: runtime.Version()}, goBin: filepath.Join(strings.TrimSpace(string(goRoot)), "bin"), nativeTests: func(string, bool) []string { return []string{"example.com/root/TestValue"} }}
 }
 
 func baselineFixtureRunner(t *testing.T, imports []string, testBody string) *runner {
 	t.Helper()
 	r := fixtureRunner(t)
+	r.nativeTests = func(string, bool) []string { return []string{"example.com/baselinefixture/TestValue"} }
 	quotedImports := []string{`"testing"`}
 	for _, name := range imports {
 		quotedImports = append(quotedImports, fmt.Sprintf("%q", name))
@@ -299,5 +301,20 @@ func TestGoDriverChild(t *testing.T) {
 	}
 	if _, err = fmt.Fprintf(os.Stdout, "%s%s\n", output, os.Getenv("GOROOT")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNativeEvidenceKeepsWindowsControlsInBothRuns(t *testing.T) {
+	control := machine + "hostdesktop/TestWindowsUIARealControls"
+	reject := "github.com/orz-i/Gaoge-Agent-Machine/client/local/TestVerifiedDiscoveryAndOwnedShutdown/both_old"
+	for _, candidate := range []bool{true, false} {
+		required := requiredNativeTests("windows", candidate)
+		requireExactEvidence(t, required, control)
+		if slices.Contains(required, reject) != candidate {
+			t.Fatalf("wrong candidate-only evidence selection: %v", required)
+		}
+		if slices.Contains(requiredNativeTests("darwin", candidate), control) {
+			t.Fatal("Windows-only controls required on macOS")
+		}
 	}
 }

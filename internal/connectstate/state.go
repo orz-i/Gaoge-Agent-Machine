@@ -86,7 +86,7 @@ type Runtime struct {
 
 func New(dir string) *Runtime { return &Runtime{dir: dir} }
 
-// Start retains the local credential and replaces any previous runtime snapshot.
+// Start retains the local credential and replaces only a current runtime snapshot.
 // The caller must Close after all status writers and HTTP handlers have stopped.
 func (r *Runtime) Start(token string) (err error) {
 	r.mu.Lock()
@@ -109,12 +109,15 @@ func (r *Runtime) Start(token string) (err error) {
 			err = errors.Join(err, lock.Close())
 		}
 	}()
+	if _, err := LoadRuntime(r.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("refusing to overwrite incompatible runtime metadata: %w", err)
+	}
 	if err := retainToken(r.dir, token); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
 	r.status = v1.ConnectStatus{
-		Version: 1, InstanceID: rand.Text(), PID: os.Getpid(), ProcessRunning: true,
+		OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: rand.Text(), PID: os.Getpid(), ProcessRunning: true,
 		TunnelState: v1.TunnelStopped, StartedAt: now, UpdatedAt: now,
 	}
 	if err := r.save(); err != nil {
@@ -213,7 +216,10 @@ func LoadRuntime(dir string) (v1.ConnectStatus, error) {
 	if err != nil {
 		return status, err
 	}
-	if err := json.Unmarshal(data, &status); err != nil || status.Version != 1 || status.InstanceID == "" || status.PID <= 0 {
+	if err := json.Unmarshal(data, &status); err != nil {
+		return v1.ConnectStatus{}, err
+	}
+	if status.Version != 1 || status.InstanceID == "" || status.PID <= 0 {
 		return v1.ConnectStatus{}, errors.New("invalid connect runtime metadata")
 	}
 	return status, nil

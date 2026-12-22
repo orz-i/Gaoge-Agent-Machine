@@ -105,8 +105,6 @@ func sameOperationRecord(a, b operationRecord) bool {
 	// The token identifies one published reservation, not the caller's request.
 	return a.Workspace == b.Workspace && a.WorkspaceID == b.WorkspaceID &&
 		a.MachineID == b.MachineID && a.Generation == b.Generation &&
-		a.Request.Command.Dir == b.Request.Command.Dir &&
-		slices.Equal(a.Request.Command.Args, b.Request.Command.Args) &&
 		a.Request.TimeoutMS == b.Request.TimeoutMS &&
 		a.Request.ContinueOnError == b.Request.ContinueOnError &&
 		slices.EqualFunc(a.Request.Commands, b.Request.Commands, func(a, b Command) bool {
@@ -260,11 +258,7 @@ func normalizeOperation(req OperationRequest) (OperationRequest, error) {
 			return req, err
 		}
 	}
-	if len(req.Commands) > 0 {
-		req.Commands = cmds
-	} else {
-		req.Command = cmds[0]
-	}
+	req.Commands = cmds
 	if len(req.Input) > MaxOperationInput {
 		return req, ErrUploadLimit
 	}

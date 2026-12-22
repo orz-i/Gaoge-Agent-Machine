@@ -22,12 +22,16 @@ func TestControllerMonitorPartialFailureAndRecovery(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v1/management/status":
-			switch statusCalls.Add(1) {
-			case 1, 3, 5:
+			call := statusCalls.Add(1)
+			switch call {
+			case 1, 2, 4, 6: // admission, then successful polls 1, 3 and 5
 				now := time.Now()
 				encodeFixture(t, w, v1.ConnectStatus{
-					Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
-					TunnelState: v1.TunnelStopped,
+					OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance", PID: 42, StartedAt: now, UpdatedAt: now,
+					// Admit a live service; later polls may truthfully report a stopped one.
+					ProcessRunning: call == 1,
+					LocalAPI:       v1.LocalAPIStatus{Listening: call == 1, Address: r.Host},
+					TunnelState:    v1.TunnelStopped,
 				})
 				return
 			}
@@ -94,7 +98,7 @@ func TestControllerMonitorPartialFailureAndRecovery(t *testing.T) {
 			t.Fatal("sensitive response escaped into monitor")
 		}
 	}
-	if statusCalls.Load() != 5 || machineCalls.Load() != 5 {
+	if statusCalls.Load() != 6 || machineCalls.Load() != 5 {
 		t.Fatal("monitor did not reuse the existing pair of reads")
 	}
 }

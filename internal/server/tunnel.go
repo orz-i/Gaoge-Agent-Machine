@@ -149,12 +149,8 @@ func tunnelMachineRoute(path string) (string, string, string, bool) {
 	if len(parts) != 3 || parts[1] == "" || parts[2] != "screencast" {
 		return "", "", "", false
 	}
-	switch parts[0] {
-	case "browsers":
-		return mid, parts[1], "browser", true
-	case "desktops":
-		return mid, parts[1], "desktop", true
-	default:
+	if parts[0] != "browsers" {
 		return "", "", "", false
 	}
+	return mid, parts[1], "browser", true
 }

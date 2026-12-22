@@ -107,8 +107,7 @@ const (
 // ContinueOnError runs subsequent commands after a failure, but never after
 // cancellation or timeout.
 type OperationRequest struct {
-	Command         Command   `json:"command"`
-	Commands        []Command `json:"commands,omitempty"`
+	Commands        []Command `json:"commands"`
 	TimeoutMS       int       `json:"timeout_ms,omitempty"`
 	Input           []byte    `json:"input,omitempty"`
 	ContinueOnError bool      `json:"continue_on_error,omitempty"`
@@ -117,17 +116,11 @@ type OperationRequest struct {
 // OperationCommands validates the command selection and the timeout, returning
 // commands in execution order without modifying the caller's request.
 func OperationCommands(req OperationRequest) ([]Command, error) {
-	if len(req.Command.Args) > 0 && len(req.Commands) > 0 {
-		return nil, errors.New("command and commands are mutually exclusive")
-	}
 	if req.TimeoutMS != 0 && (req.TimeoutMS < 100 || req.TimeoutMS > 600000) {
 		return nil, errors.New("timeout_ms must be 0 or between 100 and 600000")
 	}
 	cmds := req.Commands
-	if len(cmds) == 0 {
-		cmds = []Command{req.Command}
-	}
-	if len(cmds) > 16 {
+	if len(cmds) == 0 || len(cmds) > 16 {
 		return nil, errors.New("commands must contain 1..16 commands")
 	}
 	for _, cmd := range cmds {

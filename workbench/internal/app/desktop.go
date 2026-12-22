@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"time"
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
@@ -17,13 +16,8 @@ func (g *gamAPI) Desktops() *client.Client { return g.client }
 
 type desktopManager struct {
 	*Controller
-	next    uint64
-	lease   desktopLease
-	cancel  context.CancelFunc
-	reading bool
-	discard bool
-	expiry  *time.Timer
-	workers sync.WaitGroup
+	deviceTasks
+	lease desktopLease
 }
 
 type desktopLease struct {
@@ -131,12 +125,9 @@ func (d *desktopManager) submit(cmd DesktopCommand, authorization string, input 
 		d.mu.Unlock()
 		return err
 	}
-	ctx, cancel := context.WithTimeout(d.selectionCtx, 30*time.Second)
-	d.cancel = cancel
-	d.reading, d.discard = cmd.Kind == "preview" || j.state.Active.Bound.Observes(cmd.Kind), false
+	generation, launch := d.beginLocked(d.selectionCtx, cmd.Kind == "preview" || j.state.Active.Bound.Observes(cmd.Kind))
 	d.lease.observation, j.lease.observation = "", ""
-	d.next++
-	j.state.Generation = d.next
+	j.state.Generation = generation
 	// A pending live refresh may keep its last image on screen, but it
 	// carries no usable observation and the input form is unmounted.
 	if !j.state.Previewing {
@@ -145,16 +136,10 @@ func (d *desktopManager) submit(cmd DesktopCommand, authorization string, input 
 	j.state.Previewing = cmd.Kind == "preview"
 	j.state.Action = ActionState{Busy: true, Message: "正在请求桌面服务…"}
 	d.state.Desktop = j.state
-	d.workers.Add(1)
 	snapshot := d.changedLocked()
 	d.mu.Unlock()
 	d.publish(snapshot)
-	go func() {
-		defer d.workers.Done()
-		defer cancel()
-		err := j.run(ctx, authorization)
-		d.finish(j, err)
-	}()
+	launch(func(ctx context.Context) { d.finish(j, j.run(ctx, authorization)) })
 	return nil
 }
 
@@ -165,7 +150,7 @@ func (d *desktopManager) finish(j *desktopJob, err error) {
 		j.retire(err)
 		return
 	}
-	d.cancel, d.reading = nil, false
+	d.finishedLocked()
 	if d.discard {
 		j.state = d.state.Desktop
 		j.lease.observation = ""
@@ -194,10 +179,7 @@ func (d *desktopManager) finish(j *desktopJob, err error) {
 }
 
 func (d *desktopManager) setExpiryLocked(handle *client.StrictDesktop, expires time.Time) {
-	if d.expiry != nil {
-		d.expiry.Stop()
-		d.expiry = nil
-	}
+	d.stopExpiryLocked()
 	if handle == nil {
 		return
 	}
@@ -217,13 +199,12 @@ func (d *desktopManager) setExpiryLocked(handle *client.StrictDesktop, expires t
 }
 
 func (d *desktopManager) resetLocked() {
-	d.setExpiryLocked(nil, time.Time{})
-	if d.cancel != nil {
-		d.cancel()
-	} else if d.lease.handle != nil {
-		d.workers.Go(d.lease.dispose)
+	var dispose func()
+	if d.lease.handle != nil {
+		dispose = d.lease.dispose
 	}
-	d.cancel, d.reading, d.lease = nil, false, desktopLease{}
+	d.resetTasksLocked(dispose)
+	d.lease = desktopLease{}
 	d.state.Desktop = DesktopState{}
 }
 
@@ -263,10 +244,7 @@ func (d *desktopManager) hide() {
 }
 
 func (d *desktopManager) clearReadLocked() {
-	if d.reading {
-		d.discard = true
-		d.cancel()
-	}
+	d.discardReadLocked()
 	d.lease.observation = ""
 	d.state.Desktop.clearObservation()
 }

@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
 
-func TestMobilePolicyRuntimeArgsAndValidation(t *testing.T) {
+func TestMobilePolicyRuntimeRoundTripAndValidation(t *testing.T) {
 	root := t.TempDir()
 	policy := filepath.Join(root, "mobile policy.json")
 	jar := filepath.Join(root, "gam-android-agent.jar")
@@ -32,18 +32,6 @@ func TestMobilePolicyRuntimeArgsAndValidation(t *testing.T) {
 		AllowAndroidVirtualDisplay: true,
 		AllowAndroidSandbox:        true,
 	}
-	args := c.ConnectArgs()
-	for _, want := range []string{
-		"--allow-android", "--adb-executable", "/usr/bin/adb",
-		"--android-agent-jar", jar, "--android-guest-dir", guestDir,
-		"--emulator-executable", emulator, "--mobile-policy-file", policy,
-		"--allow-android-root", "--allow-android-device-owner", "--allow-android-insecure-tcp",
-		"--allow-android-virtual-display", "--allow-android-sandbox",
-	} {
-		if !slices.Contains(args, want) {
-			t.Errorf("missing %q in connect args %q", want, args)
-		}
-	}
 	data, err := json.Marshal(c.Runtime)
 	if err != nil {
 		t.Fatal(err)
@@ -52,31 +40,21 @@ func TestMobilePolicyRuntimeArgsAndValidation(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.AndroidGuestDir != guestDir || decoded.EmulatorExecutable != emulator ||
-		!decoded.AllowAndroidVirtualDisplay || !decoded.AllowAndroidSandbox {
-		t.Fatalf("Android runtime options did not survive JSON serialization: %+v", decoded)
-	}
-	disabled := (RuntimeOptions{
-		AndroidGuestDir: guestDir, EmulatorExecutable: emulator,
-		AllowAndroidVirtualDisplay: true, AllowAndroidSandbox: true,
-	}).appendAndroidArgs(nil)
-	for _, name := range []string{"--android-guest-dir", "--emulator-executable", "--allow-android-virtual-display", "--allow-android-sandbox"} {
-		if slices.Contains(disabled, name) {
-			t.Errorf("runtime emitted %s without AllowAndroid: %q", name, disabled)
-		}
+	if !reflect.DeepEqual(*c.Runtime, decoded) {
+		t.Fatalf("mobile options lost in saved config: %+v", decoded)
 	}
 	c.Runtime.AndroidGuestDir = guestDir + "\n"
-	if _, err := RenderSystemdUnit(c); err == nil {
+	if err := c.validate(); err == nil {
 		t.Fatal("accepted Android guest directory with newline")
 	}
 	c.Runtime.AndroidGuestDir = guestDir
 	c.Runtime.EmulatorExecutable = emulator + "\x00"
-	if _, err := RenderSystemdUnit(c); err == nil {
+	if err := c.validate(); err == nil {
 		t.Fatal("accepted emulator executable with NUL")
 	}
 	for _, bad := range []string{"relative.json", policy + "\n", policy + "\x00"} {
 		c.Runtime.MobilePolicyFile = bad
-		if _, err := RenderSystemdUnit(c); err == nil {
+		if err := c.validate(); err == nil {
 			t.Errorf("accepted invalid mobile policy path %q", bad)
 		}
 	}

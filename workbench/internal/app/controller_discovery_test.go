@@ -80,7 +80,8 @@ func TestDiscoveryCannotUndoDisconnectOrNewerRediscovery(t *testing.T) {
 	}
 }
 
-func (a *controllerTestAPI) Read(context.Context) Snapshot { return InitialSnapshot() }
+func (a *controllerTestAPI) VerifyAdmission(context.Context) error { return nil }
+func (a *controllerTestAPI) Read(context.Context) Snapshot         { return InitialSnapshot() }
 func (a *controllerTestAPI) OpenTerminal(context.Context, string, int, int) (*TerminalConn, error) {
 	return nil, nil
 }

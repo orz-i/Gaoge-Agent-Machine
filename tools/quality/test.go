@@ -57,15 +57,10 @@ func (r *runner) testAt(dir, prefix string, serial bool) (coverageCounts, error)
 	args := []string{"test", "-race", "-count=1", "-timeout=180s"}
 	if serial {
 		args = append(args, "-parallel=1")
-		if runtime.GOOS == "windows" {
-			// The hosted Windows baseline intermittently cannot resolve the
-			// short-lived UIA fixture window. The candidate still runs this test.
-			args = append(args, "-skip=^TestWindowsUIARealControls$")
-		}
 	}
 	args = append(args, "-covermode=atomic", "-coverpkg="+coverpkg, "-coverprofile="+profile, "-json", "./...")
 	cmd := r.commandAt(dir, env, "go", args...)
-	if err = r.runTests(prefix+"tests", cmd, nil); err != nil {
+	if err = r.runTests(prefix+"tests", cmd, r.nativeTests(runtime.GOOS, prefix == "")); err != nil {
 		return coverageCounts{}, err
 	}
 	counts, err := readCoverageProfile(profile)
@@ -84,6 +79,21 @@ func (r *runner) testAt(dir, prefix string, serial bool) (coverageCounts, error)
 	}
 	fmt.Printf("%sproduct coverage: %.1f%% (%d/%d statements); race required; report: %s\n", prefix, counts.percent(), counts.Covered, counts.Total, r.reports)
 	return counts, nil
+}
+
+// Native coverage cannot count a skipped Windows control fixture as evidence.
+// Compare the same real fixture against the base; new SDK contracts apply only to the candidate.
+func requiredNativeTests(goos string, candidate bool) []string {
+	var required []string
+	if goos == "windows" {
+		required = append(required, machine+"hostdesktop/TestWindowsUIARealControls")
+	}
+	if candidate {
+		const client = "github.com/orz-i/Gaoge-Agent-Machine/client/"
+		required = append(required, client+"TestProbeRequiresExactAuthenticatedDocument", client+"TestShutdownIsFencedByVerifiedInstance")
+		required = append(required, withCases(client+"local/TestVerifiedDiscoveryAndOwnedShutdown", "current", "old_saved", "old_live", "both_old", "future_live", "future_saved", "missing_live", "replacement")...)
+	}
+	return required
 }
 
 func (r *runner) runTests(name string, cmd *exec.Cmd, required []string) error {

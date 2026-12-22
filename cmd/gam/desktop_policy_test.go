@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -125,9 +124,6 @@ func TestDesktopPolicyDaemonPersistenceAndExplicitRemoval(t *testing.T) {
 		saved, err := manager.Config()
 		if err != nil || saved.Runtime == nil || saved.Runtime.DesktopPolicyFile != want || !saved.Runtime.AllowHostDesktop || !saved.LocalOnly {
 			t.Fatalf("persisted config %+v: %v", saved, err)
-		}
-		if argv := saved.ConnectArgs(); slices.Contains(argv, "--desktop-policy-file") != (want != "") || want != "" && !slices.Contains(argv, want) {
-			t.Fatalf("lost path in service args: %q", argv)
 		}
 		reloaded, err := optionsFromDaemonConfig(saved)
 		if err != nil || reloaded.DesktopPolicyFile != want {

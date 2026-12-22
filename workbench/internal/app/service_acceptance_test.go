@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/orz-i/Gaoge-Agent-Machine/api/v1"
 	"github.com/orz-i/Gaoge-Agent-Machine/client"
+	localmgmt "github.com/orz-i/Gaoge-Agent-Machine/client/local"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/connectstate"
 	"github.com/orz-i/Gaoge-Agent-Machine/internal/platform"
 )
@@ -282,7 +283,7 @@ func (s *acceptanceService) stop(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	if err := connectstate.RequestShutdown(ctx, s.stateDir); err != nil {
+	if err := localmgmt.RequestShutdown(ctx, s.stateDir); err != nil {
 		t.Fatalf("request shutdown of dedicated gam: %v", err)
 	}
 	select {
@@ -307,7 +308,7 @@ func (s *acceptanceService) cleanup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	if err := connectstate.RequestShutdown(ctx, s.stateDir); err != nil {
+	if err := localmgmt.RequestShutdown(ctx, s.stateDir); err != nil {
 		t.Errorf("cleanup shutdown of dedicated gam: %v", err)
 	}
 	select {
@@ -370,7 +371,7 @@ func acceptanceManagement(t *testing.T, ctx context.Context, profile Profile, sa
 	if err != nil {
 		t.Fatalf("authenticated formal management endpoint: %v", err)
 	}
-	if err := validateManagementStatus(live); err != nil {
+	if err := client.ValidateManagementStatus(live); err != nil {
 		t.Fatal(err)
 	}
 	if !live.ProcessRunning || !live.LocalAPI.Listening || live.TunnelState != v1.TunnelStopped || live.InstanceID != saved.InstanceID || live.PID != saved.PID || !live.StartedAt.Equal(saved.StartedAt) || live.LocalAPI.Address != saved.LocalAPI.Address {

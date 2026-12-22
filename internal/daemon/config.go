@@ -28,7 +28,7 @@ func (m *Manager) loadConfig() (Config, error) {
 	return LoadConfig(m.configPath())
 }
 
-// LoadConfig reads an owner-only saved service configuration. The Windows task
+// LoadConfig reads an owner-only saved service configuration. Each managed service
 // action uses this exact path to run connect in its own process, without a child.
 func LoadConfig(path string) (Config, error) {
 	var c Config
@@ -83,9 +83,6 @@ func validConfigField(name string, value json.RawMessage, runtimeOptions bool) b
 	}
 	return true
 }
-
-// ConnectArgs returns the non-secret connect arguments used by service definitions.
-func (c Config) ConnectArgs() []string { return c.connectArgs() }
 
 // Config returns the last installed service configuration from its private file.
 func (m *Manager) Config() (Config, error) { return m.loadConfig() }

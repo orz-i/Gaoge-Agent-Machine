@@ -135,3 +135,17 @@ func TestDesktopEvidenceRejectsSkippedChildAndFailedPackage(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictDesktopServiceStillRequiresAllTransportsAndRestart(t *testing.T) {
+	got := requiredDesktopServiceTests()
+	want := []string{
+		strictDesktop,
+		strictDesktop + "/fixture_isolation", strictDesktop + "/restart",
+		strictDesktop + "/direct", strictDesktop + "/direct/gam.fixture.editor", strictDesktop + "/direct/org.python.idle",
+		strictDesktop + "/reverse", strictDesktop + "/reverse/gam.fixture.editor", strictDesktop + "/reverse/org.python.idle",
+		strictDesktop + "/mtls", strictDesktop + "/mtls/gam.fixture.editor", strictDesktop + "/mtls/org.python.idle",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("strict desktop fixture, transport or restart receipts missing: got %v", got)
+	}
+}

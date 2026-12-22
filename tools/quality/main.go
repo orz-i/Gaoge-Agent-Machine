@@ -30,10 +30,11 @@ type configuration struct {
 }
 
 type runner struct {
-	root    string
-	reports string
-	config  configuration
-	goBin   string
+	root        string
+	reports     string
+	config      configuration
+	goBin       string
+	nativeTests func(goos string, candidate bool) []string
 }
 
 func main() {
@@ -93,7 +94,7 @@ func newRunner() (*runner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("run quality from the repository root: %w", err)
 	}
-	r := &runner{root: root, reports: os.Getenv("QUALITY_REPORT_DIR")}
+	r := &runner{root: root, reports: os.Getenv("QUALITY_REPORT_DIR"), nativeTests: requiredNativeTests}
 	if err = json.Unmarshal(data, &r.config); err != nil {
 		return nil, err
 	}

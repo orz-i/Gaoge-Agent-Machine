@@ -416,7 +416,7 @@ func TestWorkflowTaskUnknownCancelQueryAndNoReplay(t *testing.T) {
 	f := &workflowFake{
 		submit: func(_ context.Context, mid, id string, r v1.OperationRequest) (v1.OperationReceipt, error) {
 			submits.Add(1)
-			if mid != "m-1" || !reflect.DeepEqual(r.Command.Args, []string{"program", "a b"}) || r.Command.Dir != "src" {
+			if mid != "m-1" || !reflect.DeepEqual(r.Commands[0].Args, []string{"program", "a b"}) || r.Commands[0].Dir != "src" {
 				t.Errorf("request = %s %+v", mid, r)
 			}
 			return v1.OperationReceipt{}, errors.New("fixture-token")

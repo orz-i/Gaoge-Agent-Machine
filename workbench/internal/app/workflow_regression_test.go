@@ -119,8 +119,9 @@ func (f *regressionWorkflowAPI) Events(ctx context.Context, mid, id string, stdo
 
 type regressionAppAPI struct{ workflows *regressionWorkflowAPI }
 
-func (f *regressionAppAPI) Workflows() WorkflowAPI { return f.workflows }
-func (f *regressionAppAPI) Close()                 {}
+func (f *regressionAppAPI) Workflows() WorkflowAPI                { return f.workflows }
+func (f *regressionAppAPI) Close()                                {}
+func (f *regressionAppAPI) VerifyAdmission(context.Context) error { return nil }
 func (f *regressionAppAPI) Read(context.Context) Snapshot {
 	return Snapshot{Machines: []Machine{
 		{ID: "local", Backend: "local", State: "running", Workspace: "local", Terminal: true},
@@ -353,7 +354,7 @@ func TestWorkflowRegressionUnknownSubmitAndOffsetResumeNeverReplay(t *testing.T)
 	api := &regressionWorkflowAPI{}
 	api.submit = func(_ context.Context, mid, id string, req v1.OperationRequest) (v1.OperationReceipt, error) {
 		submits.Add(1)
-		if mid != "local" || !strings.HasPrefix(id, "workbench-") || !reflect.DeepEqual(req.Command.Args, []string{"program", "one two", "#?%"}) || req.Command.Dir != "docs" {
+		if mid != "local" || !strings.HasPrefix(id, "workbench-") || !reflect.DeepEqual(req.Commands[0].Args, []string{"program", "one two", "#?%"}) || req.Commands[0].Dir != "docs" {
 			t.Errorf("submit = %s / %s / %+v", mid, id, req)
 		}
 		return v1.OperationReceipt{}, io.ErrUnexpectedEOF

@@ -96,3 +96,23 @@ func TestRuntimeDirectoryLockPreventsTwoInstances(t *testing.T) {
 		t.Fatalf("second runtime failed for an unrelated reason: %v", err)
 	}
 }
+
+func TestRuntimeRejectsIncompatibleMetadataBeforeWriting(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gam")
+	path := filepath.Join(dir, ManagementFile)
+	for _, raw := range []string{`{}`, `{"operation_revision":1}`, `{"operation_revision":3}`, `{"operation_revision":2}`} {
+		if err := platform.WritePrivateFile(path, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if err := New(dir).Start(strings.Repeat("a", 64)); err == nil {
+			t.Fatalf("accepted %q", raw)
+		}
+		got, err := platform.ReadPrivateFile(path)
+		if err != nil || string(got) != raw {
+			t.Fatalf("preserve previous status: %s, %v", got, err)
+		}
+		if _, err = LoadToken(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected credential: %v", err)
+		}
+	}
+}

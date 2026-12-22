@@ -22,7 +22,7 @@ func TestManagementStatusUsesExistingAuthentication(t *testing.T) {
 	if err := platform.MkdirAllPrivate(state); err != nil {
 		t.Fatal(err)
 	}
-	want := v1.ConnectStatus{Version: 1, InstanceID: "instance", PID: 42, ProcessRunning: true, TunnelState: v1.TunnelConnected}
+	want := v1.ConnectStatus{OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance", PID: 42, ProcessRunning: true, TunnelState: v1.TunnelConnected}
 	s, err := New(Config{Token: strings.Repeat("t", 32), Workspace: t.TempDir(), StateDir: state, WorkerPath: worker, ConnectStatus: func() v1.ConnectStatus { return want }})
 	if err != nil {
 		t.Fatal(err)
@@ -53,5 +53,44 @@ func TestManagementStatusUsesExistingAuthentication(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStandaloneProtocolRequiresBearerNotHealth(t *testing.T) {
+	worker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(t.TempDir(), "state")
+	if err := platform.MkdirAllPrivate(state); err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("t", 32)
+	s, err := New(Config{Token: token, Workspace: t.TempDir(), StateDir: state, WorkerPath: worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close() //nolint:errcheck // Test cleanup.
+	for _, tc := range []struct {
+		path, token string
+		code        int
+	}{
+		{"/healthz", "", 200}, {"/v1/management/protocol", "", 401}, {"/v1/management/protocol", token, 200},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != tc.code {
+			t.Fatalf("%s %d, want %d", tc.path, w.Code, tc.code)
+		}
+		if tc.token != "" {
+			var p v1.OperationProtocol
+			if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || p.OperationRevision != v1.OperationWireRevision {
+				t.Fatalf("protocol = %+v, %v", p, err)
+			}
+		}
 	}
 }

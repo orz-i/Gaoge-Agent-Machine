@@ -690,7 +690,7 @@ func TestAndroidSandboxAuthorizationFailures(t *testing.T) {
 		},
 		{
 			name: "operations", allowFiles: true, allowOperations: false, allowTerminal: true,
-			method: http.MethodPut, path: "/operations/op1", body: `{"command":{"args":["true"]}}`,
+			method: http.MethodPut, path: "/operations/op1", body: `{"commands":[{"args":["true"]}]}`,
 		},
 		{
 			name: "terminal", allowFiles: true, allowOperations: true, allowTerminal: false,
@@ -763,7 +763,7 @@ func TestAndroidSandboxRoutesAndRevocation(t *testing.T) {
 		{method: http.MethodDelete, path: "/file?path=remove.txt", status: http.StatusNoContent},
 		{method: http.MethodPost, path: "/files/search", body: `{"query":"needle"}`, status: http.StatusOK},
 		{method: http.MethodPost, path: "/files/patch", body: `{"path":"code.go","old_text":"old","new_text":"new"}`, status: http.StatusOK},
-		{method: http.MethodPut, path: "/operations/op1", body: `{"command":{"args":["echo","ok"]}}`, status: http.StatusOK},
+		{method: http.MethodPut, path: "/operations/op1", body: `{"commands":[{"args":["echo","ok"]}]}`, status: http.StatusOK},
 		{method: http.MethodGet, path: "/operations/op1", status: http.StatusOK},
 		{method: http.MethodPost, path: "/operations/op1/cancel", status: http.StatusOK},
 		{method: http.MethodGet, path: "/operations/op1/output", status: http.StatusOK},
@@ -803,7 +803,7 @@ func TestAndroidSandboxRoutesAndRevocation(t *testing.T) {
 		method, path, body string
 	}{
 		{http.MethodGet, base + "/files", ""},
-		{http.MethodPut, base + "/operations/op2", `{"command":{"args":["true"]}}`},
+		{http.MethodPut, base + "/operations/op2", `{"commands":[{"args":["true"]}]}`},
 		{http.MethodGet, base + "/terminal", ""},
 	} {
 		desktopRejectionBody(t, f.req(tc.method, tc.path, []byte(tc.body), nil), http.StatusForbidden, "denied")

@@ -2,7 +2,10 @@
 
 package platform
 
-import "os"
+import (
+	"os"
+	"syscall"
+)
 
 // CreatePrivateFile exclusively creates a file private to the current user,
 // even when its parent directory is shared.
@@ -12,7 +15,9 @@ func CreatePrivateFile(path string) (*os.File, error) {
 
 func replacePrivateFile(tmp, path string) error { return os.Rename(tmp, path) }
 
-func openPrivateFile(path string) (*os.File, error) { return os.Open(path) }
+func openPrivateFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
 
 // MkdirAllPrivate creates path and any missing parents accessible only to
 // the current user (0700). Existing directories are left unchanged.
@@ -23,7 +28,7 @@ func MkdirAllPrivate(path string) error {
 // CheckPrivateDir reports ErrNotPrivate unless path is a directory with no
 // group or other permission bits.
 func CheckPrivateDir(path string) error {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}

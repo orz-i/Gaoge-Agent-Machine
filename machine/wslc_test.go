@@ -414,7 +414,7 @@ func TestWSLCRequiresExplicitConsentForUnboundedPids(t *testing.T) {
 	startErr := w.Start(ctx, strings.Repeat("a", 64))
 	_, runErr := w.Run(ctx, strings.Repeat("a", 64), Command{Args: []string{"true"}}, Streams{})
 	_, terminalErr := w.StartTerminal(ctx, strings.Repeat("a", 64), Command{Args: []string{"sh"}}, TerminalSize{Rows: 24, Cols: 80})
-	_, operationErr := w.SubmitOperation(ctx, strings.Repeat("a", 64), "op-consent", OperationRequest{Command: Command{Args: []string{"true"}}})
+	_, operationErr := w.SubmitOperation(ctx, strings.Repeat("a", 64), "op-consent", OperationRequest{Commands: []Command{{Args: []string{"true"}}}})
 	_, searchErr := w.SearchFiles(ctx, strings.Repeat("a", 64), SearchFilesRequest{Query: "text"})
 	_, patchErr := w.PatchFile(ctx, strings.Repeat("a", 64), PatchFileRequest{Path: "file", OldText: "text"})
 	for action, err := range map[string]error{

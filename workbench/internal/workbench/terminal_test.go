@@ -18,11 +18,11 @@ type terminalTestActions struct {
 	err            error
 }
 
-func (a *terminalTestActions) Connect(app.Profile) error { return nil }
-func (a *terminalTestActions) RediscoverLocal()          {}
-func (a *terminalTestActions) Refresh()                  {}
-func (a *terminalTestActions) Disconnect()               {}
-func (a *terminalTestActions) SelectMachine(string)      {}
+func (a *terminalTestActions) ConnectAsync(_ app.Profile, done func(error)) { done(nil) }
+func (a *terminalTestActions) RediscoverLocal()                             {}
+func (a *terminalTestActions) Refresh()                                     {}
+func (a *terminalTestActions) Disconnect()                                  {}
+func (a *terminalTestActions) SelectMachine(string)                         {}
 func (a *terminalTestActions) OpenTerminal(cols, rows int) error {
 	a.opened++
 	a.cols, a.rows = cols, rows

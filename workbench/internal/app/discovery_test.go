@@ -62,7 +62,7 @@ func newDiscoveryFixture(t *testing.T) *discoveryFixture {
 	t.Cleanup(f.server.Close)
 	now := time.Date(2026, 12, 10, 10, 11, 12, 0, time.UTC)
 	f.saved = v1.ConnectStatus{
-		Version: 1, InstanceID: "instance-discovery", PID: 4242, ProcessRunning: true,
+		OperationRevision: v1.OperationWireRevision, Version: 1, InstanceID: "instance-discovery", PID: 4242, ProcessRunning: true,
 		LocalAPI:    v1.LocalAPIStatus{Listening: true, Address: strings.TrimPrefix(f.server.URL, "http://")},
 		TunnelState: v1.TunnelDisconnected, StartedAt: now, UpdatedAt: now,
 	}
@@ -178,6 +178,10 @@ func TestDiscoverLocalProfileRequiresMatchingLiveRuntime(t *testing.T) {
 		{"live listener stopped", func(f *discoveryFixture) { f.live.LocalAPI.Listening = false }},
 		{"malformed live", func(f *discoveryFixture) { f.responseBody = `{"token":"` + discoveryToken + `"` }},
 		{"incomplete live", func(f *discoveryFixture) { f.responseBody = `{"version":1}` }},
+		{"untrusted diagnostic", func(f *discoveryFixture) {
+			f.responseCode = http.StatusForbidden
+			f.responseBody = `{"code":"denied","message":"` + discoveryToken + `"}`
+		}},
 		{"unauthenticated", func(f *discoveryFixture) { f.responseCode = http.StatusUnauthorized; f.responseBody = discoveryToken }},
 		{"redirect", func(f *discoveryFixture) { f.responseCode = http.StatusFound }},
 		{"crashed runtime", func(f *discoveryFixture) { f.server.Close() }},

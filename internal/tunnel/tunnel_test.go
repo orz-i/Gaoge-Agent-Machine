@@ -249,15 +249,16 @@ func newMockHub(t *testing.T) *mockHub {
 		case "/api/v1/machines/tunnel/pair":
 			h.pairCount.Add(1)
 			var request struct {
-				PairingToken string                  `json:"pairingToken"`
-				Name         string                  `json:"name"`
-				Hostname     string                  `json:"hostname"`
-				Backends     []string                `json:"backends"`
-				Machines     []tunnel.PairingMachine `json:"machines"`
+				OperationRevision int                     `json:"operationRevision"`
+				PairingToken      string                  `json:"pairingToken"`
+				Name              string                  `json:"name"`
+				Hostname          string                  `json:"hostname"`
+				Backends          []string                `json:"backends"`
+				Machines          []tunnel.PairingMachine `json:"machines"`
 			}
 			decoder := json.NewDecoder(r.Body)
 			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&request); err != nil || r.Method != "POST" || request.PairingToken != "pair-secret" || request.Name != "home NAS" || request.Hostname == "" || !reflect.DeepEqual(request.Backends, []string{"local"}) || !reflect.DeepEqual(request.Machines, []tunnel.PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}}) {
+			if err := decoder.Decode(&request); err != nil || r.Method != "POST" || request.OperationRevision != v1.OperationWireRevision || request.PairingToken != "pair-secret" || request.Name != "home NAS" || request.Hostname == "" || !reflect.DeepEqual(request.Backends, []string{"local"}) || !reflect.DeepEqual(request.Machines, []tunnel.PairingMachine{{ID: "local", Backend: "local", State: "running", Terminal: true}}) {
 				t.Errorf("incorrect frozen pairing request: %+v, %v", request, err)
 				http.Error(w, "bad pairing request", 400)
 				return
@@ -268,7 +269,7 @@ func newMockHub(t *testing.T) *mockHub {
 				t.Error(err)
 			}
 		case "/api/v1/machines/tunnel/connect":
-			if r.Header.Get("Authorization") != "Bearer tunnel-secret" || r.Header.Get("X-GAM-Node-ID") != "machnode_test" {
+			if r.Header.Get(v1.OperationRevisionHeader) != strconv.Itoa(v1.OperationWireRevision) || r.Header.Get("Authorization") != "Bearer tunnel-secret" || r.Header.Get("X-GAM-Node-ID") != "machnode_test" {
 				t.Error("tunnel authentication headers do not match frozen protocol")
 				http.Error(w, "bad credentials", http.StatusUnauthorized)
 				return

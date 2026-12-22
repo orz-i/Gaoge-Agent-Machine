@@ -36,12 +36,17 @@
         "address": { "type": "string", "description": "Literal loopback IP:port selected by the local listener." }
       }
     },
+    "OperationProtocol": {
+      "type": "object", "additionalProperties": false, "required": ["operation_revision"],
+      "properties": {"operation_revision": {"type":"integer","const":2}}
+    },
     "ConnectStatus": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"],
+      "required": ["version", "operation_revision", "instance_id", "pid", "process_running", "local_api", "tunnel_state", "started_at", "updated_at"],
       "properties": {
         "version": { "type": "integer", "const": 1 },
+        "operation_revision": { "type":"integer", "const":2 },
         "instance_id": { "type": "string" },
         "pid": { "type": "integer", "minimum": 1 },
         "process_running": { "type": "boolean" },
@@ -183,13 +188,19 @@
         "Cols": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     },
+    "OperationCommand": {
+      "type": "object", "additionalProperties": false, "required": ["args"],
+      "properties": {
+        "args": { "type": "array", "minItems": 1, "prefixItems": [{"type":"string","minLength":1}], "items": { "type": "string" } },
+        "dir": { "type": "string", "default": "." }
+      }
+    },
     "OperationRequest": {
       "type": "object",
       "additionalProperties": false,
-      "anyOf": [{ "required": ["command"] }, { "required": ["commands"] }],
+      "required": ["commands"],
       "properties": {
-        "command": { "$ref": "#/$defs/Command" },
-        "commands": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/Command" } },
+        "commands": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/OperationCommand" } },
         "timeout_ms": { "type": "integer", "anyOf": [{ "const": 0 }, { "minimum": 100, "maximum": 600000 }] },
         "continue_on_error": { "type": "boolean" },
         "input": { "type": "string", "contentEncoding": "base64" }

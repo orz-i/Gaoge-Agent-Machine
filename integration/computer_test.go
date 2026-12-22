@@ -81,24 +81,25 @@ func TestBrowserService(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer bad.Close()
-	_, err = bad.OpenBrowser(ctx, "local")
+	_, err = bad.OpenBrowserWithOptions(ctx, "local", v1.BrowserOpenRequest{})
 	checkStatus(t, err, 401)
-	session, err := c.OpenBrowser(ctx, "local")
+	session, err := c.OpenBrowserWithOptions(ctx, "local", v1.BrowserOpenRequest{})
 	if err != nil || session.ID == "" || session.MachineID != "local" || session.Kind != "browser" {
 		t.Fatalf("open: %+v %v", session, err)
 	}
-	_, err = c.OpenBrowser(ctx, "local")
+	_, err = c.OpenBrowserWithOptions(ctx, "local", v1.BrowserOpenRequest{})
 	if err == nil {
 		t.Fatal("duplicate session accepted")
 	}
-	checkStatus(t, c.BrowserAction(ctx, "local", session.ID, v1.BrowserAction{Kind: "navigate", URL: "https://example.invalid/"}), 403)
-	if err = c.BrowserAction(ctx, "local", session.ID, v1.BrowserAction{Kind: "navigate", URL: fixture.URL}); err != nil {
+	_, err = c.BrowserActionResult(ctx, "local", session.ID, v1.BrowserAction{Kind: "navigate", URL: "https://example.invalid/"})
+	checkStatus(t, err, 403)
+	if _, err = c.BrowserActionResult(ctx, "local", session.ID, v1.BrowserAction{Kind: "navigate", URL: fixture.URL}); err != nil {
 		t.Fatal(err)
 	}
-	if err = c.BrowserAction(ctx, "local", session.ID, v1.BrowserAction{Kind: "fill", Selector: "#name", Value: "GAM browser"}); err != nil {
+	if _, err = c.BrowserActionResult(ctx, "local", session.ID, v1.BrowserAction{Kind: "fill", Selector: "#name", Value: "GAM browser"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = c.BrowserAction(ctx, "local", session.ID, v1.BrowserAction{Kind: "click", Selector: "#apply"}); err != nil {
+	if _, err = c.BrowserActionResult(ctx, "local", session.ID, v1.BrowserAction{Kind: "click", Selector: "#apply"}); err != nil {
 		t.Fatal(err)
 	}
 	page, err := c.BrowserPage(ctx, "local", session.ID)
@@ -115,7 +116,7 @@ func TestBrowserService(t *testing.T) {
 	}
 	_, err = c.BrowserPage(ctx, "local", session.ID)
 	checkStatus(t, err, 404)
-	next, err := c.OpenBrowser(ctx, "local")
+	next, err := c.OpenBrowserWithOptions(ctx, "local", v1.BrowserOpenRequest{})
 	if err != nil || next.ID == session.ID {
 		t.Fatalf("reopen: %+v %v", next, err)
 	}

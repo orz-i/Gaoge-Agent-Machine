@@ -13,12 +13,6 @@ import (
 func browserPath(mid, id string) string { return mp(mid) + "/browsers/" + segment(id) }
 func desktopPath(mid, id string) string { return mp(mid) + "/desktops/" + segment(id) }
 
-func (c *Client) OpenBrowser(ctx context.Context, mid string) (v1.ComputerSession, error) {
-	var r v1.ComputerSession
-	err := c.json(ctx, "POST", mp(mid)+"/browsers", nil, &r)
-	return r, err
-}
-
 func (c *Client) ListBrowsers(ctx context.Context, mid string) ([]v1.BrowserSession, error) {
 	var r struct {
 		Browsers []v1.BrowserSession `json:"browsers"`
@@ -61,10 +55,6 @@ func (c *Client) BrowserPage(ctx context.Context, mid, id string) (v1.BrowserPag
 	var r v1.BrowserPage
 	err := c.json(ctx, "GET", browserPath(mid, id)+"/page", nil, &r)
 	return r, err
-}
-
-func (c *Client) BrowserAction(ctx context.Context, mid, id string, action v1.BrowserAction) error {
-	return c.json(ctx, "POST", browserPath(mid, id)+"/actions", action, nil)
 }
 
 func (c *Client) BrowserScreenshot(ctx context.Context, mid, id string) ([]byte, error) {

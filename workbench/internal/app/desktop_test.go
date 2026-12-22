@@ -57,6 +57,8 @@ func desktopFixture(t *testing.T, steps ...desktopStep) *desktopHarness {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/v1/management/protocol":
+			encodeFixture(t, w, v1.OperationProtocol{OperationRevision: v1.OperationWireRevision})
 		case "/v1/management/status":
 			http.NotFound(w, r)
 		case "/v1/machines":

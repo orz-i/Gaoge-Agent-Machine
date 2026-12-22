@@ -15,10 +15,7 @@ case "$arch" in amd64 | arm64) ;; *)
   exit 1
   ;;
 esac
-mkdir -p "$workbench/bin"
-echo "Building matching GAM CLI and native MyGo beta.9 UI for windows/$arch"
-cd "$root"
-GOOS=windows GOARCH="$arch" go build -mod=readonly -trimpath -o "$workbench/bin/gam.exe" ./cmd/gam
 cd "$workbench"
+go run ./cmd/portable -stage -arch "$arch"
 go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.9 build -platform "windows/$arch" -skip-installer -o bin/portable
 go run ./cmd/portable -arch "$arch"

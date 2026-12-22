@@ -24,7 +24,7 @@ func TestWindowsSubmitRefusesLockOfRunningWorker(t *testing.T) {
 	if _, err = lockReservation(file); !errors.Is(err, errLockHeld) {
 		t.Fatalf("reservation with a live worker byte: got %v, want errLockHeld", err)
 	}
-	req := OperationRequest{Command: Command{Args: []string{"cmd.exe", "/c", "echo ran> ran"}}}
+	req := OperationRequest{Commands: []Command{{Args: []string{"cmd.exe", "/c", "echo ran> ran"}}}}
 	if r, err := store.Submit(context.Background(), "orphan", req); !errors.Is(err, errLockHeld) || r.State != "" {
 		t.Fatalf("submit: %+v %v", r, err)
 	}
