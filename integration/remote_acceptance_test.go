@@ -267,12 +267,11 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("cannot construct negative certificate client")
 	}
 	defer badCert.Close()
-	if _, err := badCert.ListMachines(ctx); err == nil ||
-		(!strings.Contains(err.Error(), "remote error: tls:") &&
-			!strings.Contains(err.Error(), "http2: client conn could not be established") &&
-			!strings.Contains(err.Error(), "connection reset by peer")) {
-		t.Fatalf("untrusted client did not produce a TLS rejection: %v", err)
+	var apiErr *client.APIError
+	if _, err := badCert.ListMachines(ctx); err == nil || errors.As(err, &apiErr) {
+		t.Fatal("untrusted client reached the HTTP API")
 	}
+	requirePeerCertificateRejection(t, ctx, u.Host, dialer.Config, cert, key)
 	badServer, err := client.NewRemote(cfg.BaseURL, token, client.RemoteTLS{ServerCAFile: untrusted.path, CertificateFile: cfg.CertificateFile, PrivateKeyFile: cfg.PrivateKeyFile})
 	if err != nil {
 		t.Fatal("cannot construct negative server trust client")
@@ -287,6 +286,42 @@ func acceptanceAuth(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfi
 		t.Fatal("approved connection failed after negative authentication checks")
 	}
 	t.Log("A PASS: TLS 1.3, mTLS, bearer token, negative trust checks and machine/workspace discovery")
+}
+
+// TLS 1.3 may report handshake success to the client before the server checks
+// its certificate. An HTTP write can then race the peer's fatal alert and see
+// a broken pipe instead. Read the alert on a fresh connection without writing
+// an HTTP request: an EOF, reset, deadline or unrelated alert is not evidence.
+func requirePeerCertificateRejection(t *testing.T, ctx context.Context, address string, trusted *tls.Config, cert, key string) {
+	t.Helper()
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		t.Fatal("cannot read negative client certificate")
+	}
+	config := trusted.Clone()
+	config.Certificates = []tls.Certificate{pair}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	dialer := tls.Dialer{Config: config}
+	conn, err := dialer.DialContext(probe, "tcp", address)
+	if err == nil {
+		defer closeTestResource(t, conn)
+		deadline, _ := probe.Deadline()
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		var b [1]byte
+		_, err = conn.Read(b[:])
+	}
+	var peer *net.OpError
+	if !errors.As(err, &peer) || peer.Op != "remote error" {
+		t.Fatalf("missing peer certificate rejection: %v", err)
+	}
+	switch peer.Err.Error() {
+	case "tls: certificate required", "tls: unknown certificate authority", "tls: bad certificate":
+	default:
+		t.Fatalf("unexpected peer alert: %v", peer.Err)
+	}
 }
 
 func acceptanceCleanup(t *testing.T, ctx context.Context, cfg remoteAcceptanceConfig, c *client.Client, phase string, files ...string) {
