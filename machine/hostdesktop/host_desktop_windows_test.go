@@ -40,8 +40,19 @@ func TestHostDesktopWindowsSmoke(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	// Keep the single end-to-end deadline. Emit only timings (not display
+	// contents or window titles) so a slow frame can be distinguished from
+	// a slow final snapshot on a coverage-instrumented native runner.
+	var pngTimes, jpegTimes []time.Duration
+	var snapshotTime time.Duration
+	defer func() {
+		t.Logf("primary capture %dx%d; PNG=%v JPEG=%v snapshot=%v",
+			displays[0].Width, displays[0].Height, pngTimes, jpegTimes, snapshotTime)
+	}()
 	for range 3 {
+		start := time.Now()
 		png, err := d.Screenshot(ctx)
+		pngTimes = append(pngTimes, time.Since(start))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +60,9 @@ func TestHostDesktopWindowsSmoke(t *testing.T) {
 		if err != nil || format != "png" || config.Width < 1 {
 			t.Fatalf("PNG: %+v %s %v", config, format, err)
 		}
+		start = time.Now()
 		jpeg, width, height, _, err := captureDisplay(displays[0], 1280, 800, "jpeg", 60)
+		jpegTimes = append(jpegTimes, time.Since(start))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,9 +71,11 @@ func TestHostDesktopWindowsSmoke(t *testing.T) {
 			t.Fatalf("JPEG: %+v %s %v", config, format, err)
 		}
 	}
+	start := time.Now()
 	state, err := d.Snapshot(ctx)
+	snapshotTime = time.Since(start)
 	if err != nil || state.Windows == nil {
-		t.Fatalf("windows: %+v %v", state, err)
+		t.Fatalf("snapshot: nil windows=%t err=%v", state.Windows == nil, err)
 	}
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
@@ -82,7 +97,7 @@ func TestHostDesktopWindowsInputLayoutAndLedger(t *testing.T) {
 		t.Fatal("invalid Windows INPUT ABI")
 	}
 	w := &hostWindowsDriver{held: make(map[hostHeldInput]struct{})}
-	events := hostUnicodeEvents("你好😀")
+	events := hostUnicodeEvents("浣犲ソ馃榾")
 	if len(events) != 8 {
 		t.Fatalf("UTF-16 input events: %d", len(events))
 	}

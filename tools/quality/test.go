@@ -22,6 +22,10 @@ type testSummary struct {
 func (r *runner) test() error {
 	// Only the candidate must satisfy today's standalone protocol contracts.
 	// Keep the root profile and its baseline on the same instrumentation path.
+	ref, err := r.coverageBaseline(os.Getenv("QUALITY_BASE_REF"), os.Getenv("GITHUB_ACTIONS") == "true")
+	if err != nil {
+		return err
+	}
 	if err := r.testAPI(); err != nil {
 		return err
 	}
@@ -29,9 +33,12 @@ func (r *runner) test() error {
 	if err != nil {
 		return err
 	}
-	ref := os.Getenv("QUALITY_BASE_REF")
 	if ref == "" {
+		fmt.Println("No coverage baseline selected; this local run is not comparative evidence.")
 		return nil
+	}
+	if err := os.WriteFile(filepath.Join(r.reports, "base-source-sha.txt"), []byte(ref+"\n"), 0o644); err != nil {
+		return err
 	}
 	baseline, err := r.baselineCoverage(ref)
 	if err != nil {
@@ -41,6 +48,36 @@ func (r *runner) test() error {
 		return fmt.Errorf("coverage decreased: %d/%d statements (%.1f%%), baseline %d/%d (%.1f%%) at %s; compare coverage-counts.json and base-coverage-counts.json", coverage.Covered, coverage.Total, coverage.percent(), baseline.Covered, baseline.Total, baseline.percent(), ref)
 	}
 	return nil
+}
+
+// Resolve the comparison once before running either suite: never treat a
+// cancelled comparison, a missing input, or a CI self-comparison as a pass.
+func (r *runner) coverageBaseline(ref string, ci bool) (string, error) {
+	if ref == "" {
+		if ci {
+			return "", errors.New("native coverage requires QUALITY_BASE_REF in CI")
+		}
+		return "", nil
+	}
+	resolved, err := r.output("git", "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve coverage baseline %q: %w", ref, err)
+	}
+	base := strings.TrimSpace(string(resolved))
+	if ci {
+		head, err := r.output("git", "rev-parse", "HEAD")
+		if err != nil {
+			return "", err
+		}
+		if base == strings.TrimSpace(string(head)) {
+			return "", errors.New("CI coverage baseline must differ from the candidate commit")
+		}
+		if err := r.run("git", "merge-base", "--is-ancestor", base, "HEAD"); err != nil {
+			return "", fmt.Errorf("coverage baseline %s must be an ancestor of the candidate: %w", base, err)
+		}
+	}
+	fmt.Printf("Coverage baseline: %s (%s)\n", base, ref)
+	return base, nil
 }
 
 func (r *runner) testAt(dir, prefix string, serial bool) (coverageCounts, error) {

@@ -157,6 +157,40 @@ func requireExactEvidence(t *testing.T, required []string, test string) {
 	}
 }
 
+func TestNativeCoverageRequiresComparableAncestorInCI(t *testing.T) {
+	r := baselineFixtureRunner(t, nil, `if Value() != 1 { t.Fatal("bad value") }`)
+	first := strings.TrimSpace(fixtureGit(t, r, "rev-parse", "HEAD"))
+	fixtureGit(t, r, "-c", "user.name=Quality Test", "-c", "user.email=quality@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "candidate fixture")
+	next := strings.TrimSpace(fixtureGit(t, r, "rev-parse", "HEAD"))
+	for _, tc := range []struct {
+		name, input string
+		ci          bool
+		want        string
+		valid       bool
+	}{
+		{"local without comparison", "", false, "", true},
+		{"CI without baseline", "", true, "", false},
+		{"unavailable commit", strings.Repeat("0", 40), true, "", false},
+		{"noncommit", "HEAD^{tree}", true, "", false},
+		{"explicit SHA", first, true, first, true},
+		{"scheduled parent", "HEAD^1", true, first, true},
+		{"self comparison", next, true, "", false},
+		{"local worktree versus HEAD", "HEAD", false, next, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := r.coverageBaseline(tc.input, tc.ci)
+			if (err == nil) != tc.valid || got != tc.want {
+				t.Fatalf("baseline = %q, %v; want %q, valid=%v", got, err, tc.want, tc.valid)
+			}
+		})
+	}
+	fixtureGit(t, r, "checkout", "-q", "--detach", first)
+	if _, err := r.coverageBaseline(next, true); err == nil {
+		t.Fatal("accepted a baseline outside the candidate ancestry")
+	}
+}
+
 func TestBaselineCoverageCleansOnlyItsOwnWorktree(t *testing.T) {
 	for _, failTest := range []bool{false, true} {
 		t.Run(fmt.Sprintf("testFailure=%v", failTest), func(t *testing.T) {
